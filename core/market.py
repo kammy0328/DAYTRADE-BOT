@@ -25,7 +25,10 @@ class MarketProfile:
 KR = MarketProfile(
     code="KR", label="국내", tz=ZoneInfo("Asia/Seoul"), currency="KRW", decimals=0, ws_topic="trade:kr",
     open_hm="09:00",
-    defaults={},  # Settings 기본값이 국내 기준
+    defaults={
+        # 2026-11-09~12-07 리플레이: 튜닝 구간 +0.71%, 미사용 검증 구간 +0.19% — 두 구간 모두 플러스였던 유일한 변경
+        "strategy.max_vwap_extension": 0.015,
+    },
 )
 
 US = MarketProfile(
