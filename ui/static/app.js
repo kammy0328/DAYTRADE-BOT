@@ -822,6 +822,54 @@
 
   $("#keysBtn").addEventListener("click", () => $("#keysDialog").showModal());
 
+  // ------------------------------------------------------------ 설정 → 주문 테스트 (사용자가 직접 실행)
+  const TEST_DEF = { KR: ["114800", "KODEX 인버스 · 1주 약 1,300원 · ETF 라 매도 거래세 없음"], US: ["F", "Ford · 1주 약 $12"] };
+  const OPEN_PH = ["OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION"];
+  let tstArmTimer = null, tstRunning = false;
+  function tstState() {
+    const s = S.snap || {};
+    const why = s.mode !== "live" ? "실거래 모드에서만 할 수 있습니다. 페이퍼는 가상 체결이라 실제 주문 경로를 거치지 않습니다."
+      : !OPEN_PH.includes(s.phase) ? `정규장 시간에만 할 수 있습니다 (지금: ${s.phase_label || "-"}).` : "";
+    return why;
+  }
+  function tstRefresh() {
+    const m = S.market || "KR";
+    $("#tstMarket").textContent = (m === "US" ? "미국" : "국내") + "  (다른 시장은 위 탭을 바꾼 뒤)";
+    if (!$("#tstSym").value || $("#tstSym").dataset.m !== m) { $("#tstSym").value = TEST_DEF[m][0]; $("#tstSym").dataset.m = m; }
+    const why = tstState();
+    $("#tstHint").textContent = why || ($("#tstSym").value.toUpperCase() === TEST_DEF[m][0] ? TEST_DEF[m][1] : "매수 후 바로 매도하므로 호가 차이만큼 아주 작은 손실이 날 수 있습니다.");
+    $("#tstHint").className = "muted set-hint" + (why ? " warn" : "");
+    $("#tstBtn").disabled = !!why || tstRunning;
+  }
+  function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
+  $("#btnSettings").addEventListener("click", () => {
+    if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
+    tstDisarm(); tstRefresh(); $("#setDialog").showModal();
+  });
+  $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
+  $("#setDialog").addEventListener("close", tstDisarm);
+  $("#tstBtn").addEventListener("click", async () => {
+    const b = $("#tstBtn");
+    if (tstState() || tstRunning) return tstRefresh();
+    if (!b.classList.contains("armed")) {           // 실수 방지: 한 번 더 눌러야 실제 주문
+      b.classList.add("armed"); b.textContent = "한 번 더 누르면 실제로 주문합니다";
+      tstArmTimer = setTimeout(tstDisarm, 5000);
+      return;
+    }
+    tstDisarm();
+    tstRunning = true; b.disabled = true; b.textContent = "주문 중… (최대 1분)";
+    const ol = $("#tstSteps"); ol.innerHTML = '<li class="run">토스에 주문을 보내는 중</li>';
+    $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg";
+    const sym = $("#tstSym").value.trim().toUpperCase();
+    const r = await api("test_order", sym).catch(() => ({ ok: false, msg: "연결 오류" }));
+    tstRunning = false; b.textContent = "1주 사고 바로 팔기";
+    ol.innerHTML = "";
+    (r.steps || []).forEach((t, i) => { const li = document.createElement("li"); li.textContent = t; li.style.animationDelay = i * 60 + "ms"; ol.appendChild(li); });
+    $("#tstMsg").textContent = r.msg || (r.ok ? "정상" : "실패");
+    $("#tstMsg").className = "tst-msg " + (r.ok ? "ok" : "bad");
+    tstRefresh();
+  });
+
   // 창 닫기 확인 (프로그램이 닫기를 막고 이 창을 띄움)
   window.__askClose = () => {
     const sts = Object.entries(S.states || {});

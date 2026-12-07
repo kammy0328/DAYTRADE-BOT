@@ -19,7 +19,8 @@ from config.settings import Settings
 from core.clock import Clock, MarketSchedule, Phase, SimClock
 from core.events import EventBus
 from core.market import fmt_money, fmt_px
-from core.models import Candle, EntrySignal, ExitReason, Position, Purpose, Tick, new_client_id
+from core.models import (BROKER_STATUS_MAP, Candle, EntrySignal, ExitReason, OrderState, OrderType, Position,
+                         Purpose, Side, Tick, new_client_id)
 from core.ticks import round_to_tick
 from core.timesync import ntp_offset
 from execution.order_manager import OrderManager
@@ -969,7 +970,111 @@ class Engine:
         return sim_seconds / self.clock.speed if self.mode == "demo" else sim_seconds
 
     # ------------------------------------------------------------------ UI 명령
+    # ------------------------------------------------------------------ 주문 테스트 (설정 → 사용자가 직접 실행)
+    TEST_SYMBOL = {"KR": "114800", "US": "F"}      # KODEX 인버스 / Ford: 싸고 거래 많고 호가 촘촘함
+
+    async def _await_order(self, broker_id: str, timeout: float = 30.0):
+        u = None
+        t0 = self.clock.monotonic()
+        while self.clock.monotonic() - t0 < timeout:
+            try:
+                u = await self.trading.get_order(broker_id)
+            except BrokerError:
+                u = None
+            st = BROKER_STATUS_MAP.get(u.status) if u else None
+            if st is not None and st.terminal:
+                return u, st
+            await asyncio.sleep(0.7)
+        return u, None
+
+    async def test_order(self, symbol: str | None = None) -> dict:
+        """실거래 경로 점검: 1주 시장가 매수 → 체결되면 바로 1주 시장가 매도. 봇 장부·손익에는 넣지 않는다."""
+        if self.mode != "live" or not isinstance(self.trading, TossClient):
+            return {"ok": False, "msg": "실거래 모드에서만 할 수 있습니다 (페이퍼는 가상 체결이라 실제 주문 경로를 거치지 않음)"}
+        if self.phase not in (Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY, Phase.LIQUIDATION):
+            return {"ok": False, "msg": f"정규장 시간에만 할 수 있습니다 (지금: {self.phase.label})"}
+        if getattr(self, "_test_busy", False):
+            return {"ok": False, "msg": "이미 테스트 중입니다"}
+        sym = (str(symbol).strip().upper() if symbol else "") or self.TEST_SYMBOL[self.market]
+        if sym in self.pf.positions or self.om.active_order(sym) is not None:
+            return {"ok": False, "msg": f"봇이 {self.scanner.name(sym)} 을(를) 거래 중이라 다른 종목으로 하세요"}
+        self._test_busy = True
+        self.rec.ignore = set(self.rec.ignore) | {sym}
+        steps, t0 = [], self.clock.monotonic()
+
+        def step(msg):
+            steps.append(msg)
+            self.log("info", f"주문 테스트: {msg}", "test")
+        try:
+            try:
+                info = await self.md.get_stocks([sym])
+                name = info[sym].name if sym in info else sym
+            except BrokerError as e:
+                return {"ok": False, "msg": f"종목을 찾을 수 없습니다 ({sym}): {e.code}", "steps": steps}
+            try:
+                bp = await self.trading.get_buying_power(market=self.market)
+            except BrokerError as e:
+                return {"ok": False, "msg": f"주문가능금액 조회 실패: {e.code} {e.message}", "steps": steps}
+            book = None
+            try:
+                book = await self.md.get_orderbook(sym)
+            except BrokerError:
+                pass
+            ask = (book or {}).get("ask") or self.last_price(sym)
+            step(f"{name} · 주문가능 {fmt_money(self.market, bp)} · 매도호가 {fmt_px(sym, ask) if ask else '-'}")
+            if ask and bp < ask * 1.01:
+                return {"ok": False, "msg": f"주문가능금액이 1주 가격보다 적습니다 ({fmt_money(self.market, bp)})", "steps": steps}
+            try:
+                bid_id = await self.trading.place_order(new_client_id("tst"), sym, Side.BUY, 1, OrderType.MARKET, None)
+            except BrokerError as e:
+                return {"ok": False, "msg": f"매수 주문 거부: {e.code} {e.message}", "steps": steps, "stage": "buy"}
+            step("매수 주문 접수")
+            bu, bst = await self._await_order(bid_id)
+            if bst != OrderState.FILLED:
+                if bst is None:
+                    try:
+                        await self.trading.cancel_order(bid_id)
+                    except BrokerError:
+                        pass
+                return {"ok": False, "stage": "buy", "steps": steps,
+                        "msg": f"매수가 체결되지 않았습니다 ({bu.status if bu else '응답 없음'}). 주문은 취소했습니다"}
+            bpx = bu.avg_fill_price or 0.0
+            step(f"매수 체결 {fmt_px(sym, bpx)}")
+            try:
+                sid = await self.trading.place_order(new_client_id("tst"), sym, Side.SELL, 1, OrderType.MARKET, None)
+            except BrokerError as e:
+                self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + 1     # 남은 1주는 사용자 보유분으로 (봇이 건드리지 않음)
+                return {"ok": False, "stage": "sell", "steps": steps,
+                        "msg": f"매도 주문 거부: {e.code} {e.message}. 산 1주는 토스 앱에서 직접 팔아 주세요"}
+            step("매도 주문 접수")
+            su, sst = await self._await_order(sid)
+            if sst != OrderState.FILLED:
+                self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + 1
+                return {"ok": False, "stage": "sell", "steps": steps,
+                        "msg": f"매도가 아직 체결되지 않았습니다 ({su.status if su else '응답 없음'}). 토스 앱에서 확인해 주세요"}
+            spx = su.avg_fill_price or 0.0
+            fees = (bu.commission + bu.tax + su.commission + su.tax)
+            net = spx - bpx - fees
+            secs = self.clock.monotonic() - t0
+            step(f"매도 체결 {fmt_px(sym, spx)}")
+            msg = (f"정상: {name} 1주 매수 {fmt_px(sym, bpx)} → 매도 {fmt_px(sym, spx)}, "
+                   f"수수료·세금 {fmt_money(self.market, fees)}, 손익 {fmt_money(self.market, net, signed=True)}, {secs:.1f}초")
+            self.log("info", f"주문 테스트 {msg}", "test")
+            self.notifier.fire("TEST", f"[{self.prof.label}] 주문 테스트 {msg}", 0)
+            self.journal.write(self.clock.now(), "test_order", s=sym, buy=bpx, sell=spx, fees=fees, secs=round(secs, 1))
+            return {"ok": True, "msg": msg, "steps": steps, "buy": bpx, "sell": spx, "fees": fees, "net": net,
+                    "secs": round(secs, 1), "symbol": sym, "name": name}
+        except Exception as e:
+            log.exception("test_order: %r", e)
+            return {"ok": False, "msg": f"테스트 중 오류: {e!r}", "steps": steps}
+        finally:
+            self._test_busy = False
+            # 매도 체결이 잔고 조회에 반영될 시간을 준 뒤 대조 제외를 푼다
+            asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
+
     async def command(self, cmd: str, arg=None) -> dict:
+        if cmd == "test_order":
+            return await self.test_order(arg)
         if cmd in ("halt", "pause"):
             self.risk.manual_pause = True
             self.db.kv_set("user_halt", True, shared=True)

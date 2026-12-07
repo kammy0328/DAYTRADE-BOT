@@ -50,6 +50,9 @@
     <span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span>
   </div>
   <div class="bar-right pywebview-drag-region">
+    <button class="gear" id="btnSettings" type="button" title="설정" aria-label="설정">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6.6a3.4 3.4 0 100 6.8 3.4 3.4 0 000-6.8z"/><path d="M8.6 2.2h2.8l.4 2.1 1.5.8 2-.8 1.4 2.4-1.6 1.4v1.8l1.6 1.4-1.4 2.4-2-.8-1.5.8-.4 2.1H8.6l-.4-2.1-1.5-.8-2 .8-1.4-2.4 1.6-1.4V8.1L3.3 6.7l1.4-2.4 2 .8 1.5-.8z"/></svg>
+    </button>
     <button class="ver" id="btnUpdate" type="button" title="버전 · 업데이트">버전 확인 중</button>
   </div>
 </header>
@@ -204,6 +207,23 @@
       <button type="button" class="btn" id="quitKeep">그대로 닫기</button>
       <button type="button" class="btn danger" id="quitFlat">포지션 정리하고 닫기</button>
     </menu>
+  </form>
+</dialog>
+
+<dialog class="modal settings-dlg" id="setDialog">
+  <form method="dialog">
+    <h3>설정</h3>
+    <section class="set-sec">
+      <h4>주문 테스트</h4>
+      <p>실제 계좌로 1주를 시장가로 사고, 체결되면 바로 시장가로 팝니다. 토스 주문 접수부터 체결·매도까지 실제 매매 경로가 동작하는지 확인합니다. 봇 손익과 매매 기록에는 들어가지 않습니다.</p>
+      <div class="set-row"><span>시장</span><b id="tstMarket">-</b></div>
+      <label class="set-row"><span>종목 코드</span><input id="tstSym" autocomplete="off" spellcheck="false"></label>
+      <p class="muted set-hint" id="tstHint"></p>
+      <button type="button" class="btn danger wide" id="tstBtn">1주 사고 바로 팔기</button>
+      <ol class="tst-steps" id="tstSteps"></ol>
+      <p class="tst-msg" id="tstMsg" role="status"></p>
+    </section>
+    <menu><button value="ok" class="btn arm">닫기</button></menu>
   </form>
 </dialog>
 

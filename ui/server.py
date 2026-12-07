@@ -27,7 +27,7 @@ def _dumps(o) -> str:
 
 
 # 사용자가 할 수 있는 것: 킬스위치 켜기/끄기, 포지션 종료(전체/종목), 차트 종목 선택
-ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital"}
+ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital", "test_order"}
 
 
 def _asset_ver() -> str:

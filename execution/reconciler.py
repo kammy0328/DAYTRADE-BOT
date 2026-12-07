@@ -55,6 +55,8 @@ class Reconciler:
         self.pf.baseline = base
         return base
 
+    ignore: set = set()        # 주문 테스트 중인 종목: 잔고 대조·인수에서 제외
+
     async def run(self) -> dict:
         now = self.clock.now()
         self.last_run = now
@@ -77,7 +79,7 @@ class Reconciler:
                 await self.om._refresh(o)
 
         # 진행 중 주문이 있는 종목은 체결 반영 지연 가능성이 있어 수량 비교에서 제외
-        busy = {o.symbol for o in self.om.active_orders()}
+        busy = {o.symbol for o in self.om.active_orders()} | set(self.ignore)
 
         # 2) 봇 포지션 수량 비교
         for sym, p in list(self.pf.positions.items()):
