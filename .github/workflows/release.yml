@@ -1,9 +1,13 @@
 name: release
 
-# GitHub 에서 릴리스를 발행하면 Windows 에서 테스트 → exe 빌드 → zip 을 릴리스에 첨부
+# main 에 코드가 올라가면 Windows 에서 테스트 → exe 빌드 → Actions 산출물(zip)
+# 릴리스를 발행하면 같은 zip 을 릴리스에도 첨부
 on:
   release:
     types: [published]
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 
 permissions:
@@ -37,7 +41,7 @@ jobs:
       - name: Zip
         id: zip
         run: |
-          $tag = if ("${{ github.event.release.tag_name }}") { "${{ github.event.release.tag_name }}" } else { "dev" }
+          $tag = if ("${{ github.event.release.tag_name }}") { "${{ github.event.release.tag_name }}" } else { "build-" + "${{ github.sha }}".Substring(0, 7) }
           $name = "DaytradeBot-$tag-windows.zip"
           Compress-Archive -Path dist\DaytradeBot\* -DestinationPath $name
           "name=$name" >> $env:GITHUB_OUTPUT
@@ -46,7 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" "${{ steps.zip.outputs.name }}" --clobber
-      - name: Keep artifact (manual run)
+      - name: Keep artifact
         if: github.event_name != 'release'
         uses: actions/upload-artifact@v4
         with:
