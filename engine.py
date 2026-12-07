@@ -486,7 +486,7 @@ class Engine:
             f.update(rank=w.rank, change=w.change, amount=w.amount, score=w.score)
         if ser:
             last = ser.last_price
-            vw = ser.vwap()
+            vw = ser.vwap
             atr = ser.atr()
             f.update(last=last, vwap=vw, ema9=ser.ema9, ema20=ser.ema20, atr=atr, rvol=ser.rvol(now),
                      day_high=ser.day_high, day_low=ser.day_low,
@@ -518,7 +518,7 @@ class Engine:
             ser = self.candles.series.get(symbol)
             self.journal.write(self.clock.now(), "bar", s=symbol, ts=bar.start, o=bar.open, h=bar.high, l=bar.low,
                                c=bar.close, v=bar.volume, amt=bar.amount, strength=bar.strength,
-                               vwap=ser.vwap() if ser else None, ema9=ser.ema9 if ser else None,
+                               vwap=ser.vwap if ser else None, ema9=ser.ema9 if ser else None,
                                ema20=ser.ema20 if ser else None, atr=ser.atr() if ser else None,
                                rvol=ser.rvol(self.clock.now()) if ser else None)
         pos = self.pf.positions.get(symbol)

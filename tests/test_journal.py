@@ -80,3 +80,32 @@ def test_calendar_sanity_and_naive_kst(settings):
     assert us.open_t.strftime("%H:%M") == "09:30" and us.calendar_note
     now = datetime(2026, 12, 7, 22, 50, tzinfo=KST)
     assert (us.next_open(now) - now).total_seconds() == 40 * 60
+
+
+def test_engine_journal_paths_run_with_journal_enabled(settings, tmp_path):
+    """연구 일지가 켜진 상태(페이퍼·실거래)에서 1분봉 마감·특징값·1분 스냅샷이 예외 없이 돈다."""
+    from datetime import timedelta
+    from core.models import Candle
+    from engine import Engine
+    from storage.journal import Journal
+    settings.mode = "demo"
+    e = Engine(settings)
+    e.journal = Journal(tmp_path / "j", "KR", "paper", KST, enabled=True)
+    now = e.clock.now()
+    ser = e.candles.get("005930")
+    ser.cum_vol, ser.cum_amt, ser.last_price = 1000.0, 100500.0, 100.5
+    bar = Candle("005930", now - timedelta(minutes=1), 1, 100, 101, 99, 100.5, 1000, 100500, True)
+    ser.bars1.append(bar)
+    e.scanner.held = {"005930"}
+    e.pf.positions = {"005930": object()}
+    e._on_bar_close("005930", bar)
+    e.pf.positions = {}
+    f = e._features("005930")
+    assert f["vwap"] and f["last"] == 100.5
+    e.phase = type(e.phase).TRADING
+    e._journal_minute()
+    e.journal.close()
+    lines = [json.loads(x) for p in (tmp_path / "j").iterdir() for x in p.read_text(encoding="utf-8").splitlines()]
+    kinds = {x["k"] for x in lines}
+    assert {"bar", "watch", "regime"} <= kinds
+    e.db.close()

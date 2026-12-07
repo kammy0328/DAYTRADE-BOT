@@ -262,5 +262,7 @@ class UIServer:
             for t in tasks:
                 t.cancel()
             for m, q in subs.items():
-                self.engines[m].events.unsubscribe(q)
+                e = self.engines.get(m)          # 모드 전환·종료 중이면 엔진이 이미 없을 수 있음
+                if e is not None:
+                    e.events.unsubscribe(q)
         return ws
