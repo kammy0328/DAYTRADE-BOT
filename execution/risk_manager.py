@@ -1,0 +1,212 @@
+"""리스크 관리: 킬 스위치, 진입 가능 여부, 포지션 사이징, 손절/트레일링/익절/타임컷.
+
+순수 로직(동기)으로 작성해 단위 테스트가 쉽다. 주문 실행은 OrderManager 가 맡는다.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from core.clock import Phase
+from core.models import EntrySignal, ExitReason, ExitSignal, Position
+from core.ticks import round_to_tick, tick_size
+from execution.portfolio import Portfolio
+
+
+@dataclass
+class KillState:
+    active: bool = False
+    reason: str = ""
+    at: str = ""
+    pnl_at_trigger: float = 0.0
+
+
+class RiskManager:
+    def __init__(self, settings, portfolio: Portfolio, clock):
+        self.s = settings
+        self.r = settings.risk
+        self.pf = portfolio
+        self.clock = clock
+        self.kill = KillState()
+        self.entries_today: dict[str, int] = {}
+        self.consecutive_rejects = 0
+        self.paused_until: datetime | None = None
+        self.pause_reason = ""
+        self.safe_mode = ""          # 대사 불일치 등 → 신규 진입 차단
+        self.manual_pause = False    # UI 일시정지
+        self.armed = True            # live 는 UI 에서 '실거래 시작'을 눌러야 True
+        self.capital_override: float | None = None
+
+    # ------------------------------------------------------------------ 기준 자본
+    @property
+    def capital(self) -> float:
+        return self.capital_override or float(self.r.capital)
+
+    def loss_limit_krw(self) -> float:
+        return -abs(self.r.daily_loss_limit) * self.capital
+
+    # ------------------------------------------------------------------ 킬 스위치
+    def check_kill_switch(self) -> bool:
+        """True 를 반환하면 '지금' 발동됨 (최초 1회)."""
+        if self.kill.active:
+            return False
+        pnl = self.pf.daily_pnl()
+        if pnl <= self.loss_limit_krw():
+            self.trigger_kill(f"일일 손실 한도 도달 ({pnl:,.0f}원)", pnl)
+            return True
+        return False
+
+    def trigger_kill(self, reason: str, pnl: float | None = None) -> None:
+        self.kill = KillState(True, reason, self.clock.now().isoformat(),
+                              self.pf.daily_pnl() if pnl is None else pnl)
+
+    # ------------------------------------------------------------------ 주문 거부 보호
+    def on_reject(self) -> bool:
+        self.consecutive_rejects += 1
+        if self.consecutive_rejects >= self.r.max_consecutive_rejects:
+            self.paused_until = self.clock.now() + timedelta(seconds=self.r.reject_pause_s)
+            self.pause_reason = f"주문 거부 {self.consecutive_rejects}회 연속"
+            self.consecutive_rejects = 0
+            return True
+        return False
+
+    def on_accept(self) -> None:
+        self.consecutive_rejects = 0
+
+    # ------------------------------------------------------------------ 진입 판단
+    def entry_block(self, symbol: str, phase: Phase, has_active_order: bool) -> str:
+        now = self.clock.now()
+        if not self.armed:
+            return "실거래 대기"
+        if self.kill.active:
+            return "킬 스위치"
+        if self.manual_pause:
+            return "일시정지"
+        if self.safe_mode:
+            return f"안전 모드: {self.safe_mode}"
+        if self.paused_until and now < self.paused_until:
+            return self.pause_reason
+        if phase != Phase.TRADING:
+            return f"진입 불가 시간 ({phase.label})"
+        if symbol in self.pf.positions:
+            return "이미 보유"
+        if has_active_order:
+            return "진행 중 주문"
+        if len(self.pf.positions) >= self.r.max_positions:
+            return f"최대 보유 {self.r.max_positions}종목"
+        if self.entries_today.get(symbol, 0) >= self.s.strategy.max_entries_per_symbol:
+            return f"당일 진입 {self.s.strategy.max_entries_per_symbol}회 소진"
+        return ""
+
+    def initial_stop(self, sig: EntrySignal, entry: float, sec_type: str = "STOCK") -> float:
+        r = self.r
+        fixed = entry * (1 - r.stop_loss_pct)
+        min_dist = entry * (1 - r.min_stop_pct)
+        if r.stop_mode == "fixed":
+            stop = fixed
+        elif r.stop_mode == "swing" and sig.stop_hint:
+            stop = min(sig.stop_hint - tick_size(sig.stop_hint, sec_type), min_dist)
+        elif r.stop_mode == "atr" and sig.atr:
+            stop = min(entry - r.atr_mult * sig.atr, min_dist)
+        else:  # fixed_or_swing: 둘 중 더 타이트한 쪽, 단 최소 손절폭 확보
+            stop = fixed
+            if sig.stop_hint:
+                swing = sig.stop_hint - tick_size(sig.stop_hint, sec_type)
+                stop = max(fixed, swing)
+            stop = min(stop, min_dist)
+        return float(round_to_tick(stop, "down", sec_type))
+
+    def size(self, price: float, stop: float, buying_power: float) -> int:
+        if price <= 0:
+            return 0
+        r = self.r
+        budget = min(self.capital * r.max_weight, r.max_order_krw, buying_power * 0.98)
+        qty = math.floor(budget / (price * (1 + r.commission_rate)))
+        if r.risk_per_trade > 0 and stop and price > stop:
+            risk_qty = math.floor(self.capital * r.risk_per_trade / (price - stop))
+            qty = min(qty, risk_qty)
+        return max(0, qty)
+
+    def on_entry_filled(self, symbol: str) -> None:
+        self.entries_today[symbol] = self.entries_today.get(symbol, 0) + 1
+
+    # ------------------------------------------------------------------ 포지션 관리 (틱마다)
+    def evaluate(self, p: Position, price: float, now: datetime, sec_type: str = "STOCK") -> ExitSignal | None:
+        r = self.r
+        if p.qty <= 0 or p.exiting:
+            return None
+        p.last_price = price
+        if price > p.peak_price:
+            p.peak_price = price
+        pnl = p.pnl_pct(price)
+        peak_pnl = p.peak_price / p.avg_price - 1 if p.avg_price else 0
+
+        # 본전 스톱
+        if not p.breakeven_set and peak_pnl >= r.breakeven_after_pct:
+            be = round_to_tick(p.avg_price * (1 + self.pf.roundtrip_cost_pct()), "up", sec_type)
+            if be > p.stop_price:
+                p.stop_price = float(be)
+            p.breakeven_set = True
+        # 트레일링
+        if not p.trail_active and peak_pnl >= r.trail_activate_pct:
+            p.trail_active = True
+        if p.trail_active:
+            trail = round_to_tick(p.peak_price * (1 - r.trail_pct), "down", sec_type)
+            if trail > p.stop_price:
+                p.stop_price = float(trail)
+
+        if p.stop_price and price <= p.stop_price:
+            reason = ExitReason.TRAILING_STOP if (p.trail_active or p.breakeven_set) and \
+                p.stop_price > p.initial_stop else ExitReason.STOP_LOSS
+            return ExitSignal(p.symbol, reason, p.qty, f"{price:,.0f} ≤ 스톱 {p.stop_price:,.0f}")
+
+        # 목표 수익 도달
+        if pnl >= r.take_profit_pct and not p.partial_taken:
+            p.partial_taken = True
+            p.trail_active = True
+            if r.partial_take_ratio > 0:
+                q = math.floor(p.qty * r.partial_take_ratio)
+                if q >= 1 and q < p.qty:
+                    return ExitSignal(p.symbol, ExitReason.TAKE_PROFIT, q, f"목표 {r.take_profit_pct*100:.1f}% 도달 부분익절")
+                if r.partial_take_ratio >= 1:
+                    return ExitSignal(p.symbol, ExitReason.TAKE_PROFIT, p.qty, "목표 도달 전량익절")
+
+        # 타임컷
+        held_min = (now - p.entry_time).total_seconds() / 60
+        if held_min >= r.time_cut_min and not p.trail_active and pnl < r.time_cut_min_progress:
+            return ExitSignal(p.symbol, ExitReason.TIME_CUT, p.qty, f"{held_min:.1f}분 경과, 수익 {pnl*100:+.2f}%")
+        return None
+
+    # ------------------------------------------------------------------ 상태 저장
+    def to_state(self) -> dict:
+        return {"kill": self.kill.__dict__, "entries": self.entries_today,
+                "paused_until": self.paused_until.isoformat() if self.paused_until else None,
+                "pause_reason": self.pause_reason}
+
+    def load_state(self, st: dict | None) -> None:
+        if not st:
+            return
+        k = st.get("kill") or {}
+        self.kill = KillState(bool(k.get("active")), k.get("reason", ""), k.get("at", ""), float(k.get("pnl_at_trigger", 0)))
+        self.entries_today = {s: int(n) for s, n in (st.get("entries") or {}).items()}
+        if st.get("paused_until"):
+            try:
+                self.paused_until = datetime.fromisoformat(st["paused_until"])
+                self.pause_reason = st.get("pause_reason", "")
+            except ValueError:
+                pass
+
+    def to_dict(self) -> dict:
+        lim = self.loss_limit_krw()
+        pnl = self.pf.daily_pnl()
+        return {
+            "capital": self.capital, "loss_limit": lim, "loss_limit_pct": -abs(self.r.daily_loss_limit),
+            "pnl": pnl, "pnl_pct": pnl / self.capital if self.capital else 0,
+            "realized": self.pf.realized_today, "unrealized": self.pf.unrealized_net(),
+            "kill": self.kill.__dict__, "safe_mode": self.safe_mode, "manual_pause": self.manual_pause,
+            "armed": self.armed,
+            "paused": bool(self.paused_until and self.clock.now() < self.paused_until),
+            "pause_reason": self.pause_reason,
+            "positions": len(self.pf.positions), "max_positions": self.r.max_positions,
+        }

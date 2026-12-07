@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>단타봇</title>
+<link rel="stylesheet" href="/static/app.css">
+<script>window.UI_TOKEN = "__UI_TOKEN__";</script>
+</head>
+<body class="booting">
+<header class="bar">
+  <div class="bar-left">
+    <span class="mode" id="mode">데모</span>
+    <time class="clock" id="clock">--:--:--</time>
+    <span class="phase" id="phase">연결 중</span>
+  </div>
+  <div class="bar-mid">
+    <span class="chip" id="regime" title="시장 상황 필터">시장 확인 중</span>
+    <span class="conn" id="conn"><i class="dot"></i><span id="connText">연결 중</span></span>
+  </div>
+  <div class="bar-right">
+    <button class="btn arm" id="btnArm" hidden>실거래 시작</button>
+    <button class="btn" id="btnPause">진입 일시정지</button>
+    <button class="btn ghost" id="btnSettings">설정</button>
+    <button class="btn danger" id="btnPanic">전량 청산</button>
+  </div>
+</header>
+
+<section class="runway" aria-label="오늘 손익과 킬 스위치까지의 거리">
+  <div class="pnl">
+    <span class="pnl-label">오늘 순손익</span>
+    <div class="pnl-num" id="pnlNum" aria-live="polite"></div>
+    <div class="pnl-sub"><span id="pnlPct">0.00%</span><span class="sep"></span>실현 <b id="realized">0</b><span class="sep"></span>평가 <b id="unrealized">0</b></div>
+  </div>
+  <div class="track-wrap">
+    <div class="track" id="track">
+      <div class="track-danger"></div>
+      <div class="track-zero"></div>
+      <div class="track-fill" id="trackFill"></div>
+      <div class="track-marker" id="trackMarker"></div>
+    </div>
+    <div class="track-scale">
+      <span class="kill-label" id="killLabel">킬 스위치</span>
+      <span class="zero-label">0</span>
+      <span class="gain-label" id="gainLabel"></span>
+    </div>
+    <p class="track-note" id="trackNote"></p>
+  </div>
+</section>
+
+<div class="notice" id="notice" hidden></div>
+
+<main class="grid">
+  <section class="panel watch" aria-label="감시 종목">
+    <div class="panel-head"><h2>감시 종목</h2><span class="muted" id="watchCount"></span></div>
+    <div class="watch-head"><span>종목</span><span>현재가</span><span>등락</span><span>RVOL</span></div>
+    <div class="watch-list" id="watch"></div>
+  </section>
+
+  <section class="panel chart-panel" aria-label="차트">
+    <div class="panel-head">
+      <h2 id="chartTitle">감시 종목을 누르면 1분봉이 보입니다</h2>
+      <div class="legend"><span class="lg vwap">VWAP</span><span class="lg avg">평균단가</span><span class="lg stop">스톱</span></div>
+    </div>
+    <div class="chart" id="chart"></div>
+  </section>
+
+  <section class="panel positions" aria-label="보유 포지션">
+    <div class="panel-head"><h2>보유 포지션</h2><span class="muted" id="posCount">0 / 2</span></div>
+    <div class="pos-list" id="positions"></div>
+    <p class="empty" id="posEmpty">보유 중인 종목이 없습니다. 조건을 만족하는 신호가 오면 여기에 나타납니다.</p>
+  </section>
+</main>
+
+<section class="lower">
+  <section class="panel activity" aria-label="활동 기록">
+    <div class="panel-head"><h2>활동</h2>
+      <div class="filters" role="tablist">
+        <button class="tab on" data-f="all">전체</button><button class="tab" data-f="trade">체결·신호</button><button class="tab" data-f="warn">경고</button>
+      </div>
+    </div>
+    <ol class="log" id="log"></ol>
+  </section>
+  <section class="panel today" aria-label="오늘 기록">
+    <div class="panel-head"><h2>오늘 기록</h2><span class="muted" id="reportDay"></span></div>
+    <dl class="stats">
+      <div><dt>거래</dt><dd id="stTrades">0</dd></div>
+      <div><dt>승률</dt><dd id="stWin">-</dd></div>
+      <div><dt>손익비</dt><dd id="stPayoff">-</dd></div>
+      <div><dt>최대 낙폭</dt><dd id="stMdd">-</dd></div>
+    </dl>
+    <ul class="reasons" id="reasons"></ul>
+  </section>
+</section>
+
+<footer class="foot"><span id="footStatus"></span><span>차트: TradingView Lightweight Charts</span></footer>
+
+<div class="kill" id="kill" hidden>
+  <div class="kill-sweep"></div>
+  <div class="kill-card">
+    <h3>킬 스위치가 발동했습니다</h3>
+    <p id="killReason"></p>
+    <p class="muted">오늘은 더 이상 신규 주문을 내지 않습니다. 남은 포지션은 시장가로 정리합니다.</p>
+    <button class="btn ghost" id="killDismiss">화면 확인</button>
+  </div>
+</div>
+
+<dialog class="modal" id="armDialog">
+  <form method="dialog">
+    <h3>실거래를 시작할까요?</h3>
+    <p>지금부터 조건을 만족하면 토스증권 계좌로 실제 주문이 나갑니다. 확인하려면 아래에 <b>시작</b>을 입력하세요.</p>
+    <input id="armInput" autocomplete="off" placeholder="시작">
+    <menu><button value="cancel" class="btn ghost">취소</button><button value="ok" id="armOk" class="btn arm" disabled>실거래 시작</button></menu>
+  </form>
+</dialog>
+
+<dialog class="modal" id="panicDialog">
+  <form method="dialog">
+    <h3>보유 종목을 전부 청산할까요?</h3>
+    <p>미체결 주문을 취소하고 봇이 보유한 종목을 시장가로 매도합니다. 킬 스위치가 켜져 오늘은 신규 진입을 하지 않습니다.</p>
+    <menu><button value="cancel" class="btn ghost">취소</button><button value="ok" class="btn danger">전량 청산</button></menu>
+  </form>
+</dialog>
+
+<aside class="drawer" id="drawer" aria-label="설정" hidden>
+  <div class="drawer-head"><h3>매매 설정</h3><button class="btn ghost" id="drawerClose">닫기</button></div>
+  <form id="settingsForm" class="settings"></form>
+  <div class="drawer-foot"><span class="muted" id="settingsMsg"></span><button class="btn arm" id="settingsSave">저장</button></div>
+</aside>
+
+<script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

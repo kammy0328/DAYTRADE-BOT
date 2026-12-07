@@ -1,0 +1,493 @@
+(() => {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s);
+  const T = window.UI_TOKEN;
+  const won = (v) => (v == null || isNaN(v) ? "-" : Math.round(v).toLocaleString("ko-KR"));
+  const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + won(Math.abs(v));
+  const pct = (v, d = 2) => (v == null || isNaN(v) ? "-" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(d) + "%");
+  const cls = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  const REASON = {
+    STOP_LOSS: "손절", TRAILING_STOP: "트레일링 청산", TAKE_PROFIT: "부분 익절", TIME_CUT: "타임컷",
+    MARKET_CLOSE: "장 마감 청산", KILL_SWITCH: "킬 스위치 청산", MANUAL: "수동 청산", CATASTROPHE: "비상 손절",
+  };
+  const MODE = { demo: "데모", paper: "페이퍼", live: "실거래" };
+
+  const S = { snap: null, selected: null, rows: new Map(), cards: new Map(), lastExit: {}, logFilter: "all",
+              chart: null, candle: null, vwap: null, lines: [], lastBar: null, settings: {} };
+
+  async function api(cmd, arg) {
+    const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd, arg }) });
+    return r.json();
+  }
+
+  // ------------------------------------------------------------ 숫자 롤링
+  function rollNumber(el, text) {
+    if (el.dataset.text === text) return;
+    const prev = el.dataset.text || "";
+    el.dataset.text = text;
+    const chars = [...text];
+    if (prev.length !== text.length || el.children.length !== chars.length + 1) {
+      el.innerHTML = "";
+      chars.forEach((c) => el.appendChild(makeChar(c)));
+      const u = document.createElement("span"); u.className = "unit"; u.textContent = "원"; el.appendChild(u);
+      requestAnimationFrame(() => chars.forEach((c, i) => setChar(el.children[i], c)));
+      return;
+    }
+    chars.forEach((c, i) => {
+      const node = el.children[i];
+      const isDigit = /\d/.test(c);
+      if (isDigit !== node.classList.contains("digit")) el.replaceChild(makeChar(c), node), setChar(el.children[i], c);
+      else setChar(node, c);
+    });
+  }
+  function makeChar(c) {
+    if (/\d/.test(c)) {
+      const d = document.createElement("span"); d.className = "digit";
+      const col = document.createElement("span"); col.className = "col";
+      for (let i = 0; i < 10; i++) { const s = document.createElement("span"); s.textContent = i; col.appendChild(s); }
+      d.appendChild(col); return d;
+    }
+    const s = document.createElement("span"); s.className = "ch"; s.textContent = c; return s;
+  }
+  function setChar(node, c) {
+    if (node.classList.contains("digit")) node.firstChild.style.transform = `translateY(${-Number(c) * 1.12}em)`;
+    else node.textContent = c;
+  }
+
+  // ------------------------------------------------------------ 상단
+  function renderTop(s) {
+    const m = $("#mode");
+    m.textContent = MODE[s.mode] + (s.mode === "live" && !s.risk.armed ? " 대기" : "");
+    m.className = "mode " + (s.mode === "live" ? "live" + (s.risk.armed ? "" : " idle") : "");
+    $("#clock").textContent = (s.now || "").slice(11, 19);
+    $("#phase").textContent = s.phase_label;
+    const rg = $("#regime");
+    if (!s.regime.enabled) { rg.textContent = "시장 필터 꺼짐"; rg.className = "chip"; }
+    else if (s.regime.locked) { rg.textContent = `신규 매수 잠금 · ${s.regime.reason}`; rg.className = "chip lock"; }
+    else if (!s.regime.indices.some((i) => i.price > 0)) { rg.textContent = "지수 데이터 대기"; rg.className = "chip"; }
+    else {
+      const idx = s.regime.indices.map((i) => `${i.symbol === "KOSPI" ? "코스피" : i.symbol === "KOSDAQ" ? "코스닥" : i.symbol} ${pct(i.change)}`).join("  ");
+      rg.textContent = idx || "시장 정상"; rg.className = "chip";
+    }
+    const c = $("#conn");
+    const ok = s.conn.connected && !s.conn.ip_blocked;
+    c.className = "conn " + (ok ? "ok" : "bad");
+    $("#connText").textContent = s.conn.ip_blocked ? "허용 IP 차단" : ok ? `실시간 ${s.conn.subscribed}종목` : "재연결 중";
+    const pause = $("#btnPause");
+    pause.textContent = s.risk.manual_pause ? "진입 재개" : "진입 일시정지";
+    pause.classList.toggle("on", s.risk.manual_pause);
+    const arm = $("#btnArm");
+    arm.hidden = s.mode !== "live";
+    arm.textContent = s.risk.armed ? "실거래 중지" : "실거래 시작";
+    const notes = [];
+    if (s.status) notes.push(s.status);
+    if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
+    if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
+    if (s.mode === "live" && !s.risk.armed) notes.push("실거래 대기 중입니다. 시세와 신호는 보이지만 주문은 나가지 않습니다.");
+    const n = $("#notice");
+    n.hidden = !notes.length; n.textContent = notes.join("  ·  ");
+  }
+
+  // ------------------------------------------------------------ 손익 런웨이
+  function renderRunway(r) {
+    const pnl = r.pnl, lim = r.loss_limit;
+    const el = $("#pnlNum");
+    rollNumber(el, signed(pnl));
+    el.className = "pnl-num " + cls(Math.round(pnl));
+    $("#pnlPct").textContent = pct(r.pnl_pct);
+    $("#pnlPct").className = cls(r.pnl_pct);
+    $("#realized").textContent = signed(r.realized);
+    $("#unrealized").textContent = signed(r.unrealized);
+    const left = lim, right = Math.max(-lim, pnl * 1.12);
+    const span = right - left || 1;
+    const x = (v) => Math.min(100, Math.max(0, ((v - left) / span) * 100));
+    const zx = x(0), px = x(pnl);
+    $(".track-zero").style.left = zx + "%";
+    $(".zero-label").style.left = zx + "%";
+    $(".track-danger").style.width = x(lim * 0.75) + "%";
+    const f = $("#trackFill");
+    f.style.left = Math.min(zx, px) + "%"; f.style.width = Math.abs(px - zx) + "%";
+    f.style.background = pnl >= 0 ? "var(--up)" : "var(--down)";
+    const mk = $("#trackMarker");
+    mk.style.left = px + "%"; mk.className = "track-marker " + cls(pnl);
+    $("#track").classList.toggle("near", pnl <= lim * 0.6);
+    $("#killLabel").textContent = `킬 스위치 ${pct(r.loss_limit_pct, 1)} · ${signed(lim)}`;
+    $("#gainLabel").textContent = signed(right);
+    const dist = pnl - lim;
+    $("#trackNote").textContent = r.kill.active ? `킬 스위치 발동 · ${r.kill.reason}`
+      : `킬 스위치까지 ${won(dist)}원 남음 · 보유 ${r.positions}/${r.max_positions}종목`;
+  }
+
+  // ------------------------------------------------------------ 감시 종목
+  function renderWatch(list) {
+    const box = $("#watch");
+    $("#watchCount").textContent = `${list.length}종목`;
+    const seen = new Set();
+    list.sort((a, b) => (b.held - a.held) || (!!a.block - !!b.block) || (b.score - a.score));
+    list.forEach((w, i) => {
+      seen.add(w.symbol);
+      let row = S.rows.get(w.symbol);
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "row"; row.tabIndex = 0; row.dataset.sym = w.symbol;
+        row.innerHTML = `<span class="nm"><b></b><small></small></span><span class="px"></span><span class="chg"></span><span class="rv"></span>`;
+        row.addEventListener("click", () => select(w.symbol));
+        row.addEventListener("keydown", (e) => { if (e.key === "Enter") select(w.symbol); });
+        S.rows.set(w.symbol, row);
+      }
+      if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+      row.querySelector("b").innerHTML = escapeHtml(w.name) + (w.held ? '<span class="held-tag">보유</span>' : "");
+      const sm = row.querySelector("small");
+      sm.textContent = w.block ? w.block : `VWAP ${won(w.vwap)} ${w.price >= (w.vwap || 0) ? "위" : "아래"}`;
+      sm.className = w.block ? "" : "ready";
+      setPrice(row, w.price);
+      const ch = row.querySelector(".chg");
+      ch.textContent = pct(w.change, 1); ch.className = "chg " + cls(w.change);
+      const rv = row.querySelector(".rv");
+      rv.textContent = w.rvol ? w.rvol.toFixed(1) : "-"; rv.className = "rv" + (w.rvol >= 3 ? " hot" : "");
+      row.classList.toggle("sel", S.selected === w.symbol);
+    });
+    for (const [sym, row] of S.rows) if (!seen.has(sym)) { row.remove(); S.rows.delete(sym); }
+    if (!S.selected && list.length) select(list[0].symbol, true);
+  }
+  function setPrice(row, price) {
+    const px = row.querySelector(".px");
+    const prev = Number(px.dataset.v || 0);
+    if (prev === price) return;
+    px.dataset.v = price; px.textContent = won(price);
+    const t = performance.now();
+    if (prev && t - (Number(px.dataset.ft) || 0) > 650) {
+      px.dataset.ft = t;
+      px.classList.remove("flash-up", "flash-down"); void px.offsetWidth;
+      px.classList.add(price > prev ? "flash-up" : "flash-down");
+    }
+  }
+  function onTicks(batch) {
+    for (const [sym, price] of Object.entries(batch)) {
+      const row = S.rows.get(sym);
+      if (row) setPrice(row, price);
+      if (sym === S.selected && S.lastBar && S.candle) {
+        const b = S.lastBar;
+        b.close = price; b.high = Math.max(b.high, price); b.low = Math.min(b.low, price);
+        S.candle.update(b);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ 차트
+  function initChart() {
+    const el = $("#chart");
+    const LW = window.LightweightCharts;
+    if (!LW) return;
+    S.chart = LW.createChart(el, {
+      autoSize: true,
+      layout: { background: { color: "#000" }, textColor: "#6b6b70", fontSize: 11,
+                fontFamily: '"Pretendard Variable", Pretendard, sans-serif', attributionLogo: false },
+      grid: { vertLines: { color: "rgba(255,255,255,.035)" }, horzLines: { color: "rgba(255,255,255,.035)" } },
+      rightPriceScale: { borderColor: "rgba(255,255,255,.08)", scaleMargins: { top: .08, bottom: .12 } },
+      timeScale: { borderColor: "rgba(255,255,255,.08)", timeVisible: true, secondsVisible: false, rightOffset: 4, barSpacing: 7 },
+      crosshair: { mode: 0, vertLine: { color: "rgba(255,255,255,.25)", labelBackgroundColor: "#1a1a1a" },
+                   horzLine: { color: "rgba(255,255,255,.25)", labelBackgroundColor: "#1a1a1a" } },
+      localization: { priceFormatter: (p) => Math.round(p).toLocaleString("ko-KR") },
+    });
+    S.candle = S.chart.addCandlestickSeries({
+      upColor: "#ff5c5c", downColor: "#4f8cff", borderVisible: false, wickUpColor: "#ff5c5c", wickDownColor: "#4f8cff",
+      priceLineColor: "rgba(255,255,255,.35)",
+    });
+    S.vwap = S.chart.addLineSeries({ color: "rgba(214,214,214,.85)", lineWidth: 1, priceLineVisible: false,
+                                     lastValueVisible: false, crosshairMarkerVisible: false });
+  }
+  const KST = 9 * 3600;
+  function setChart(p) {
+    if (!S.candle || !p || p.symbol !== S.selected) return;
+    const bars = p.bars.map((b) => ({ time: b.t + KST, open: b.o, high: b.h, low: b.l, close: b.c }));
+    S.candle.setData(bars);
+    S.vwap.setData(p.bars.map((b) => ({ time: b.t + KST, value: b.vw })));
+    S.lastBar = bars.length ? { ...bars[bars.length - 1] } : null;
+    if (S.fitFor !== p.symbol) {
+      S.fitFor = p.symbol;
+      const ts = S.chart.timeScale();
+      ts.applyOptions({ barSpacing: bars.length < 60 ? 12 : 7 });
+      ts.scrollToRealTime();
+    }
+    updatePriceLines();
+  }
+  function updatePriceLines() {
+    if (!S.candle) return;
+    S.lines.forEach((l) => S.candle.removePriceLine(l)); S.lines = [];
+    const pos = (S.snap?.positions || []).find((p) => p.symbol === S.selected);
+    if (!pos) return;
+    S.lines.push(S.candle.createPriceLine({ price: pos.avg_price, color: "#bdbdbd", lineWidth: 1, lineStyle: 2, title: "평균" }));
+    if (pos.stop_price) S.lines.push(S.candle.createPriceLine({ price: pos.stop_price, color: "#4f8cff", lineWidth: 1, lineStyle: 0, title: pos.trail_active ? "트레일" : "스톱" }));
+  }
+  async function select(sym, auto = false) {
+    if (!auto) S.userPickAt = performance.now();
+    S.selected = sym;
+    for (const [s, row] of S.rows) row.classList.toggle("sel", s === sym);
+    const w = (S.snap?.watch || []).find((x) => x.symbol === sym);
+    $("#chartTitle").textContent = `${w ? w.name : sym} · 1분봉`;
+    const res = await api("select", sym);
+    if (res.chart) setChart(res.chart);
+  }
+
+  // ------------------------------------------------------------ 포지션
+  function renderPositions(list, s) {
+    const box = $("#positions");
+    $("#posCount").textContent = `${list.length} / ${s.risk.max_positions}`;
+    $("#posEmpty").hidden = list.length > 0 || box.querySelector(".card.leaving");
+    const seen = new Set();
+    for (const p of list) {
+      seen.add(p.symbol);
+      let c = S.cards.get(p.symbol);
+      if (!c) {
+        c = document.createElement("article");
+        c.className = "card enter";
+        c.innerHTML = `<div class="in">
+          <div class="card-top"><div class="nm"><b></b><small></small></div><div class="ret"><b></b><small></small></div></div>
+          <div class="gauge"><div class="rail"></div><div class="seg"></div><div class="avg"></div><div class="stop"></div><div class="peak"></div><div class="now"></div></div>
+          <div class="gauge-labels"><span class="gl-stop"></span><span class="gl-peak"></span></div>
+          <div class="card-foot"><div class="tags"></div><span class="timer"><svg viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="8"/><circle class="fg" cx="10" cy="10" r="8" stroke-dasharray="50.27" stroke-dashoffset="0"/></svg><span class="tt"></span></span><button class="btn sm ghost">청산</button></div>
+        </div><div class="stamp"></div>`;
+        c.querySelector("button").addEventListener("click", () => api("close", p.symbol));
+        c.querySelector(".nm").addEventListener("click", () => select(p.symbol));
+        box.prepend(c);
+        S.cards.set(p.symbol, c);
+        // 새 포지션이 생기면, 사용자가 최근에 직접 고른 종목이 없을 때 차트를 그 종목으로 전환
+        if (!S.userPickAt || performance.now() - S.userPickAt > 30000) select(p.symbol, true);
+        requestAnimationFrame(() => requestAnimationFrame(() => c.classList.remove("enter")));
+      }
+      fillCard(c, p, s);
+    }
+    for (const [sym, c] of S.cards) {
+      if (seen.has(sym) || c.classList.contains("leaving")) continue;
+      const ex = S.lastExit[sym];
+      c.querySelector(".stamp").innerHTML = ex ? `<span class="${cls(ex.ret)}">${REASON[ex.reason] || "청산"} ${pct(ex.ret)}</span>` : "청산 완료";
+      c.classList.add("stamped");
+      c.dataset.leaving = "1";
+      setTimeout(() => c.classList.add("leaving"), 1500);
+      setTimeout(() => { c.remove(); S.cards.delete(sym); $("#posEmpty").hidden = S.cards.size > 0; }, 2000);
+    }
+    updatePriceLines();
+  }
+  function fillCard(c, p, s) {
+    c.querySelector(".nm b").textContent = p.name;
+    c.querySelector(".nm small").textContent = `${p.qty.toLocaleString()}주 · 평균 ${won(p.avg_price)}${p.adopted ? " · 인수" : ""}`;
+    const rb = c.querySelector(".ret b");
+    rb.textContent = pct(p.pnl_pct); rb.className = cls(p.pnl_pct);
+    c.querySelector(".ret small").textContent = signed(p.unrealized + (p.realized || 0)) + "원";
+    const lo = Math.min(p.stop_price || p.avg_price * 0.985, p.last_price, p.avg_price) * 0.999;
+    const hi = Math.max(p.peak_price, p.last_price, p.avg_price * 1.02) * 1.001;
+    const x = (v) => Math.min(100, Math.max(0, ((v - lo) / (hi - lo)) * 100));
+    c.querySelector(".avg").style.left = x(p.avg_price) + "%";
+    c.querySelector(".stop").style.left = x(p.stop_price) + "%";
+    c.querySelector(".peak").style.left = x(p.peak_price) + "%";
+    const now = c.querySelector(".now");
+    now.style.left = x(p.last_price) + "%";
+    now.style.background = p.last_price >= p.avg_price ? "var(--up)" : "var(--down)";
+    const seg = c.querySelector(".seg");
+    const a = x(p.avg_price), b = x(p.last_price);
+    seg.style.left = Math.min(a, b) + "%"; seg.style.width = Math.abs(b - a) + "%";
+    seg.style.background = p.last_price >= p.avg_price ? "var(--up)" : "var(--down)";
+    c.querySelector(".gl-stop").textContent = `${p.trail_active ? "트레일 스톱" : "스톱"} ${won(p.stop_price)}`;
+    c.querySelector(".gl-peak").textContent = `고점 ${won(p.peak_price)}`;
+    const tags = [];
+    if (p.trail_active) tags.push('<span class="tag trail">트레일링</span>');
+    if (p.partial_taken) tags.push('<span class="tag">부분 익절함</span>');
+    if (p.catastrophe) tags.push('<span class="tag">서버 손절 대기</span>');
+    if (p.exiting) tags.push('<span class="tag warn">청산 주문 중</span>');
+    c.querySelector(".tags").innerHTML = tags.join("");
+    c.classList.toggle("exiting", !!p.exiting);
+    const limit = (s.time_cut_min || 4) * 60;
+    const timer = c.querySelector(".timer");
+    const fg = c.querySelector(".fg");
+    if (p.trail_active) {
+      timer.hidden = true;
+    } else {
+      timer.hidden = false;
+      const frac = Math.min(1, p.held_s / limit);
+      fg.style.strokeDashoffset = String(50.27 * frac);
+      const left = Math.max(0, limit - p.held_s);
+      c.querySelector(".tt").textContent = left > 0 ? `타임컷 ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}` : "타임컷 판정";
+      timer.classList.toggle("late", frac > .75);
+    }
+  }
+
+  // ------------------------------------------------------------ 로그
+  function addLog(l, prepend = true) {
+    const li = document.createElement("li");
+    const kind = l.level === "warn" || l.level === "error" ? l.level : (l.cat === "fill" ? "fill" : l.cat === "signal" ? "signal" : "info");
+    li.className = kind;
+    li.dataset.f = kind === "warn" || kind === "error" ? "warn" : kind === "fill" || kind === "signal" ? "trade" : "other";
+    li.innerHTML = `<time>${(l.ts || "").slice(11, 19)}</time><i></i><span></span>`;
+    li.querySelector("span").textContent = l.msg;
+    applyFilter(li);
+    const box = $("#log");
+    if (prepend) box.prepend(li); else box.appendChild(li);
+    while (box.children.length > 300) box.lastChild.remove();
+  }
+  function applyFilter(li) { li.hidden = S.logFilter !== "all" && li.dataset.f !== S.logFilter; }
+  document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
+    S.logFilter = t.dataset.f;
+    document.querySelectorAll("#log li").forEach(applyFilter);
+  }));
+
+  // ------------------------------------------------------------ 리포트
+  function renderReport(r) {
+    if (!r) return;
+    $("#reportDay").textContent = r.day;
+    $("#stTrades").textContent = r.trades;
+    $("#stWin").textContent = r.trades ? Math.round(r.win_rate * 100) + "%" : "-";
+    $("#stPayoff").textContent = r.trades && r.losses && r.payoff != null ? r.payoff.toFixed(2) : r.trades && !r.losses ? "손실 없음" : "-";
+    $("#stMdd").textContent = r.trades ? (r.mdd_pct * 100).toFixed(2) + "%" : "-";
+    const ul = $("#reasons"); ul.innerHTML = "";
+    Object.entries(r.by_reason || {}).sort((a, b) => b[1].count - a[1].count).forEach(([k, v]) => {
+      const li = document.createElement("li");
+      li.innerHTML = `<span>${REASON[k] || k}</span><span>${v.count}회</span><b class="${cls(v.net)}">${signed(v.net)}</b>`;
+      ul.appendChild(li);
+    });
+  }
+
+  // ------------------------------------------------------------ 킬 스위치
+  let killShown = false;
+  function renderKill(r) {
+    document.body.classList.toggle("killed", r.kill.active);
+    const k = $("#kill");
+    if (r.kill.active && !killShown) {
+      killShown = true;
+      $("#killReason").textContent = r.kill.reason;
+      k.hidden = false; k.classList.remove("dismissed");
+    }
+    if (!r.kill.active) { killShown = false; k.hidden = true; }
+  }
+  $("#killDismiss").addEventListener("click", () => $("#kill").classList.add("dismissed"));
+
+  // ------------------------------------------------------------ 버튼
+  $("#btnPause").addEventListener("click", () => api(S.snap?.risk.manual_pause ? "resume" : "pause"));
+  $("#btnPanic").addEventListener("click", () => $("#panicDialog").showModal());
+  $("#panicDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") api("panic"); });
+  $("#btnArm").addEventListener("click", () => {
+    if (S.snap?.risk.armed) { api("disarm"); return; }
+    $("#armInput").value = ""; $("#armOk").disabled = true; $("#armDialog").showModal();
+  });
+  $("#armInput").addEventListener("input", (e) => { $("#armOk").disabled = e.target.value.trim() !== "시작"; });
+  $("#armDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") api("arm"); });
+
+  // ------------------------------------------------------------ 설정
+  const FIELDS = [
+    ["자금", [
+      ["risk.capital", "운용자금", "원", 1, "일일 손실 한도와 비중 계산 기준"],
+      ["risk.daily_loss_limit", "일일 손실 한도", "%", 100, "도달하면 킬 스위치"],
+      ["risk.max_positions", "최대 동시 보유", "종목", 1],
+      ["risk.max_weight", "종목당 최대 비중", "%", 100],
+      ["risk.max_order_krw", "종목당 최대 투입", "원", 1],
+    ]],
+    ["청산", [
+      ["risk.stop_loss_pct", "고정 손절", "%", 100],
+      ["risk.take_profit_pct", "목표 수익", "%", 100, "도달 시 부분 익절 후 트레일링"],
+      ["risk.trail_activate_pct", "트레일링 시작", "%", 100],
+      ["risk.trail_pct", "고점 대비 반락", "%", 100],
+      ["risk.time_cut_min", "타임컷", "분", 1],
+      ["risk.time_cut_min_progress", "타임컷 최소 수익", "%", 100],
+      ["risk.catastrophe_stop", "서버측 비상 손절", "bool", 1, "PC가 꺼져도 증권사에 손절 주문 유지"],
+    ]],
+    ["종목 선별", [
+      ["scanner.change_min", "등락률 하한", "%", 100],
+      ["scanner.change_max", "등락률 상한", "%", 100],
+      ["scanner.min_rvol", "최소 RVOL", "배", 1],
+      ["scanner.min_trading_amount", "최소 거래대금", "원", 1],
+      ["strategy.mode", "진입 방식", "select", 1, "", { breakout: "고점 돌파", vwap_reclaim: "VWAP 회복", both: "둘 다" }],
+      ["strategy.max_entries_per_symbol", "종목당 일일 진입", "회", 1],
+      ["regime.enabled", "시장 필터 사용", "bool", 1],
+    ]],
+  ];
+  function buildSettings(vals) {
+    const f = $("#settingsForm"); f.innerHTML = "";
+    for (const [title, rows] of FIELDS) {
+      const fs = document.createElement("fieldset");
+      fs.innerHTML = `<legend>${title}</legend>`;
+      for (const [key, label, unit, mul, help, opts] of rows) {
+        const lab = document.createElement("label");
+        const v = vals[key];
+        let input;
+        if (unit === "bool") input = `<input type="checkbox" name="${key}" ${v ? "checked" : ""}>`;
+        else if (unit === "select") input = `<select name="${key}">${Object.entries(opts).map(([k, n]) => `<option value="${k}" ${k === v ? "selected" : ""}>${n}</option>`).join("")}</select>`;
+        else input = `<input name="${key}" inputmode="decimal" value="${mul === 100 ? +(v * 100).toFixed(3) : v}" data-mul="${mul}">`;
+        lab.innerHTML = `<span>${label}${unit !== "bool" && unit !== "select" ? ` (${unit})` : ""}${help ? `<small>${help}</small>` : ""}</span>${input}`;
+        fs.appendChild(lab);
+      }
+      f.appendChild(fs);
+    }
+  }
+  $("#btnSettings").addEventListener("click", async () => {
+    const r = await fetch(`/api/snapshot?t=${T}`).then((x) => x.json());
+    buildSettings(r.settings || {}); $("#settingsMsg").textContent = "";
+    $("#drawer").hidden = false;
+  });
+  $("#drawerClose").addEventListener("click", () => { $("#drawer").hidden = true; });
+  $("#settingsSave").addEventListener("click", async () => {
+    const out = {};
+    $("#settingsForm").querySelectorAll("input, select").forEach((el) => {
+      if (el.type === "checkbox") out[el.name] = el.checked;
+      else if (el.tagName === "SELECT") out[el.name] = el.value;
+      else out[el.name] = Number(el.value) / (Number(el.dataset.mul) === 100 ? 100 : 1);
+    });
+    const r = await api("settings", out);
+    $("#settingsMsg").textContent = r.ok ? `저장했습니다 (${r.applied.length}개 항목)` : "저장하지 못했습니다";
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#drawer").hidden = true; });
+
+  // ------------------------------------------------------------ 상태 반영
+  function applyState(s) {
+    S.snap = s;
+    renderTop(s);
+    renderRunway(s.risk);
+    renderWatch(s.watch);
+    renderPositions(s.positions, s);
+    renderKill(s.risk);
+    $("#footStatus").textContent = `재연결 ${s.conn.reconnects}회 · 오늘 체결 ${s.trades_today}건`;
+  }
+
+  function escapeHtml(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+  // ------------------------------------------------------------ 연결
+  let ws, retry = 0;
+  function connect() {
+    ws = new WebSocket(`ws://${location.host}/ws?t=${T}`);
+    ws.onopen = () => { retry = 0; };
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      switch (m.kind) {
+        case "state": applyState(m.data); break;
+        case "ticks": onTicks(m.data); break;
+        case "log": addLog(m.data); break;
+        case "chart": setChart(m.data); break;
+        case "fill":
+          if (m.data.purpose === "EXIT") {
+            const pos = (S.snap?.positions || []).find((p) => p.symbol === m.data.symbol);
+            const ret = pos ? m.data.price / pos.avg_price - 1 : 0;
+            S.lastExit[m.data.symbol] = { reason: m.data.reason, ret };
+          }
+          break;
+        case "report": renderReport(m.data); break;
+      }
+    };
+    ws.onclose = () => { setTimeout(connect, Math.min(5000, 500 * 2 ** retry++)); };
+  }
+
+  async function boot() {
+    initChart();
+    const s = await fetch(`/api/snapshot?t=${T}`).then((r) => r.json());
+    (s.logs || []).slice().reverse().forEach((l) => addLog(l, false));
+    renderReport(s.report);
+    applyState(s);
+    document.body.classList.remove("booting");
+    document.body.classList.add("ready");
+    connect();
+    setInterval(async () => {
+      try { const f = await fetch(`/api/snapshot?t=${T}`).then((r) => r.json()); renderReport(f.report); } catch (e) {}
+    }, 5000);
+  }
+  boot();
+})();

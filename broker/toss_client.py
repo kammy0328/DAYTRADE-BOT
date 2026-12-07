@@ -1,0 +1,572 @@
+"""토스증권 Open API 구현체 (REST + WebSocket).
+
+스펙 출처: https://openapi.tossinvest.com/openapi-docs/latest/openapi.json (v1.2.x)
+           https://openapi.tossinvest.com/openapi-docs/latest/asyncapi.json
+
+핵심 주의점
+- client 당 유효 토큰 1개: 재발급하면 이전 토큰 즉시 무효 → WS 도 재연결 필요
+- 계좌/주문/조건주문 API 는 X-Tossinvest-Account 헤더(accountSeq) 필수
+- 허용 IP 미등록 시 403 ip-not-allowed (토큰 발급은 access_denied)
+- WS: 계정당 연결 2개, 연결당 구독 100건, 선언 5회/초, full-replace 선언, 180초 무송신 시 종료 → 60초마다 텍스트 "PING"
+- 주문 정정은 신규 orderId 로 대체(REPLACED)
+- clientOrderId 는 10분간 멱등키 → 네트워크 오류 시 같은 키로 재시도해도 중복 주문이 생기지 않음
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import time
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from typing import Any, Callable
+
+import aiohttp
+
+from broker.base_client import (BrokerError, ConnState, Holding, MarketDataClient, RankingItem, StockInfo,
+                                TradingClient, Warning_)
+from broker.rate_limiter import RateLimiter
+from core.clock import kst_now
+from core.models import BrokerOrderUpdate, OrderType, Side, Tick
+
+log = logging.getLogger("toss")
+
+
+def _f(v, default: float = 0.0) -> float:
+    try:
+        return float(v) if v is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _ts(v: str | None) -> datetime | None:
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(v)
+    except ValueError:
+        return None
+
+
+def parse_order(o: dict, event: str = "") -> BrokerOrderUpdate:
+    ex = o.get("execution") or {}
+    return BrokerOrderUpdate(
+        broker_id=o.get("orderId", ""), symbol=o.get("symbol", ""), side=Side(o.get("side", "BUY")),
+        status=o.get("status", ""), quantity=_f(o.get("quantity")), filled_qty=_f(ex.get("filledQuantity")),
+        avg_fill_price=_f(ex.get("averageFilledPrice"), 0.0) or None, commission=_f(ex.get("commission")),
+        tax=_f(ex.get("tax")), event=event, client_id=o.get("clientOrderId"), price=_f(o.get("price"), 0) or None,
+        order_type=o.get("orderType"), ts=_ts(ex.get("filledAt")) or _ts(o.get("orderedAt")),
+    )
+
+
+class TossClient(MarketDataClient, TradingClient):
+    def __init__(self, settings, is_peak: Callable[[], bool] | None = None,
+                 is_market_hours: Callable[[], bool] | None = None, trading_enabled: bool = True):
+        self.s = settings
+        self.api = settings.api
+        self.secrets = settings.secrets
+        self.trading_enabled = trading_enabled
+        self.limiter = RateLimiter(self.api.rate_limits, self.api.rate_safety, self.api.peak_rate_limits, is_peak)
+        self._is_market_hours = is_market_hours or (lambda: True)
+        self._session: aiohttp.ClientSession | None = None
+        self._token: str | None = None
+        self._token_exp = 0.0
+        self._token_version = 0
+        self._token_lock = asyncio.Lock()
+        self.account_seq: str = str(self.secrets.account_seq or "")
+        self.clock_skew_s: float | None = None
+        self.ip_blocked = False
+        # websocket
+        self.conn = ConnState()
+        self._desired_ticks: list[str] = []
+        self._declare_evt = asyncio.Event()
+        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._ws_task: asyncio.Task | None = None
+        self._stop = False
+        self._force_reconnect = asyncio.Event()
+        self._had_connection = False
+        self.on_tick = None
+        self.on_orderbook = None
+        self.on_order_update = None
+        self.on_conditional_update = None
+        self.on_reconnected = None
+        self.on_alert: Callable[[str, str], None] | None = None
+
+    @property
+    def is_live(self) -> bool:
+        return self.trading_enabled
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        if self._session is None:
+            timeout = aiohttp.ClientTimeout(total=self.api.http_timeout_s)
+            self._session = aiohttp.ClientSession(timeout=timeout)
+        await self.ensure_token()
+        if not self.account_seq and self.trading_enabled:
+            await self._resolve_account()
+        if self._ws_task is None:
+            self._ws_task = asyncio.create_task(self._ws_loop(), name="toss-ws")
+
+    async def close(self) -> None:
+        self._stop = True
+        self._declare_evt.set()
+        self._force_reconnect.set()
+        if self._ws is not None:
+            await self._ws.close()
+        if self._ws_task:
+            self._ws_task.cancel()
+            try:
+                await self._ws_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        if self._session:
+            await self._session.close()
+            self._session = None
+
+    # ------------------------------------------------------------------ auth
+    async def ensure_token(self, force: bool = False) -> str:
+        async with self._token_lock:
+            if not force and self._token and time.time() < self._token_exp - self.api.token_refresh_margin_s:
+                return self._token
+            if not self.secrets.client_id or not self.secrets.client_secret:
+                raise BrokerError(0, "missing-credentials", ".env 에 TOSS_CLIENT_ID / TOSS_CLIENT_SECRET 을 설정하세요")
+            await self.limiter.acquire("AUTH", 0)
+            assert self._session is not None
+            async with self._session.post(
+                    f"{self.api.rest_base}/oauth2/token",
+                    data={"grant_type": "client_credentials", "client_id": self.secrets.client_id,
+                          "client_secret": self.secrets.client_secret},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"}) as r:
+                body = await r.json(content_type=None)
+                if r.status != 200:
+                    code = body.get("error") if isinstance(body.get("error"), str) else \
+                        (body.get("error") or {}).get("code", "auth-failed")
+                    if r.status == 403 or code == "access_denied":
+                        self.ip_blocked = True
+                        self._alert("IP_BLOCKED", "허용 IP 가 아닌 곳에서 토큰 발급을 시도했습니다. WTS > 설정 > Open API > 허용 IP 를 확인하세요.")
+                    raise BrokerError(r.status, str(code), str(body))
+            self._token = body["access_token"]
+            self._token_exp = time.time() + float(body.get("expires_in", 86400))
+            self._token_version += 1
+            self.ip_blocked = False
+            log.info("토큰 발급 완료 (v%d, 만료 %ds)", self._token_version, int(body.get("expires_in", 0)))
+            return self._token
+
+    def token_expires_in(self) -> float:
+        return max(0.0, self._token_exp - time.time())
+
+    async def _resolve_account(self) -> None:
+        res = await self._request("GET", "/api/v1/accounts", "ACCOUNT")
+        accts = [a for a in res if a.get("accountType") == "BROKERAGE"]
+        if not accts:
+            raise BrokerError(404, "account-not-found", "종합매매 계좌가 없습니다")
+        self.account_seq = str(accts[0]["accountSeq"])
+
+    def _alert(self, kind: str, msg: str) -> None:
+        if self.on_alert:
+            try:
+                self.on_alert(kind, msg)
+            except Exception:  # pragma: no cover
+                pass
+
+    # ------------------------------------------------------------------ REST core
+    async def _request(self, method: str, path: str, group: str, *, params: dict | None = None,
+                       body: dict | None = None, account: bool = False, priority: int = 5,
+                       retries: int = 3, idempotent: bool | None = None) -> Any:
+        if idempotent is None:
+            idempotent = method == "GET"
+        attempt = 0
+        refreshed = False
+        while True:
+            attempt += 1
+            token = await self.ensure_token()
+            await self.limiter.acquire(group, priority)
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            if account:
+                headers["X-Tossinvest-Account"] = self.account_seq
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            assert self._session is not None
+            try:
+                async with self._session.request(method, f"{self.api.rest_base}{path}", params=params,
+                                                 json=body, headers=headers) as r:
+                    self.limiter.observe_headers(group, r.headers)
+                    self._observe_date(r.headers)
+                    data = await r.json(content_type=None) if r.content_length != 0 else {}
+                    if 200 <= r.status < 300:
+                        return (data or {}).get("result", data)
+                    err = (data or {}).get("error") or {}
+                    code = err.get("code", "unknown") if isinstance(err, dict) else str(err)
+                    msg = err.get("message", "") if isinstance(err, dict) else ""
+                    if r.status == 429 and attempt <= retries:
+                        ra = _f(r.headers.get("Retry-After"), 1.0)
+                        self.limiter.penalize(group, ra)
+                        await asyncio.sleep(ra * (2 ** (attempt - 1)) + random.random() * 0.2)
+                        continue
+                    if r.status == 401 and code in ("expired-token", "invalid-token", "token-revoked") and not refreshed:
+                        refreshed = True
+                        await self.ensure_token(force=True)
+                        continue
+                    if r.status == 403 and code == "ip-not-allowed":
+                        self.ip_blocked = True
+                        self._alert("IP_BLOCKED", "허용 IP 가 아닙니다 (403). 공인 IP 가 바뀌었는지 확인하세요.")
+                    if r.status >= 500 and idempotent and attempt <= retries:
+                        await asyncio.sleep(0.5 * 2 ** (attempt - 1))
+                        continue
+                    raise BrokerError(r.status, code, msg, err.get("data") if isinstance(err, dict) else None)
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                if idempotent and attempt <= retries:
+                    await asyncio.sleep(0.4 * 2 ** (attempt - 1))
+                    continue
+                raise BrokerError(0, "network", repr(e)) from e
+
+    def _observe_date(self, headers) -> None:
+        d = headers.get("Date")
+        if not d:
+            return
+        try:
+            server = parsedate_to_datetime(d).timestamp()
+            self.clock_skew_s = time.time() - server  # +면 로컬이 빠름 (해상도 1초)
+        except (TypeError, ValueError):
+            pass
+
+    # ------------------------------------------------------------------ market data
+    async def get_candles_1m(self, symbol: str, count: int = 200, before: datetime | None = None) -> list[dict]:
+        params = {"symbol": symbol, "interval": "1m", "count": min(200, count)}
+        if before:
+            params["before"] = before.isoformat()
+        res = await self._request("GET", "/api/v1/candles", "MARKET_DATA_CHART", params=params)
+        return _candles(res)
+
+    async def get_daily_candles(self, symbol: str, count: int = 2) -> list[dict]:
+        res = await self._request("GET", "/api/v1/candles", "MARKET_DATA_CHART",
+                                  params={"symbol": symbol, "interval": "1d", "count": count})
+        return _candles(res)
+
+    async def get_rankings(self, kind: str = "MARKET_TRADING_AMOUNT", count: int = 100,
+                           exclude_caution: bool = True) -> list[RankingItem]:
+        res = await self._request("GET", "/api/v1/rankings", "RANKING", params={
+            "type": kind, "marketCountry": "KR", "duration": "realtime",
+            "excludeInvestmentCaution": "true" if exclude_caution else "false", "count": count})
+        out = []
+        for it in (res or {}).get("rankings", []):
+            p = it.get("price") or {}
+            out.append(RankingItem(rank=int(it.get("rank", 0)), symbol=it["symbol"], last_price=_f(p.get("lastPrice")),
+                                   base_price=_f(p.get("basePrice")), change_rate=_f(p.get("changeRate")),
+                                   volume=_f(it.get("tradingVolume")), amount=_f(it.get("tradingAmount"))))
+        return out
+
+    async def get_stocks(self, symbols: list[str]) -> dict[str, StockInfo]:
+        out: dict[str, StockInfo] = {}
+        for i in range(0, len(symbols), 200):
+            chunk = symbols[i:i + 200]
+            res = await self._request("GET", "/api/v1/stocks", "STOCK", params={"symbols": ",".join(chunk)})
+            for s in res or []:
+                kd = s.get("koreanMarketDetail") or {}
+                out[s["symbol"]] = StockInfo(
+                    symbol=s["symbol"], name=s.get("name", s["symbol"]), market=s.get("market", ""),
+                    security_type=s.get("securityType", "STOCK"), is_common=bool(s.get("isCommonShare", True)),
+                    status=s.get("status", "ACTIVE"), suspended=bool(kd.get("krxTradingSuspended")),
+                    liquidation=bool(kd.get("liquidationTrading")))
+        return out
+
+    async def get_warnings(self, symbol: str) -> list[Warning_]:
+        res = await self._request("GET", f"/api/v1/stocks/{symbol}/warnings", "STOCK")
+        return [Warning_(w.get("warningType", ""), w.get("startDate"), w.get("endDate")) for w in res or []]
+
+    async def get_price_limits(self, symbol: str):
+        res = await self._request("GET", "/api/v1/price-limits", "MARKET_DATA", params={"symbol": symbol})
+        return _f(res.get("upperLimitPrice"), 0) or None, _f(res.get("lowerLimitPrice"), 0) or None
+
+    async def get_index_prices(self, symbols: list[str]) -> dict[str, float]:
+        res = await self._request("GET", "/api/v1/market-indicators/prices", "MARKET_INDICATOR",
+                                  params={"symbols": ",".join(symbols)})
+        return {r["symbol"]: _f(r.get("lastPrice")) for r in res or []}
+
+    async def get_index_candles_1m(self, symbol: str, count: int = 200) -> list[dict]:
+        res = await self._request("GET", f"/api/v1/market-indicators/{symbol}/candles", "MARKET_INDICATOR_CHART",
+                                  params={"interval": "1m", "count": count})
+        return _candles(res)
+
+    async def get_index_prev_close(self, symbol: str) -> float | None:
+        res = await self._request("GET", f"/api/v1/market-indicators/{symbol}/candles", "MARKET_INDICATOR_CHART",
+                                  params={"interval": "1d", "count": 3})
+        cs = _candles(res)
+        today = kst_now().date()
+        prev = [c for c in cs if c["t"].date() < today]
+        return prev[-1]["c"] if prev else None
+
+    async def get_market_calendar(self) -> dict | None:
+        res = await self._request("GET", "/api/v1/market-calendar/KR", "MARKET_INFO")
+        today = (res or {}).get("today") or {}
+        integ = today.get("integrated")
+        return (integ or {}).get("regularMarket") if integ else None
+
+    # ------------------------------------------------------------------ trading
+    def _need_trading(self) -> None:
+        if not self.trading_enabled:
+            raise BrokerError(0, "trading-disabled", "이 클라이언트는 시세 전용입니다")
+
+    async def place_order(self, client_id, symbol, side, qty, order_type, price) -> str:
+        self._need_trading()
+        body = {"clientOrderId": client_id, "symbol": symbol, "side": side.value,
+                "orderType": order_type.value, "quantity": str(int(qty)), "timeInForce": "DAY"}
+        if order_type == OrderType.LIMIT:
+            body["price"] = str(int(price))
+        # clientOrderId 멱등키 덕분에 네트워크 오류 재시도가 안전하다
+        res = await self._request("POST", "/api/v1/orders", "ORDER", body=body, account=True, priority=0,
+                                  idempotent=True)
+        return res["orderId"]
+
+    async def modify_order(self, broker_id, qty, order_type, price) -> str:
+        self._need_trading()
+        body = {"orderType": order_type.value, "quantity": str(int(qty))}
+        if order_type == OrderType.LIMIT:
+            body["price"] = str(int(price))
+        res = await self._request("POST", f"/api/v1/orders/{broker_id}/modify", "ORDER", body=body,
+                                  account=True, priority=0, idempotent=False)
+        return res["orderId"]
+
+    async def cancel_order(self, broker_id) -> None:
+        self._need_trading()
+        await self._request("POST", f"/api/v1/orders/{broker_id}/cancel", "ORDER", body={}, account=True,
+                            priority=0, idempotent=False)
+
+    async def get_order(self, broker_id) -> BrokerOrderUpdate:
+        res = await self._request("GET", f"/api/v1/orders/{broker_id}", "ORDER_HISTORY", account=True, priority=1)
+        return parse_order(res)
+
+    async def get_open_orders(self) -> list[BrokerOrderUpdate]:
+        res = await self._request("GET", "/api/v1/orders", "ORDER_HISTORY", params={"status": "OPEN"},
+                                  account=True, priority=2)
+        return [parse_order(o) for o in (res or {}).get("orders", [])]
+
+    async def get_holdings(self) -> list[Holding]:
+        res = await self._request("GET", "/api/v1/holdings", "ASSET", account=True, priority=2)
+        out = []
+        for it in (res or {}).get("items", []):
+            if it.get("marketCountry") != "KR":
+                continue
+            out.append(Holding(symbol=it["symbol"], name=it.get("name", ""), qty=int(_f(it.get("quantity"))),
+                               avg_price=_f(it.get("averagePurchasePrice")), last_price=_f(it.get("lastPrice"))))
+        return out
+
+    async def get_buying_power(self) -> float:
+        res = await self._request("GET", "/api/v1/buying-power", "ORDER_INFO", params={"currency": "KRW"},
+                                  account=True, priority=3)
+        return _f(res.get("cashBuyingPower"))
+
+    async def get_commission_rate(self) -> float | None:
+        res = await self._request("GET", "/api/v1/commissions", "ORDER_INFO", account=True, priority=6)
+        for r in res or []:
+            if r.get("marketCountry") == "KR":
+                return _f(r.get("commissionRate"))
+        return None
+
+    async def place_stop_conditional(self, client_id, symbol, qty, trigger, expire_date) -> str:
+        self._need_trading()
+        body = {"symbol": symbol, "type": "SINGLE", "quantity": str(int(qty)), "orderType": "MARKET",
+                "clientOrderId": client_id, "expireDate": expire_date,
+                "first": {"orderSide": "SELL", "triggerPrice": str(int(trigger))}}
+        res = await self._request("POST", "/api/v1/conditional-orders", "CONDITIONAL_ORDER", body=body,
+                                  account=True, priority=1, idempotent=True)
+        return res["conditionalOrderId"]
+
+    async def cancel_conditional(self, cond_id) -> None:
+        self._need_trading()
+        await self._request("DELETE", f"/api/v1/conditional-orders/{cond_id}", "CONDITIONAL_ORDER",
+                            account=True, priority=0, idempotent=False)
+
+    async def list_open_conditionals(self) -> list[dict]:
+        res = await self._request("GET", "/api/v1/conditional-orders", "CONDITIONAL_ORDER_HISTORY",
+                                  params={"status": "OPEN", "limit": 100}, account=True, priority=3)
+        return (res or {}).get("conditionalOrders", [])
+
+    # ------------------------------------------------------------------ websocket
+    async def set_tick_subscriptions(self, symbols: list[str]) -> None:
+        uniq = list(dict.fromkeys(symbols))
+        if uniq != self._desired_ticks:
+            self._desired_ticks = uniq
+            self._declare_evt.set()
+
+    def force_reconnect(self, reason: str = "") -> None:
+        self.conn.last_error = reason or "forced"
+        self._force_reconnect.set()
+
+    def _declaration(self) -> list:
+        decl: list = [{"id": f"req-{int(time.time()*1000)}"}]
+        budget = 100
+        acct = []
+        if self.trading_enabled and self.account_seq:
+            acct = [self.account_seq]
+            budget -= 2
+        ticks = self._desired_ticks[:budget]
+        if ticks:
+            decl.append({"type": "trade:kr", "codes": ticks})
+        if acct:
+            decl.append({"type": "personal:order", "codes": acct})
+            decl.append({"type": "personal:conditional-order", "codes": acct})
+        return decl
+
+    async def _ws_loop(self) -> None:
+        backoff = 1.0
+        while not self._stop:
+            token_v = self._token_version
+            try:
+                token = await self.ensure_token()
+                assert self._session is not None
+                self._ws = await self._session.ws_connect(
+                    self.api.ws_url, headers={"Authorization": f"Bearer {token}"}, heartbeat=None,
+                    timeout=aiohttp.ClientWSTimeout(ws_close=5.0), max_msg_size=4 * 1024 * 1024)
+            except aiohttp.WSServerHandshakeError as e:
+                self.conn.connected = False
+                self.conn.last_error = f"handshake {e.status}"
+                if e.status == 401:
+                    await self._safe_refresh()
+                elif e.status == 403:
+                    self.ip_blocked = True
+                    self._alert("IP_BLOCKED", "WebSocket 연결이 403 으로 거부됐습니다 (허용 IP).")
+                    backoff = 30.0
+                await self._sleep_backoff(backoff)
+                backoff = min(backoff * 2, 30.0)
+                continue
+            except Exception as e:  # 네트워크
+                self.conn.connected = False
+                self.conn.last_error = repr(e)
+                if not self.conn.down_since_mono:
+                    self.conn.down_since_mono = time.monotonic()
+                await self._sleep_backoff(backoff)
+                backoff = min(backoff * 2, 30.0)
+                continue
+
+            backoff = 1.0
+            self.conn.connected = True
+            self.conn.last_msg_mono = time.monotonic()
+            self.conn.down_since_mono = 0.0
+            first = not self._had_connection
+            if not first:
+                self.conn.reconnects += 1
+            self._had_connection = True
+            self._force_reconnect.clear()
+            self._declare_evt.set()
+            tasks = [asyncio.create_task(self._ws_pinger()), asyncio.create_task(self._ws_declarer()),
+                     asyncio.create_task(self._ws_reader()), asyncio.create_task(self._ws_watchdog(token_v))]
+            if not first and self.on_reconnected:
+                asyncio.create_task(self.on_reconnected())
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
+            self.conn.connected = False
+            self.conn.down_since_mono = time.monotonic()
+            await asyncio.sleep(0.3)
+
+    async def _sleep_backoff(self, s: float) -> None:
+        try:
+            await asyncio.wait_for(self._force_reconnect.wait(), timeout=s + random.random() * 0.5)
+        except asyncio.TimeoutError:
+            pass
+        self._force_reconnect.clear()
+
+    async def _safe_refresh(self) -> None:
+        try:
+            await self.ensure_token(force=True)
+        except BrokerError as e:
+            self.conn.last_error = str(e)
+
+    async def _ws_pinger(self) -> None:
+        while True:
+            await asyncio.sleep(self.api.ws_ping_interval_s)
+            await self._ws.send_str("PING")
+
+    async def _ws_declarer(self) -> None:
+        last = 0.0
+        while True:
+            await self._declare_evt.wait()
+            self._declare_evt.clear()
+            gap = time.monotonic() - last
+            if gap < 0.25:  # 5회/초 제한 여유
+                await asyncio.sleep(0.25 - gap)
+            await self._ws.send_str(json.dumps(self._declaration()))
+            last = time.monotonic()
+
+    async def _ws_watchdog(self, token_v: int) -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            if self._force_reconnect.is_set():
+                return
+            if self._token_version != token_v:
+                return  # 토큰이 바뀌면 이전 연결은 곧 auth-revoked → 선제 재연결
+            idle = time.monotonic() - self.conn.last_msg_mono
+            if self._desired_ticks and self._is_market_hours() and idle > self.api.ws_stale_s:
+                self.conn.last_error = f"stale {idle:.0f}s"
+                return
+
+    async def _ws_reader(self) -> None:
+        async for msg in self._ws:
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    return
+                continue
+            self.conn.last_msg_mono = time.monotonic()
+            try:
+                frame = json.loads(msg.data)
+            except ValueError:
+                continue
+            self.handle_frame(frame)
+            if frame.get("type") == "error":
+                code = (frame.get("error") or {}).get("code")
+                if code in ("auth-revoked", "server-shutdown"):
+                    if code == "auth-revoked":
+                        await self._safe_refresh()
+                    return
+
+    def handle_frame(self, frame: dict) -> None:
+        """수신 프레임 디스패치 (테스트에서 직접 호출 가능)."""
+        ftype = frame.get("type")
+        if ftype == "message":
+            topic: str = frame.get("topic", "")
+            data = frame.get("data") or {}
+            if topic.startswith("trade:kr:"):
+                if self.on_tick:
+                    self.on_tick(Tick(topic[9:], _f(data.get("price")), _f(data.get("volume")),
+                                      _ts(data.get("timestamp")) or kst_now()))
+            elif topic.startswith("orderbook:kr:"):
+                if self.on_orderbook:
+                    self.on_orderbook(topic[13:], data)
+            elif topic.startswith("personal:order:"):
+                if self.on_order_update and data.get("order"):
+                    self.on_order_update(parse_order(data["order"], data.get("event", "")))
+            elif topic.startswith("personal:conditional-order:"):
+                if self.on_conditional_update:
+                    self.on_conditional_update(data)
+        elif ftype == "subscriptions":
+            self.conn.subscribed = frame.get("subscribed", [])
+            rej = frame.get("rejected", [])
+            self.conn.rejected = rej
+            bad = {r.get("target", "").split(":")[-1] for r in rej
+                   if r.get("code") in ("stock-not-found", "symbol-market-mismatch")}
+            if bad:
+                self._desired_ticks = [s for s in self._desired_ticks if s not in bad]
+        elif ftype == "error":
+            code = (frame.get("error") or {}).get("code")
+            self.conn.last_error = code or "error"
+            if code == "rate-limit-exceeded":
+                loop = asyncio.get_event_loop()
+                loop.call_later(1.1, self._declare_evt.set)
+
+
+def _candles(res) -> list[dict]:
+    cs = []
+    for c in (res or {}).get("candles", []):
+        t = _ts(c.get("timestamp"))
+        if t is None:
+            continue
+        cs.append({"t": t, "o": _f(c.get("openPrice")), "h": _f(c.get("highPrice")), "l": _f(c.get("lowPrice")),
+                   "c": _f(c.get("closePrice")), "v": _f(c.get("volume"))})
+    cs.sort(key=lambda x: x["t"])
+    return cs

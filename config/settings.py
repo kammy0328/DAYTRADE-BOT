@@ -1,0 +1,286 @@
+"""중앙 설정.
+
+우선순위: 기본값 < .env(환경변수) < data/user_settings.json (UI에서 저장한 값)
+비밀정보(Client ID/Secret, 계좌, 텔레그램 토큰)는 .env 에서만 읽고 user_settings.json 에는 저장하지 않는다.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field, fields
+from datetime import time
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover
+    load_dotenv = None
+
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+# exe(PyInstaller)로 실행하면 .env 와 data 폴더는 exe 옆에 둔다
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else ROOT
+DATA_DIR = APP_DIR / "data"
+USER_SETTINGS_PATH = DATA_DIR / "user_settings.json"
+
+
+def _t(s: str) -> time:
+    h, m = s.split(":")[:2]
+    return time(int(h), int(m))
+
+
+def _env(name: str, default=None, cast=str):
+    v = os.getenv(name)
+    if v is None or v == "":
+        return default
+    if cast is bool:
+        return v.strip().lower() in ("1", "true", "yes", "y", "on")
+    return cast(v)
+
+
+@dataclass
+class Secrets:
+    client_id: str = ""
+    client_secret: str = ""
+    account_seq: str = ""  # X-Tossinvest-Account (accountSeq). 비우면 첫 번째 BROKERAGE 계좌 자동 선택
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+    def masked(self) -> dict:
+        def m(s: str) -> str:
+            return "" if not s else (s[:4] + "…" + s[-2:] if len(s) > 8 else "••••")
+        return {k: m(v) for k, v in asdict(self).items()}
+
+
+@dataclass
+class ApiSettings:
+    rest_base: str = "https://openapi.tossinvest.com"
+    ws_url: str = "wss://openapi-ws.tossinvest.com/ws/v1"
+    http_timeout_s: float = 8.0
+    # 그룹별 초당 한도 (overview.md 기준, 응답 헤더 X-RateLimit-Limit 로 자동 보정)
+    rate_limits: dict = field(default_factory=lambda: {
+        "AUTH": 5, "ACCOUNT": 1, "ASSET": 5, "TRANSACTION": 5, "STOCK": 5, "STOCK_ALL": 1,
+        "STOCK_TRADING_TREND": 10, "MARKET_INFO": 3, "MARKET_DATA": 15, "MARKET_DATA_CHART": 20,
+        "RANKING": 5, "MARKET_INDICATOR_PRICE": 10, "MARKET_INDICATOR": 10, "MARKET_INDICATOR_CHART": 5,
+        "SECTOR": 5, "SECTOR_RANKING": 5, "ORDER": 10, "ORDER_HISTORY": 5, "ORDER_INFO": 6,
+        "CONDITIONAL_ORDER": 5, "CONDITIONAL_ORDER_HISTORY": 10,
+    })
+    # 피크 시간(09:00~09:10) 한도
+    peak_rate_limits: dict = field(default_factory=lambda: {"ORDER_INFO": 3})
+    rate_safety: float = 0.8  # 한도의 80%만 사용
+    ws_ping_interval_s: int = 60
+    ws_stale_s: float = 8.0          # 장중 전체 수신이 이 시간 이상 끊기면 재연결
+    symbol_stale_s: float = 10.0     # 종목별 무수신 경고 임계치
+    ws_long_outage_alert_s: int = 60
+    token_refresh_margin_s: int = 3600
+
+
+@dataclass
+class ScheduleSettings:
+    preopen: str = "08:40"            # 토큰/시간동기/베이스라인/프리로드
+    market_open: str = "09:00"
+    no_entry_until: str = "09:05"     # 장 초반 진입 금지 (0이면 09:00과 동일하게)
+    entry_cutoff: str = "15:10"       # 신규 진입 마감
+    liquidation_start: str = "15:15"  # 장 마감 청산 시작
+    liquidation_deadline: str = "15:19"  # 이 시각까지 미청산분은 시장가 강제
+    closing_auction: str = "15:20"    # 종가 단일가 시작
+    market_close: str = "15:30"
+    report_at: str = "15:35"
+
+
+@dataclass
+class ScannerSettings:
+    interval_s: int = 20
+    watch_slots: int = 20             # WS 구독 슬롯 (보유 종목은 별도로 항상 유지)
+    min_price: int = 1000             # 동전주 제외
+    min_trading_amount: int = 5_000_000_000   # 당일 거래대금 최소 50억
+    change_min: float = 0.02          # +2%
+    change_max: float = 0.12          # +12%
+    overheat_block: float = 0.22      # +22% 이상 추격 금지
+    min_rvol: float = 2.0
+    allow_etf: bool = False
+    allow_preferred: bool = False
+    exclude_symbols: list = field(default_factory=list)  # 장기 보유 종목 등 봇이 건드리지 않을 종목
+    rvol_lookback_days: int = 5
+    vi_cooldown_s: int = 300          # VI 해제 후 진입 보류 시간
+    spike_block_pct: float = 0.05     # 최근 3분 내 +5% 이상 단발 급등이면 추격 금지
+
+
+@dataclass
+class RegimeSettings:
+    enabled: bool = True
+    indices: list = field(default_factory=lambda: ["KOSPI", "KOSDAQ"])
+    index_drop_lock: float = -0.015   # 전일 대비 -1.5% 이하 신규 매수 잠금
+    ma_period_5m: int = 20
+    below_ma_bars: int = 3            # 5분봉 20이평 하회 연속 N봉이면 잠금
+    flash_drop_pct: float = 0.015     # 종목 단기 급락 감지 (window 내 -1.5%)
+    flash_window_s: int = 5
+    flash_cooldown_s: int = 180
+
+
+@dataclass
+class StrategySettings:
+    name: str = "momentum_breakout"
+    mode: str = "breakout"            # breakout | vwap_reclaim | both
+    breakout_lookback: int = 5        # 직전 N개 1분봉 고점 돌파
+    vol_mult: float = 2.0             # 신호봉 거래량 >= 직전 N봉 평균 * k
+    max_vwap_extension: float = 0.03  # VWAP 대비 +3% 이상 이격 시 추격 금지
+    min_body_ratio: float = 0.5       # 양봉 몸통 비율
+    max_entries_per_symbol: int = 2
+    entry_offset_ticks: int = 1       # 지정가 = 현재가 + N틱
+
+
+@dataclass
+class RiskSettings:
+    capital: int = 10_000_000         # 운용자금(원). 일일 손실 한도·비중 계산 기준
+    use_account_equity: bool = False  # True면 매수가능금액+봇 포지션 평가액을 기준으로
+    daily_loss_limit: float = 0.025   # -2.5% 도달 시 킬 스위치
+    max_positions: int = 2
+    max_weight: float = 0.4           # 종목당 최대 비중
+    max_order_krw: int = 5_000_000    # 종목당 최대 투입금 (원)
+    risk_per_trade: float = 0.005     # 1회 손절 시 운용자금 대비 최대 손실 (0이면 미사용)
+    stop_mode: str = "fixed_or_swing"  # fixed | swing | atr | fixed_or_swing
+    stop_loss_pct: float = 0.012
+    min_stop_pct: float = 0.006       # 스윙저점이 너무 가까울 때 최소 손절폭
+    atr_mult: float = 1.5
+    take_profit_pct: float = 0.02     # 목표 수익 도달 시
+    partial_take_ratio: float = 0.5   # 목표 도달 시 부분 익절 비율 (0이면 부분익절 없음)
+    trail_activate_pct: float = 0.01  # +1% 이상에서 트레일링 활성
+    trail_pct: float = 0.008          # 고점 대비 -0.8% 반락 시 청산
+    breakeven_after_pct: float = 0.008  # +0.8% 도달 후 손절선을 본전(+비용)으로
+    time_cut_min: float = 4.0
+    time_cut_min_progress: float = 0.003  # 경과 시점 수익률이 +0.3% 미만이면 타임컷
+    max_consecutive_rejects: int = 3
+    reject_pause_s: int = 120
+    catastrophe_stop: bool = True     # 서버측 조건주문 비상 손절
+    catastrophe_stop_pct: float = 0.03
+    # 비용 (수수료율은 API로 갱신, 거래세는 매도 시)
+    commission_rate: float = 0.00015
+    sell_tax_rate: float = 0.002      # 증권거래세(+농특세) — 실제 세율 확인 후 설정
+    slippage_ticks: int = 1           # 페이퍼 체결 시 시장가 슬리피지
+
+
+@dataclass
+class ExecutionSettings:
+    reprice_after_s: float = 1.5      # 지정가 미체결 시 정정까지 대기
+    max_reprices: int = 2
+    entry_cancel_after_s: float = 6.0  # 진입 주문은 이 시간 내 미체결 잔량 취소 (추격 안 함)
+    exit_market_after_reprices: bool = True
+    urgent_exit_market: bool = True   # STOP_LOSS / KILL_SWITCH / MARKET_CLOSE 는 바로 시장가
+    order_poll_s: float = 2.0         # WS 이벤트 누락 대비 상세 조회
+    reconcile_interval_s: int = 15
+    mismatch_safe_mode: bool = True
+
+
+@dataclass
+class NotifySettings:
+    telegram_enabled: bool = True
+    daily_report: bool = True
+
+
+@dataclass
+class Settings:
+    mode: str = "demo"               # demo | paper | live
+    secrets: Secrets = field(default_factory=Secrets)
+    api: ApiSettings = field(default_factory=ApiSettings)
+    schedule: ScheduleSettings = field(default_factory=ScheduleSettings)
+    scanner: ScannerSettings = field(default_factory=ScannerSettings)
+    regime: RegimeSettings = field(default_factory=RegimeSettings)
+    strategy: StrategySettings = field(default_factory=StrategySettings)
+    risk: RiskSettings = field(default_factory=RiskSettings)
+    execution: ExecutionSettings = field(default_factory=ExecutionSettings)
+    notify: NotifySettings = field(default_factory=NotifySettings)
+    ui_port: int = 8765
+    demo_speed: float = 6.0          # demo 모드 시계 배속
+    db_path: str = str(DATA_DIR / "daytrade.sqlite3")
+
+    # ---- helpers ----
+    def t(self, key: str) -> time:
+        return _t(getattr(self.schedule, key))
+
+    # UI 에서 편집 가능한 항목 (섹션.키)
+    EDITABLE = (
+        "risk.capital", "risk.daily_loss_limit", "risk.max_positions", "risk.max_weight", "risk.max_order_krw",
+        "risk.stop_loss_pct", "risk.trail_activate_pct", "risk.trail_pct", "risk.take_profit_pct",
+        "risk.time_cut_min", "risk.time_cut_min_progress", "risk.catastrophe_stop",
+        "scanner.change_min", "scanner.change_max", "scanner.min_rvol", "scanner.min_trading_amount",
+        "strategy.mode", "strategy.max_entries_per_symbol", "regime.enabled",
+    )
+
+    def public_dict(self) -> dict:
+        d = asdict(self)
+        d["secrets"] = self.secrets.masked()
+        return d
+
+    def apply_overrides(self, overrides: dict) -> list[str]:
+        """{"risk.stop_loss_pct": 0.01, ...} 형태. 적용된 키 목록 반환."""
+        applied = []
+        for key, value in overrides.items():
+            if key not in self.EDITABLE:
+                continue
+            sec, attr = key.split(".")
+            obj = getattr(self, sec)
+            cur = getattr(obj, attr)
+            try:
+                if isinstance(cur, bool):
+                    value = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on")
+                elif isinstance(cur, int):
+                    value = int(float(value))
+                elif isinstance(cur, float):
+                    value = float(value)
+                else:
+                    value = str(value)
+            except (TypeError, ValueError):
+                continue
+            setattr(obj, attr, value)
+            applied.append(key)
+        return applied
+
+    def save_user_overrides(self) -> None:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        out = {}
+        for key in self.EDITABLE:
+            sec, attr = key.split(".")
+            out[key] = getattr(getattr(self, sec), attr)
+        USER_SETTINGS_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _apply_env_section(obj, prefix: str) -> None:
+    for f in fields(obj):
+        env_name = f"{prefix}_{f.name}".upper()
+        cur = getattr(obj, f.name)
+        if isinstance(cur, (dict, list)):
+            continue
+        cast = type(cur) if cur is not None else str
+        v = _env(env_name, None, cast)
+        if v is not None:
+            setattr(obj, f.name, v)
+
+
+def load_settings(mode: str | None = None, env_file: str | Path | None = None) -> Settings:
+    if load_dotenv is not None:
+        load_dotenv(env_file or APP_DIR / ".env", override=False)
+    s = Settings()
+    s.secrets = Secrets(
+        client_id=_env("TOSS_CLIENT_ID", ""),
+        client_secret=_env("TOSS_CLIENT_SECRET", ""),
+        account_seq=_env("TOSS_ACCOUNT_SEQ", ""),
+        telegram_bot_token=_env("TELEGRAM_BOT_TOKEN", ""),
+        telegram_chat_id=_env("TELEGRAM_CHAT_ID", ""),
+    )
+    for sec in ("api", "schedule", "scanner", "regime", "strategy", "risk", "execution", "notify"):
+        _apply_env_section(getattr(s, sec), sec)
+    s.mode = mode or _env("BOT_MODE", s.mode)
+    s.ui_port = _env("UI_PORT", s.ui_port, int)
+    excl = _env("SCANNER_EXCLUDE_SYMBOLS", "")
+    if excl:
+        s.scanner.exclude_symbols = [x.strip() for x in excl.split(",") if x.strip()]
+    if USER_SETTINGS_PATH.exists():
+        try:
+            s.apply_overrides(json.loads(USER_SETTINGS_PATH.read_text(encoding="utf-8")))
+        except (ValueError, OSError):
+            pass
+    if s.mode not in ("demo", "paper", "live"):
+        raise ValueError(f"알 수 없는 모드: {s.mode}")
+    return s

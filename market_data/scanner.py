@@ -1,0 +1,312 @@
+"""유니버스 스캐너.
+
+15~30초 주기로 거래대금 상위 종목을 받아 1차(정적)·2차(동적) 필터와 스코어링을 거쳐
+WebSocket 구독 슬롯(기본 20)에 유동성·변동성 종목만 유지한다. 보유 종목은 항상 구독 유지.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from broker.base_client import BrokerError, MarketDataClient, StockInfo
+from market_data.candle_builder import CandleBuilder
+
+log = logging.getLogger("scanner")
+
+BLOCK_WARNINGS = {"LIQUIDATION_TRADING", "OVERHEATED", "INVESTMENT_WARNING", "INVESTMENT_RISK", "STOCK_WARRANTS"}
+VI_WARNINGS = {"VI_STATIC", "VI_DYNAMIC", "VI_STATIC_AND_DYNAMIC"}
+
+
+@dataclass
+class WatchItem:
+    symbol: str
+    name: str
+    price: float
+    change: float
+    amount: float
+    rank: int
+    score: float = 0.0
+    rvol: float | None = None
+    vwap: float | None = None
+    blocked: str = ""          # 진입 차단 사유 (구독은 유지)
+    held: bool = False
+    added_at: datetime | None = None
+
+    def to_dict(self) -> dict:
+        return {"symbol": self.symbol, "name": self.name, "price": self.price, "change": self.change,
+                "amount": self.amount, "rank": self.rank, "score": round(self.score, 2), "rvol": self.rvol,
+                "vwap": self.vwap, "blocked": self.blocked, "held": self.held}
+
+
+@dataclass
+class _WarnCache:
+    types: set = field(default_factory=set)
+    fetched: datetime | None = None
+    vi_seen: datetime | None = None
+
+
+def static_reject(info: StockInfo | None, price: float, amount: float, sc) -> str:
+    """1차 정적 필터. 통과면 빈 문자열."""
+    if info is None:
+        return "종목정보 없음"
+    if info.status != "ACTIVE":
+        return "비활성"
+    if info.suspended:
+        return "거래정지"
+    if info.liquidation:
+        return "정리매매"
+    if "스팩" in info.name or "SPAC" in info.name.upper():
+        return "스팩"
+    if info.security_type in ("ETF", "ETN"):
+        if not sc.allow_etf:
+            return "ETF/ETN"
+    elif info.security_type != "STOCK":
+        return info.security_type
+    if not info.is_common and not sc.allow_preferred:
+        return "우선주"
+    if price < sc.min_price:
+        return "저가주"
+    if amount < sc.min_trading_amount:
+        return "거래대금 미달"
+    if info.symbol in sc.exclude_symbols:
+        return "제외 목록"
+    return ""
+
+
+class Scanner:
+    def __init__(self, settings, md: MarketDataClient, candles: CandleBuilder, clock, db=None, events=None):
+        self.s = settings
+        self.sc = settings.scanner
+        self.md = md
+        self.candles = candles
+        self.clock = clock
+        self.db = db
+        self.events = events
+        self.info: dict[str, StockInfo] = {}
+        self.watch: dict[str, WatchItem] = {}
+        self.held: set[str] = set()
+        self.warn: dict[str, _WarnCache] = {}
+        self._prep_tasks: dict[str, asyncio.Task] = {}
+        self._prep_sem = asyncio.Semaphore(3)
+        self.last_scan: datetime | None = None
+        self.on_watch_changed = None  # async callback(list[str])
+
+    # ------------------------------------------------------------------ 조회
+    def name(self, symbol: str) -> str:
+        i = self.info.get(symbol)
+        return i.name if i else symbol
+
+    def security_type(self, symbol: str) -> str:
+        i = self.info.get(symbol)
+        return i.security_type if i else "STOCK"
+
+    def subscriptions(self) -> list[str]:
+        return list(dict.fromkeys(list(self.held) + list(self.watch.keys())))
+
+    def entry_block_reason(self, symbol: str, now: datetime) -> str:
+        w = self.watch.get(symbol)
+        if w is None:
+            return "감시 목록 아님"
+        if w.blocked:
+            return w.blocked
+        wc = self.warn.get(symbol)
+        if wc:
+            if wc.types & VI_WARNINGS:
+                return "VI 발동"
+            if wc.vi_seen and now - wc.vi_seen < timedelta(seconds=self.sc.vi_cooldown_s):
+                return "VI 해제 직후"
+            if wc.types & BLOCK_WARNINGS:
+                return "투자유의"
+        return ""
+
+    async def refresh_warnings(self, symbol: str, force: bool = False) -> set:
+        now = self.clock.now()
+        wc = self.warn.setdefault(symbol, _WarnCache())
+        if not force and wc.fetched and now - wc.fetched < timedelta(seconds=45):
+            return wc.types
+        try:
+            ws = await self.md.get_warnings(symbol)
+        except BrokerError as e:
+            log.warning("warnings %s 실패: %s", symbol, e)
+            return wc.types
+        types = {w.type for w in ws}
+        if types & VI_WARNINGS:
+            wc.vi_seen = now
+        wc.types = types
+        wc.fetched = now
+        return types
+
+    # ------------------------------------------------------------------ 스캔
+    async def scan(self) -> list[WatchItem]:
+        now = self.clock.now()
+        try:
+            ranks = await self.md.get_rankings("MARKET_TRADING_AMOUNT", 100, True)
+        except BrokerError as e:
+            log.warning("랭킹 조회 실패: %s", e)
+            return list(self.watch.values())
+        unknown = [r.symbol for r in ranks if r.symbol not in self.info]
+        if unknown:
+            try:
+                self.info.update(await self.md.get_stocks(unknown))
+            except BrokerError as e:
+                log.warning("종목정보 조회 실패: %s", e)
+        cands: list[WatchItem] = []
+        for r in ranks:
+            info = self.info.get(r.symbol)
+            if static_reject(info, r.last_price, r.amount, self.sc):
+                continue
+            ser = self.candles.series.get(r.symbol)
+            w = WatchItem(r.symbol, info.name, r.last_price, r.change_rate, r.amount, r.rank)
+            if ser is not None and ser.seeded:
+                w.rvol = ser.rvol(now)
+                w.vwap = ser.vwap
+            reason = ""
+            if r.change_rate >= self.sc.overheat_block:
+                reason = "상한가 근접"
+            elif r.change_rate < self.sc.change_min or r.change_rate > self.sc.change_max:
+                # 이미 감시 중이면 범위를 약간 벗어나도 잠시 유지 (구독 교체 잦음 방지)
+                near = self.sc.change_min - 0.01 <= r.change_rate <= self.sc.change_max + 0.03
+                if r.symbol not in self.held and not (r.symbol in self.watch and near):
+                    continue
+                reason = "등락률 범위 밖"
+            if not reason and ser is not None and ser.seeded:
+                if w.rvol is not None and w.rvol < self.sc.min_rvol:
+                    reason = "RVOL 부족"
+                spike = self._recent_spike(r.symbol, now)
+                if spike >= self.sc.spike_block_pct:
+                    reason = "직전 급등 스파이크"
+            w.blocked = reason
+            w.score = self._score(w)
+            cands.append(w)
+
+        cands.sort(key=lambda w: (w.blocked != "", -w.score))
+        slots = self.sc.watch_slots
+        chosen: dict[str, WatchItem] = {}
+        # 보유 종목 우선
+        for sym in self.held:
+            w = next((c for c in cands if c.symbol == sym), None) or self.watch.get(sym) or \
+                WatchItem(sym, self.name(sym), 0, 0, 0, 0)
+            w.held = True
+            chosen[sym] = w
+        # 기존 멤버 유지(히스테리시스): 상위 slots+5 안에 있으면 유지
+        top_keep = {c.symbol for c in cands[:slots + 5]}
+        for sym in list(self.watch):
+            if len(chosen) >= slots + len(self.held):
+                break
+            if sym in top_keep and sym not in chosen:
+                chosen[sym] = next(c for c in cands if c.symbol == sym)
+        for c in cands:
+            if len(chosen) >= slots + len(self.held):
+                break
+            chosen.setdefault(c.symbol, c)
+
+        added = [s for s in chosen if s not in self.watch]
+        removed = [s for s in self.watch if s not in chosen]
+        for s in added:
+            chosen[s].added_at = now
+        for s in chosen:
+            if s in self.watch and self.watch[s].added_at:
+                chosen[s].added_at = self.watch[s].added_at
+        self.watch = chosen
+        self.last_scan = now
+        for s in removed:
+            self.candles.drop(s)
+            if self.db:
+                self.db.log_scanner(now, s, "OUT", 0.0)
+        for s in added:
+            if self.db:
+                self.db.log_scanner(now, s, "IN", chosen[s].score, chosen[s].to_dict())
+            self._schedule_prep(s)
+        if (added or removed) and self.on_watch_changed:
+            await self.on_watch_changed(self.subscriptions())
+        if self.events and (added or removed):
+            names = ", ".join(self.name(s) for s in added[:4])
+            msg = f"감시 종목 교체: +{len(added)} −{len(removed)}" + (f" ({names})" if names else "")
+            self.events.publish("log", {"ts": now.isoformat(), "level": "info", "cat": "scanner", "msg": msg})
+        # 상위 감시종목 경고 정보 주기 갱신 (레이트 고려해 일부만)
+        for sym in [s for s in chosen if not chosen[s].blocked][:6]:
+            await self.refresh_warnings(sym)
+        return list(chosen.values())
+
+    def _recent_spike(self, symbol: str, now: datetime) -> float:
+        ser = self.candles.series.get(symbol)
+        if not ser or not ser.recent:
+            return 0.0
+        cutoff = now - timedelta(minutes=3)
+        w = [p for ts, p in ser.recent if ts >= cutoff]
+        if len(w) < 2:
+            return 0.0
+        lo = min(w)
+        return (max(w) / lo - 1.0) if lo else 0.0
+
+    def _score(self, w: WatchItem) -> float:
+        # 거래대금 순위(유동성) + 등락률 스윗스팟 + RVOL + VWAP 위 여부
+        s = max(0.0, (101 - w.rank) / 100) * 2.0
+        mid = (self.sc.change_min + self.sc.change_max) / 2
+        width = (self.sc.change_max - self.sc.change_min) / 2 or 1
+        s += max(0.0, 1 - abs(w.change - mid) / width) * 1.5
+        if w.rvol:
+            s += min(w.rvol, 8.0) / 8.0 * 2.5
+        if w.vwap and w.price:
+            s += 0.5 if w.price >= w.vwap else -0.5
+        return s
+
+    # ------------------------------------------------------------------ 준비(시드/RVOL)
+    def _schedule_prep(self, symbol: str) -> None:
+        if symbol in self._prep_tasks and not self._prep_tasks[symbol].done():
+            return
+        self._prep_tasks[symbol] = asyncio.create_task(self.prepare(symbol))
+
+    async def prepare(self, symbol: str) -> None:
+        async with self._prep_sem:
+            now = self.clock.now()
+            try:
+                # 오늘 분봉 (최대 390개 → 2페이지)
+                bars = await self.md.get_candles_1m(symbol, 200)
+                if bars and bars[0]["t"].date() == now.date() and bars[0]["t"].hour * 60 + bars[0]["t"].minute > 540:
+                    more = await self.md.get_candles_1m(symbol, 200, before=bars[0]["t"] - timedelta(minutes=1))
+                    bars = more + bars
+                self.candles.seed_today(symbol, bars, now)
+                await self._load_history(symbol, now)
+            except BrokerError as e:
+                log.warning("prepare %s 실패: %s", symbol, e)
+                self.candles.get(symbol).seeded = True  # 실시간 틱만으로 진행
+
+    async def _load_history(self, symbol: str, now: datetime) -> None:
+        days = self.sc.rvol_lookback_days
+        try:
+            daily = await self.md.get_daily_candles(symbol, days + 2)
+        except BrokerError:
+            daily = []
+        past_days = [d["t"].date() for d in daily if d["t"].date() < now.date()][-days:]
+        result = []
+        for d in past_days:
+            start = datetime.combine(d, datetime.min.time(), tzinfo=now.tzinfo).replace(hour=9)
+            end = start.replace(hour=15, minute=31)
+            cached = self.db.cached_candles(symbol, "1m", start.isoformat(), end.isoformat()) if self.db else []
+            if len(cached) >= 350:
+                result.append([{"t": datetime.fromisoformat(c["ts"]), "v": c["v"]} for c in cached])
+                continue
+            bars: list[dict] = []
+            before = end
+            for _ in range(3):
+                chunk = await self.md.get_candles_1m(symbol, 200, before=before)
+                chunk = [c for c in chunk if c["t"].date() == d]
+                if not chunk:
+                    break
+                bars = chunk + bars
+                if chunk[0]["t"] <= start:
+                    break
+                before = chunk[0]["t"] - timedelta(minutes=1)
+            if bars and self.db:
+                self.db.cache_candles(symbol, "1m", [(b["t"].isoformat(), b["o"], b["h"], b["l"], b["c"], b["v"]) for b in bars])
+            if bars:
+                result.append(bars)
+        if not result and hasattr(self.md, "syms"):
+            # demo: 합성 과거 분봉
+            prev = now.replace(hour=15, minute=30) - timedelta(days=1)
+            result = [await self.md.get_candles_1m(symbol, 390, before=prev)]
+        if result:
+            self.candles.set_history_profile(symbol, result)

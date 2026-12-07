@@ -1,0 +1,656 @@
+"""엔진: 모든 모듈을 묶고 스케줄을 돌린다.
+
+모드
+- demo : 가상 시세(DemoMarket) + 가상 체결(PaperBroker). API 키 불필요. 시계 배속.
+- paper: 토스 실시간 시세 + 가상 체결. 실제 주문 없음. (토스는 모의투자 서버가 없음)
+- live : 토스 실시간 시세 + 실제 주문. UI 에서 '실거래 시작'을 눌러야 진입 시작.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import date, datetime, timedelta
+
+from broker.base_client import BrokerError
+from broker.demo_market import DemoMarket, demo_start_time
+from broker.paper_broker import PaperBroker
+from broker.toss_client import TossClient
+from config.settings import Settings
+from core.clock import Clock, MarketSchedule, Phase, SimClock
+from core.events import EventBus
+from core.models import Candle, EntrySignal, ExitReason, Position, Purpose, Tick, new_client_id
+from core.ticks import round_to_tick
+from core.timesync import ntp_offset
+from execution.order_manager import OrderManager
+from execution.portfolio import Portfolio
+from execution.reconciler import Reconciler
+from execution.risk_manager import RiskManager
+from market_data.candle_builder import CandleBuilder
+from market_data.regime_filter import RegimeFilter
+from market_data.scanner import Scanner
+from notify.telegram import Notifier
+from storage.logger_db import LoggerDB, build_report, format_report
+from strategy.momentum_breakout import make_strategy
+
+log = logging.getLogger("engine")
+
+
+class Engine:
+    def __init__(self, settings: Settings, clock: Clock | None = None):
+        self.s = settings
+        self.mode = settings.mode
+        if clock is None:
+            clock = SimClock(demo_start_time(), settings.demo_speed) if self.mode == "demo" else Clock()
+        self.clock = clock
+        self.db = LoggerDB(settings.db_path, self.mode)
+        self.events = EventBus()
+        self.schedule = MarketSchedule(settings)
+        self.notifier = Notifier(settings, self.mode)
+
+        if self.mode == "demo":
+            # 데모는 화면·흐름 시연용: 신호가 자주 나오도록 거래량 조건만 완화 (실전 설정에는 영향 없음)
+            settings.strategy.vol_mult = min(settings.strategy.vol_mult, 1.6)
+            self.md = DemoMarket(clock)
+            self.trading = PaperBroker(settings, clock)
+            self.md.paper = self.trading
+        elif self.mode == "paper":
+            self.md = TossClient(settings, is_peak=self._is_peak, is_market_hours=self._is_market_hours,
+                                 trading_enabled=False)
+            self.trading = PaperBroker(settings, clock)
+        else:
+            self.md = TossClient(settings, is_peak=self._is_peak, is_market_hours=self._is_market_hours,
+                                 trading_enabled=True)
+            self.trading = self.md
+        self.paper = self.trading if isinstance(self.trading, PaperBroker) else None
+
+        self.candles = CandleBuilder()
+        self.scanner = Scanner(settings, self.md, self.candles, clock, self.db, self.events)
+        self.regime = RegimeFilter(settings, self.md, self.candles, clock)
+        self.strategy = make_strategy(settings)
+        self.pf = Portfolio(settings)
+        self.risk = RiskManager(settings, self.pf, clock)
+        self.om = OrderManager(settings, self.trading, self.pf, self.risk, clock, self.db, self.events,
+                               last_price=self.last_price, sec_type=self.scanner.security_type,
+                               name_of=self.scanner.name)
+        self.rec = Reconciler(settings, self.trading, self.pf, self.om, self.risk, clock, self.db, self.events,
+                              name_of=self.scanner.name)
+
+        # 배선
+        self.md.on_tick = self._on_tick
+        self.md.on_reconnected = self._on_ws_reconnected
+        self.trading.on_order_update = self.om.on_broker_update
+        self.trading.on_conditional_update = self._on_conditional
+        if isinstance(self.md, TossClient):
+            self.md.on_alert = self._alert
+        self.candles.on_close.append(self._on_bar_close)
+        self.scanner.on_watch_changed = self._on_watch_changed
+        self.om.on_entry_filled = lambda sym, pos: self._schedule_cat_sync(sym)
+        self.om.on_exit_filled = lambda sym: self._schedule_cat_sync(sym)
+        self.om.on_position_closed = self._on_position_closed
+        self.om.on_alert = self._alert
+        self.rec.on_alert = self._alert
+
+        if self.mode == "live":
+            self.risk.armed = False
+
+        self.phase = Phase.CLOSED
+        self.day: date = self.clock.now().date()
+        self.selected: str | None = None
+        self._tasks: list[asyncio.Task] = []
+        self._stopping = False
+        self._cat_tasks: dict[str, asyncio.Task] = {}
+        self._cat_ids: dict[str, tuple[str, int, float]] = {}   # symbol -> (cond_id, qty, trigger)
+        self._kill_handled = False
+        self._liq_started = False
+        self._deadline_forced = False
+        self._report_sent_day: str | None = None
+        self._ui_prices: dict[str, float] = {}
+        self._ws_alerted = False
+        self.clock_skew: float | None = None
+        self.started_at = self.clock.now()
+        self.status_msg = ""
+
+    # ------------------------------------------------------------------ 헬퍼
+    def _is_peak(self) -> bool:
+        return self.schedule.is_peak(self.clock.now())
+
+    def _is_market_hours(self) -> bool:
+        return self.phase in (Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY, Phase.LIQUIDATION)
+
+    def last_price(self, symbol: str) -> float | None:
+        ser = self.candles.series.get(symbol)
+        if ser and ser.last_price:
+            return ser.last_price
+        p = self.pf.positions.get(symbol)
+        return p.last_price if p else None
+
+    def log(self, level: str, msg: str, cat: str = "engine") -> None:
+        now = self.clock.now()
+        getattr(log, {"warn": "warning"}.get(level, level), log.info)(msg)
+        self.db.log_event(now, level, cat, msg)
+        self.events.publish("log", {"ts": now.isoformat(), "level": level, "cat": cat, "msg": msg})
+
+    def _alert(self, kind: str, msg: str) -> None:
+        self.log("warn" if kind not in ("KILL_SWITCH",) else "error", msg, "alert")
+        self.notifier.fire(kind, msg, throttle_s=60)
+
+    # ------------------------------------------------------------------ 시작/종료
+    async def start(self) -> None:
+        self.log("info", f"엔진 시작 · 모드 {self.mode}")
+        self._restore_state()
+        try:
+            await self.md.start()
+            if self.trading is not self.md:
+                await self.trading.start()
+        except BrokerError as e:
+            self.status_msg = f"브로커 연결 실패: {e.code} {e.message}"
+            self.log("error", self.status_msg)
+            if e.ip_blocked:
+                self._alert("IP_BLOCKED", "허용 IP 가 아닙니다. 토스증권 WTS > 설정 > Open API > 허용 IP 에 이 PC 의 공인 IP 를 등록하세요.")
+        await self._preopen_tasks(initial=True)
+        loops = [self._scheduler_loop(), self._scanner_loop(), self._regime_loop(), self._order_loop(),
+                 self._reconcile_loop(), self._persist_loop(), self._ui_loop()]
+        self._tasks = [asyncio.create_task(c) for c in loops]
+
+    async def stop(self) -> None:
+        if self._stopping:
+            return
+        self._stopping = True
+        self.log("info", "종료 중: 진입 주문 취소, 상태 저장")
+        try:
+            await asyncio.wait_for(self.om.cancel_all(Purpose.ENTRY, "프로그램 종료"), 5)
+        except (asyncio.TimeoutError, Exception):
+            pass
+        if self.pf.positions:
+            self.log("warn", f"보유 {len(self.pf.positions)}종목을 남긴 채 종료합니다. 재실행 시 자동 인수됩니다."
+                     + (" (서버측 비상 손절 유지)" if self.s.risk.catastrophe_stop and self.mode == "live" else ""))
+        self._persist_state()
+        for t in self._tasks:
+            t.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        for c in {id(self.md): self.md, id(self.trading): self.trading}.values():
+            try:
+                await c.close()
+            except Exception:
+                pass
+        await self.notifier.close()
+        self.db.close()
+
+    # ------------------------------------------------------------------ 상태 저장/복원
+    def _restore_state(self) -> None:
+        d = self.day.isoformat()
+        self.risk.load_state(self.db.kv_get(f"{d}:risk"))
+        db_entries = self.db.entries_for_day(d)
+        for s, n in db_entries.items():
+            self.risk.entries_today[s] = max(self.risk.entries_today.get(s, 0), n)
+        self.pf.realized_today = self.db.realized_for_day(d)
+        base = self.db.kv_get(f"{d}:baseline")
+        if base is not None:
+            self.pf.baseline = {k: int(v) for k, v in base.items()}
+        for p in self.db.kv_get(f"{d}:positions", []) or []:
+            pos = Position(p["symbol"], p.get("name", p["symbol"]), int(p["qty"]), float(p["avg_price"]),
+                           datetime.fromisoformat(p["entry_time"]), initial_qty=int(p["qty"]),
+                           peak_price=float(p.get("peak_price", p["avg_price"])),
+                           stop_price=float(p.get("stop_price", 0)), initial_stop=float(p.get("initial_stop", 0)),
+                           trail_active=bool(p.get("trail_active")), partial_taken=bool(p.get("partial_taken")),
+                           breakeven_set=bool(p.get("breakeven_set")), entry_cost=float(p.get("entry_cost", 0)),
+                           adopted=True)
+            pos.catastrophe_id = p.get("catastrophe_id")
+            self.pf.positions[pos.symbol] = pos
+            if pos.catastrophe_id:
+                self._cat_ids[pos.symbol] = (pos.catastrophe_id, pos.qty, 0.0)
+        if self.paper is not None:
+            self.paper.restore_state(self.db.kv_get(f"{d}:paper"))
+        if self.risk.kill.active:
+            self._kill_handled = False
+            self.log("warn", f"오늘 킬 스위치가 이미 발동된 상태입니다: {self.risk.kill.reason}")
+        if self.pf.positions:
+            self.log("info", f"이전 실행의 포지션 {len(self.pf.positions)}건 복원")
+
+    def _persist_state(self) -> None:
+        d = self.day.isoformat()
+        self.db.kv_set(f"{d}:risk", self.risk.to_state())
+        self.db.kv_set(f"{d}:baseline", self.pf.baseline)
+        self.db.kv_set(f"{d}:positions", [{
+            "symbol": p.symbol, "name": p.name, "qty": p.qty, "avg_price": p.avg_price,
+            "entry_time": p.entry_time.isoformat(), "peak_price": p.peak_price, "stop_price": p.stop_price,
+            "initial_stop": p.initial_stop, "trail_active": p.trail_active, "partial_taken": p.partial_taken,
+            "breakeven_set": p.breakeven_set, "entry_cost": p.entry_cost, "catastrophe_id": p.catastrophe_id,
+        } for p in self.pf.positions.values()])
+        if self.paper is not None:
+            self.db.kv_set(f"{d}:paper", self.paper.export_state())
+
+    # ------------------------------------------------------------------ 장전 준비
+    async def _preopen_tasks(self, initial: bool = False) -> None:
+        # 토큰: 장중(약 7시간)에 만료되지 않도록 장 시작 전에 미리 갱신
+        if isinstance(self.md, TossClient) and self.md.token_expires_in() < 8 * 3600:
+            try:
+                await self.md.ensure_token(force=True)
+                self.log("info", "장 시작 전 접근 토큰 갱신 완료")
+            except BrokerError as e:
+                self._alert("TOKEN", f"토큰 갱신 실패: {e.code}")
+        # 장 운영 시간 (조기개장·지연 대응)
+        try:
+            self.schedule.apply_calendar(await self.md.get_market_calendar())
+            if self.schedule.holiday:
+                self.log("info", "오늘은 휴장일입니다")
+        except BrokerError as e:
+            self.log("warn", f"장 운영 정보 조회 실패({e.code}) — 기본 시간표 사용")
+        # 시간 동기화 점검
+        if self.mode != "demo":
+            off = await ntp_offset()
+            if off is None and isinstance(self.md, TossClient):
+                off = self.md.clock_skew_s
+            self.clock_skew = off
+            if off is not None and abs(off) > 1.0:
+                self._alert("CLOCK", f"PC 시계가 {off:+.1f}초 어긋나 있습니다. Windows 시간 동기화를 실행하세요.")
+        # 수수료율
+        try:
+            rate = await self.trading.get_commission_rate()
+            if rate:
+                self.s.risk.commission_rate = rate
+        except BrokerError:
+            pass
+        # 베이스라인 (오늘 처음 실행일 때만)
+        if self.db.kv_get(f"{self.day.isoformat()}:baseline") is None:
+            try:
+                base = await self.rec.snapshot_baseline()
+                self.db.kv_set(f"{self.day.isoformat()}:baseline", base)
+                if base and self.mode == "live":
+                    self.log("info", f"기존 보유 {len(base)}종목은 봇 관리 대상에서 제외합니다")
+            except BrokerError as e:
+                self.log("warn", f"베이스라인 조회 실패: {e.code}")
+        if initial:
+            try:
+                await self.rec.run()
+            except Exception as e:  # pragma: no cover
+                self.log("warn", f"초기 대사 실패: {e!r}")
+            for sym in self.pf.positions:
+                self._schedule_cat_sync(sym)
+
+    # ------------------------------------------------------------------ 이벤트 핸들러
+    def _on_tick(self, t: Tick) -> None:
+        if self.paper is not None:
+            self.paper.on_market_tick(t)
+        self.candles.on_tick(t, self.clock.monotonic())
+        self._ui_prices[t.symbol] = t.price
+        self.regime.check_flash_drop(t.symbol)
+        p = self.pf.positions.get(t.symbol)
+        if p is not None:
+            sig = self.risk.evaluate(p, t.price, self.clock.now(), self.scanner.security_type(t.symbol))
+            if sig is not None:
+                p.exiting = True
+                asyncio.ensure_future(self._exit(sig.symbol, sig.qty, sig.reason, sig.note))
+
+    async def _exit(self, symbol: str, qty: int, reason: ExitReason, note: str = "") -> None:
+        if note:
+            self.log("info", f"{self.scanner.name(symbol)} 청산 신호 {reason.value}: {note}", "signal")
+        self.db.log_signal(self.clock.now(), symbol, reason.value, self.last_price(symbol) or 0, note)
+        o = await self.om.submit_exit(symbol, qty, reason)
+        p = self.pf.positions.get(symbol)
+        if o is None and p is not None and not self.om.active_order(symbol):
+            p.exiting = False
+
+    def _on_bar_close(self, symbol: str, bar: Candle) -> None:
+        if self.selected == symbol:
+            self.events.publish("chart", self.candles.chart_payload(symbol))
+        if self.phase != Phase.TRADING or symbol not in self.scanner.watch:
+            return
+        ser = self.candles.series.get(symbol)
+        if not ser or not ser.seeded:
+            return
+        sig = self.strategy.on_bar_close(symbol, bar, ser, self.clock.now())
+        if sig is not None:
+            asyncio.ensure_future(self._try_entry(sig))
+
+    async def _try_entry(self, sig: EntrySignal) -> None:
+        sym = sig.symbol
+        now = self.clock.now()
+        name = self.scanner.name(sym)
+        block = (self.risk.entry_block(sym, self.phase, self.om.active_order(sym) is not None)
+                 or self.scanner.entry_block_reason(sym, now)
+                 or (f"시장 필터: {self.regime.lock_reason}" if self.regime.locked else "")
+                 or self.regime.symbol_blocked(sym))
+        if not block:
+            await self.scanner.refresh_warnings(sym, force=True)
+            block = self.scanner.entry_block_reason(sym, self.clock.now())
+        payload = {"ts": now.isoformat(), "symbol": sym, "name": name, "price": sig.price, "reason": sig.reason,
+                   "blocked": block}
+        self.events.publish("signal", payload)
+        self.db.log_signal(now, sym, "ENTRY_SIGNAL", sig.price, payload)
+        if block:
+            self.log("info", f"{name} 진입 신호 보류 — {block}", "signal")
+            return
+        try:
+            bp = await self.trading.get_buying_power()
+        except BrokerError as e:
+            self.log("warn", f"매수가능금액 조회 실패: {e.code}")
+            return
+        sec = self.scanner.security_type(sym)
+        stop = self.risk.initial_stop(sig, sig.price, sec)
+        qty = self.risk.size(sig.price, stop, bp)
+        if qty < 1:
+            self.log("info", f"{name} 진입 수량 0 (자금/리스크 한도)", "signal")
+            return
+        self.log("info", f"{name} 진입 신호 — {sig.reason}, {qty}주, 손절 {stop:,.0f}", "signal")
+        await self.om.submit_entry(sig, qty, stop)
+
+    def _on_conditional(self, data: dict) -> None:
+        co = data.get("conditionalOrder") or {}
+        ev = data.get("event")
+        sym = co.get("symbol", "")
+        if ev in ("ORDERED", "ORDERING"):
+            tid = (co.get("first") or {}).get("triggeredOrderId") or (co.get("second") or {}).get("triggeredOrderId")
+            self.log("warn", f"{self.scanner.name(sym)} 서버측 비상 손절 조건 충족", "alert")
+            if tid:
+                self.om.attach_conditional_trigger(tid, sym)
+            self._cat_ids.pop(sym, None)
+            p = self.pf.positions.get(sym)
+            if p:
+                p.catastrophe_id = None
+
+    async def _on_ws_reconnected(self) -> None:
+        self.log("warn", "WebSocket 재연결 — 구독 재등록 및 주문 상태 재동기화", "ws")
+        for o in self.om.active_orders():
+            await self.om._refresh(o)
+        await self.rec.run()
+
+    async def _on_watch_changed(self, subs: list[str]) -> None:
+        await self.md.set_tick_subscriptions(subs)
+
+    def _on_position_closed(self, symbol: str) -> None:
+        self._schedule_cat_sync(symbol)
+        if not self.risk.kill.active and symbol in self.scanner.held:
+            self.scanner.held.discard(symbol)
+
+    # ------------------------------------------------------------------ 서버측 비상 손절
+    def _schedule_cat_sync(self, symbol: str) -> None:
+        self.scanner.held = set(self.pf.positions)
+        t = self._cat_tasks.get(symbol)
+        if t and not t.done():
+            return
+        self._cat_tasks[symbol] = asyncio.ensure_future(self._sync_catastrophe(symbol))
+
+    async def _sync_catastrophe(self, symbol: str) -> None:
+        await asyncio.sleep(0.6)  # 연속 체결 이벤트 묶기
+        if not self.s.risk.catastrophe_stop:
+            return
+        p = self.pf.positions.get(symbol)
+        if self.om.active_order(symbol) and (not p or self.om.active_order(symbol).purpose == Purpose.ENTRY):
+            # 진입 체결 진행 중이면 끝난 뒤 다시
+            await asyncio.sleep(1.0)
+            p = self.pf.positions.get(symbol)
+        cur = self._cat_ids.get(symbol)
+        want_qty = p.qty if p else 0
+        trigger = float(round_to_tick(p.avg_price * (1 - self.s.risk.catastrophe_stop_pct), "down",
+                                      self.scanner.security_type(symbol))) if p else 0.0
+        if cur and (want_qty == 0 or cur[1] != want_qty):
+            try:
+                await self.trading.cancel_conditional(cur[0])
+            except BrokerError as e:
+                if e.code not in ("conditional-order-not-found",):
+                    self.log("warn", f"{self.scanner.name(symbol)} 비상 손절 취소 실패: {e.code}")
+            self._cat_ids.pop(symbol, None)
+            if p:
+                p.catastrophe_id = None
+            cur = None
+        if p and want_qty > 0 and cur is None and not p.exiting:
+            try:
+                cid = await self.trading.place_stop_conditional(
+                    new_client_id("cs"), symbol, want_qty, trigger,
+                    (self.clock.now().date() + timedelta(days=1)).isoformat())
+                self._cat_ids[symbol] = (cid, want_qty, trigger)
+                p.catastrophe_id = cid
+                self.log("info", f"{p.name} 서버측 비상 손절 등록 {trigger:,.0f} ({want_qty}주)")
+            except BrokerError as e:
+                self.log("warn", f"{p.name} 비상 손절 등록 실패: {e.code}")
+
+    # ------------------------------------------------------------------ 루프
+    async def _scheduler_loop(self) -> None:
+        while True:
+            try:
+                await self._tick_schedule()
+            except Exception as e:
+                log.exception("scheduler: %r", e)
+            await asyncio.sleep(0.5 / max(1.0, self.clock.speed) if self.mode == "demo" else 0.5)
+
+    async def _tick_schedule(self) -> None:
+        now = self.clock.now()
+        if now.date() != self.day:
+            self._new_day(now)
+        ph = self.schedule.phase(now)
+        if ph != self.phase:
+            prev, self.phase = self.phase, ph
+            self.log("info", f"장 상태: {ph.label}", "schedule")
+            self.events.publish("phase", {"phase": ph.value, "label": ph.label})
+            if ph == Phase.PREOPEN and prev == Phase.CLOSED:
+                await self._preopen_tasks()
+            if ph in (Phase.LIQUIDATION, Phase.CLOSING_AUCTION) and not self._liq_started:
+                await self._start_liquidation()
+        self.candles.on_timer(now)
+        # 장 마감 청산 데드라인: 남은 물량 시장가 강제
+        if self.phase == Phase.LIQUIDATION and not self._deadline_forced and \
+                now >= self.schedule.at(now, "liquidation_deadline"):
+            self._deadline_forced = True
+            for sym, p in list(self.pf.positions.items()):
+                await self.om.submit_exit(sym, p.qty, ExitReason.MARKET_CLOSE)
+        if self.phase in (Phase.LIQUIDATION, Phase.CLOSING_AUCTION) and self.pf.positions:
+            for sym, p in list(self.pf.positions.items()):
+                if not p.exiting and not self.om.active_order(sym):
+                    p.exiting = True
+                    asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.MARKET_CLOSE))
+        # 킬 스위치
+        if self.risk.check_kill_switch() or (self.risk.kill.active and not self._kill_handled):
+            await self._handle_kill()
+        if self.risk.kill.active and self.pf.positions and self._is_market_hours():
+            for sym, p in list(self.pf.positions.items()):
+                if not p.exiting and not self.om.active_order(sym):
+                    p.exiting = True
+                    asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
+        # WS 장기 단절 알림
+        conn = self.md.conn
+        if conn.down_since_mono and self._is_market_hours():
+            down = self.clock.monotonic() - conn.down_since_mono if self.mode == "demo" else \
+                asyncio.get_event_loop().time() - conn.down_since_mono
+            if down > self.s.api.ws_long_outage_alert_s and not self._ws_alerted:
+                self._ws_alerted = True
+                self._alert("WS_DOWN", f"실시간 시세 연결이 {int(down)}초째 끊겨 있습니다 ({conn.last_error}).")
+        elif conn.connected:
+            self._ws_alerted = False
+        # 일일 리포트
+        if self.phase == Phase.AFTER and self._report_sent_day != self.day.isoformat():
+            self._report_sent_day = self.day.isoformat()
+            rep = self.db.daily_report(self.day.isoformat(), self.risk.capital)
+            self.events.publish("report", rep)
+            self.log("info", format_report(rep).replace("\n", " | "), "report")
+            if self.s.notify.daily_report:
+                self.notifier.fire("REPORT", format_report(rep), throttle_s=0)
+
+    def _new_day(self, now: datetime) -> None:
+        self._persist_state()
+        self.day = now.date()
+        self.pf.realized_today = 0.0
+        self.pf.trades.clear()
+        self.risk.entries_today.clear()
+        self.risk.kill = type(self.risk.kill)()
+        self.risk.safe_mode = ""
+        self._kill_handled = self._liq_started = self._deadline_forced = False
+        self.log("info", f"새 거래일 {self.day.isoformat()}")
+
+    async def _start_liquidation(self) -> None:
+        self._liq_started = True
+        await self.om.cancel_all(Purpose.ENTRY, "장 마감 청산")
+        if self.pf.positions:
+            self.log("warn", f"장 마감 청산 시작 — {len(self.pf.positions)}종목", "schedule")
+        for sym, p in list(self.pf.positions.items()):
+            p.exiting = True
+            asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.MARKET_CLOSE))
+        asyncio.ensure_future(self._confirm_flat("장 마감 전량 청산 완료"))
+
+    async def _confirm_flat(self, msg: str) -> None:
+        for _ in range(240):
+            await asyncio.sleep(0.5)
+            if not self.pf.positions and not self.om.active_orders():
+                self._alert("FLAT", msg)
+                return
+
+    async def _handle_kill(self) -> None:
+        self._kill_handled = True
+        k = self.risk.kill
+        self.events.publish("kill", k.__dict__)
+        self._alert("KILL_SWITCH", f"킬 스위치 발동: {k.reason}. 신규 주문 차단, 미체결 취소, 전량 청산합니다.")
+        await self.om.cancel_all(Purpose.ENTRY, "킬 스위치")
+        for sym, p in list(self.pf.positions.items()):
+            p.exiting = True
+            asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
+        self._persist_state()
+
+    async def _scanner_loop(self) -> None:
+        await asyncio.sleep(0.5)
+        while True:
+            if self.phase in (Phase.PREOPEN, Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY) \
+                    and not self.risk.kill.active:
+                try:
+                    await self.scanner.scan()
+                except Exception as e:
+                    log.exception("scan: %r", e)
+            elif self.pf.positions:
+                self.scanner.held = set(self.pf.positions)
+                await self.md.set_tick_subscriptions(self.scanner.subscriptions())
+            await asyncio.sleep(self._real(self.s.scanner.interval_s))
+
+    async def _regime_loop(self) -> None:
+        while True:
+            if self.phase not in (Phase.CLOSED, Phase.AFTER):
+                was = self.regime.lock_reason
+                await self.regime.update()
+                if self.regime.lock_reason != was:
+                    self.log("warn" if self.regime.lock_reason else "info",
+                             f"시장 필터: {self.regime.lock_reason or '해제'}", "regime")
+            await asyncio.sleep(self._real(10))
+
+    async def _order_loop(self) -> None:
+        while True:
+            try:
+                await self.om.manage()
+            except Exception as e:
+                log.exception("orders: %r", e)
+            await asyncio.sleep(0.25 if self.mode == "demo" else 0.5)
+
+    async def _reconcile_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._real(self.s.execution.reconcile_interval_s))
+            if self.phase in (Phase.CLOSED,) and not self.pf.positions:
+                continue
+            try:
+                await self.rec.run()
+                self.scanner.held = set(self.pf.positions)
+            except Exception as e:
+                log.exception("reconcile: %r", e)
+
+    async def _persist_loop(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            self._persist_state()
+
+    async def _ui_loop(self) -> None:
+        while True:
+            await asyncio.sleep(0.25)
+            if self._ui_prices:
+                batch, self._ui_prices = self._ui_prices, {}
+                self.events.publish("ticks", batch)
+            self.events.publish("state", self.snapshot(light=True))
+
+    def _real(self, sim_seconds: float) -> float:
+        return sim_seconds / self.clock.speed if self.mode == "demo" else sim_seconds
+
+    # ------------------------------------------------------------------ UI 명령
+    async def command(self, cmd: str, arg=None) -> dict:
+        if cmd == "pause":
+            self.risk.manual_pause = True
+            self.log("info", "신규 진입 일시정지")
+        elif cmd == "resume":
+            self.risk.manual_pause = False
+            self.log("info", "신규 진입 재개")
+        elif cmd == "arm":
+            if self.mode != "live":
+                return {"ok": False, "msg": "실거래 모드가 아닙니다"}
+            self.risk.armed = True
+            self.log("warn", "실거래 시작 — 이제 실제 주문이 나갑니다")
+            self.notifier.fire("ARM", "실거래가 시작됐습니다", 0)
+        elif cmd == "disarm":
+            self.risk.armed = False
+            self.log("info", "실거래 대기 상태로 전환 (신규 진입 중지)")
+        elif cmd == "panic":
+            self.risk.trigger_kill("수동 패닉 버튼")
+            self._kill_handled = False
+            await self._handle_kill()
+        elif cmd == "close":
+            sym = str(arg)
+            p = self.pf.positions.get(sym)
+            if p:
+                p.exiting = True
+                await self._exit(sym, p.qty, ExitReason.MANUAL, "수동 청산")
+        elif cmd == "reset_kill":
+            if self.mode == "live":
+                return {"ok": False, "msg": "실거래 모드에서는 당일 킬 스위치를 해제할 수 없습니다"}
+            self.risk.kill = type(self.risk.kill)()
+            self._kill_handled = False
+            self.log("info", "킬 스위치 해제 (데모/페이퍼)")
+        elif cmd == "select":
+            self.selected = str(arg) if arg else None
+            if self.selected:
+                return {"ok": True, "chart": self.candles.chart_payload(self.selected)}
+        elif cmd == "settings":
+            applied = self.s.apply_overrides(arg or {})
+            self.s.save_user_overrides()
+            self.log("info", f"설정 변경: {', '.join(applied) or '없음'}")
+            return {"ok": True, "applied": applied, "settings": self.settings_view()}
+        else:
+            return {"ok": False, "msg": f"알 수 없는 명령 {cmd}"}
+        self._persist_state()
+        return {"ok": True}
+
+    def settings_view(self) -> dict:
+        out = {}
+        for key in self.s.EDITABLE:
+            sec, attr = key.split(".")
+            out[key] = getattr(getattr(self.s, sec), attr)
+        return out
+
+    # ------------------------------------------------------------------ 스냅샷
+    def snapshot(self, light: bool = False) -> dict:
+        now = self.clock.now()
+        watch = []
+        for w in self.scanner.watch.values():
+            px = self.last_price(w.symbol) or w.price
+            base = w.price / (1 + w.change) if w.price and w.change > -1 else 0
+            ser = self.candles.series.get(w.symbol)
+            d = w.to_dict()
+            d.update({"price": px, "change": (px / base - 1) if base else w.change,
+                      "vwap": ser.vwap if ser and ser.cum_vol else w.vwap,
+                      "rvol": (ser.rvol(now) if ser else None) or w.rvol,
+                      "block": self.scanner.entry_block_reason(w.symbol, now) or self.regime.symbol_blocked(w.symbol)})
+            watch.append(d)
+        conn = self.md.conn
+        snap = {
+            "mode": self.mode, "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
+            "risk": self.risk.to_dict(), "regime": self.regime.to_dict(),
+            "positions": [p.to_dict(now) for p in self.pf.positions.values()],
+            "orders": [o.to_dict() for o in self.om.active_orders()],
+            "watch": watch,
+            "conn": {"connected": conn.connected, "reconnects": conn.reconnects, "last_error": conn.last_error,
+                     "subscribed": len(conn.subscribed),
+                     "ip_blocked": getattr(self.md, "ip_blocked", False)},
+            "selected": self.selected, "status": self.status_msg,
+            "time_cut_min": self.s.risk.time_cut_min,
+            "trades_today": len(self.pf.trades),
+        }
+        if not light:
+            snap["report"] = build_report(self.db.trades_for_day(self.day.isoformat()), self.risk.capital,
+                                          self.day.isoformat())
+            snap["trades"] = self.db.trades_for_day(self.day.isoformat())[-50:]
+            snap["logs"] = list(self.events.log_history)[-150:]
+            snap["settings"] = self.settings_view()
+            snap["clock_skew"] = self.clock_skew
+        return snap
