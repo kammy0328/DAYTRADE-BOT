@@ -699,3 +699,59 @@ body:not(.sw-out):not(.sw-in) .lower { transition-delay: .08s; }
   body.sw-out .runway, body.sw-out .grid, body.sw-out .lower, body.sw-in .runway, body.sw-in .grid, body.sw-in .lower { transform: none; }
 }
 .set-hint.warn { color: var(--amber) !important; }
+
+/* ======================================================================
+   코인 탭: 김프 감시 · 김프 헤지 페이퍼
+   ====================================================================== */
+.coin { grid-row: 2 / 6; grid-column: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) minmax(170px, 26vh);
+  transition: opacity .25s ease, transform .3s var(--ease); }
+body.coin-on .runway, body.coin-on .notice, body.coin-on .grid, body.coin-on .lower { display: none; }
+body.coin-in .coin { opacity: 0; transform: translateX(18px); transition: none; }
+.coin-top { display: grid; grid-template-columns: minmax(360px, 1.7fr) 1fr 1fr 1.2fr; gap: 12px; padding: 20px 24px 18px; border-bottom: 1px solid var(--line); }
+.cc { padding: 14px 16px; border-radius: 12px; background: var(--raise); border: 1px solid var(--line); min-width: 0; }
+.cc-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; color: var(--ink-2); }
+.cc-h b { color: var(--ink); font-weight: 600; }
+.cc-v { font-size: 44px; font-weight: 300; letter-spacing: -.03em; line-height: 1.2; font-variant-numeric: tabular-nums; transition: color .5s; }
+.cc-v.sm { font-size: 26px; font-weight: 350; margin-top: 4px; }
+.cc-s { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; min-height: 18px; }
+.cc-px { margin: 8px 0 0; display: grid; gap: 5px; }
+.cc-px div { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.cc-px dt { color: var(--ink-3); } .cc-px dd { margin: 0; font-variant-numeric: tabular-nums; }
+.kbar { position: relative; height: 22px; margin-top: 12px; }
+.kbar::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 2px; border-radius: 2px; background: var(--line-2); }
+.kb-zone { position: absolute; top: 6px; height: 10px; border-radius: 3px; opacity: .5; transition: left .6s var(--ease), width .6s var(--ease); }
+.kb-zone.in { left: 0; background: linear-gradient(90deg, rgba(47, 191, 113, .5), rgba(47, 191, 113, .08)); }
+.kb-zone.out { right: 0; background: linear-gradient(270deg, rgba(242, 179, 61, .45), rgba(242, 179, 61, .06)); }
+.kb-mean { position: absolute; top: 5px; width: 1px; height: 12px; background: var(--ink-3); transition: left .6s var(--ease); }
+.kb-now { position: absolute; top: 3px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #000; border: 2px solid var(--ink);
+  box-shadow: 0 0 0 4px #000; transition: left .7s var(--ease), border-color .4s; }
+.kb-now.buy { border-color: #2fbf71; } .kb-now.sell { border-color: var(--amber); }
+.kbar-l { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; margin-top: 2px; }
+.coin-mid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 30%); min-height: 0; border-bottom: 1px solid var(--line); }
+.coin-low { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 30%); min-height: 0; }
+.coin .panel { overflow-y: auto; }
+.lg.kin::before { background: #2fbf71; } .lg.kmean::before { background: var(--ink-3); } .lg.kout::before { background: var(--amber); }
+.cp-state { font-size: 22px; font-weight: 400; letter-spacing: -.02em; }
+.cp-state.on { color: #6fd59b; }
+.cp-why { margin: 4px 0 12px; font-size: 12.5px; min-height: 18px; }
+.cp-break { margin: 0 0 12px; display: grid; gap: 4px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.cp-break div { display: flex; justify-content: space-between; color: var(--ink-2); }
+.cp-break dd { margin: 0; }
+.cp-break .sum { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 2px; color: var(--ink); font-weight: 600; }
+.cp-money { grid-template-columns: 1fr 1fr; margin: 4px 0 12px; }
+.cp-rule { font-size: 12px; margin: 0; max-width: 60ch; }
+.coin-tr li { grid-template-columns: 150px 1fr auto; }
+.notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 12.5px; color: var(--ink-2); max-width: 70ch; }
+.notes b { color: var(--ink); font-weight: 600; margin-right: 6px; }
+.mkt button[data-m="COIN"] small { color: var(--ink-3); }
+.mkt button.on[data-m="COIN"] small { color: #444; }
+@media (max-width: 1100px) { .coin { display: block; } .coin-top, .coin-mid, .coin-low { grid-template-columns: 1fr; } .coin .chart { height: 300px; } }
+
+/* 상단 막대: 탭이 늘어도 글자가 줄바꿈되지 않게 */
+.bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; }
+.bar-mid { justify-content: center; min-width: 0; }
+.bar-left { flex: none; }
+.mode, .mkt button, .mkt button span, .mkt button small, .clock, .phase { white-space: nowrap; flex: none; }
+.chip.auto { width: clamp(120px, 14vw, 250px); }
+.chip.regime { width: clamp(100px, 11vw, 210px); }
+.conn { width: clamp(110px, 12vw, 200px); }

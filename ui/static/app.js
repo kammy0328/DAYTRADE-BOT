@@ -810,12 +810,14 @@
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.offsetParent !== null) return;
     const k = e.key;
+    if (S.view === "coin" && !["1", "2", "3", "ArrowLeft", "ArrowRight", "?"].includes(k)) return;
     if (k === "ArrowDown" || k === "j") { e.preventDefault(); moveSel(1); }
     else if (k === "ArrowUp" || k === "k") { e.preventDefault(); moveSel(-1); }
     else if (k === "Home") { e.preventDefault(); moveSel(0, "home"); }
     else if (k === "End") { e.preventDefault(); moveSel(0, "end"); }
     else if (k === "ArrowLeft" || k === "1") { if (S.markets.some((m) => m.market === "KR")) switchMarket("KR"); }
     else if (k === "ArrowRight" || k === "2") { if (S.markets.some((m) => m.market === "US")) switchMarket("US"); }
+    else if (k === "3") showCoin();
     else if (k === "p" || k === "P") cycleHeld();
     else if (k === "?") $("#keysDialog").showModal();
   });
@@ -946,7 +948,17 @@
   function renderTabsSoon() { const t = performance.now(); if (t - tabsAt > 1000) { tabsAt = t; renderTabs(); } }
   function renderTabs() {
     const box = $("#mkt");
-    box.hidden = S.markets.length < 2;
+    box.hidden = false;
+    let cb = box.querySelector('button[data-m="COIN"]');
+    if (!cb) {
+      cb = document.createElement("button");
+      cb.dataset.m = "COIN"; cb.setAttribute("role", "tab");
+      cb.innerHTML = "<span>코인</span><small></small>";
+      cb.title = "비트코인 김치프리미엄 · 김프 헤지 페이퍼";
+      cb.addEventListener("click", () => showCoin());
+    }
+    cb.classList.toggle("on", S.view === "coin");
+    cb.setAttribute("aria-selected", S.view === "coin");
     for (const m of S.markets) {
       let b = box.querySelector(`button[data-m="${m.market}"]`);
       if (!b) {   // 버튼은 한 번만 만들고 이후엔 내용만 갱신 (클릭이 끊기지 않도록)
@@ -960,19 +972,27 @@
       const st = S.states[m.market];
       const p = st ? st.risk.pnl_pct : 0;
       const open = st ? ["OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION"].includes(st.phase) : m.open;
-      b.classList.toggle("on", m.market === S.market);
-      b.setAttribute("aria-selected", m.market === S.market);
+      const on = m.market === S.market && S.view !== "coin";
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on);
       b.querySelector(".live").classList.toggle("open", open);
       const sm = b.querySelector("small");
       sm.textContent = st ? pct(p) : ""; sm.className = cls(p);
       b.title = open ? `${m.label} 장 진행 중` : `${m.label} 장 외 시간`;
     }
+    box.appendChild(cb);                    // 코인 탭은 항상 맨 뒤
     movePill(false);
   }
 
   let switchSeq = 0;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function switchMarket(m) {
+    if (S.view === "coin") {                 // 코인 탭에서 주식 탭으로
+      S.view = "stock";
+      document.body.classList.remove("coin-on");
+      $("#coin").hidden = true;
+      if (m === S.market) { renderTabs(); return; }
+    }
     if (m === S.market) return;
     const seq = ++switchSeq;
     const order = (S.markets || []).map((x) => x.market);
@@ -1043,6 +1063,136 @@
   }, 15000);
 
   function escapeHtml(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+  // ------------------------------------------------------------ 코인 탭 (김프 감시 · 김프 헤지 페이퍼)
+  const pc2 = (v, d = 2) => (v == null || isNaN(v) ? "-" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(d) + "%");
+  const wonK = (v) => Math.round(v).toLocaleString("ko-KR") + "원";
+  const sWon = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.round(Math.abs(v)).toLocaleString("ko-KR") + "원";
+  const C = { chart: null, line: null, lines: [], data: null, n: 0 };
+  function showCoin() {
+    if (S.view === "coin") return;
+    S.view = "coin";
+    const b = document.body;
+    b.classList.add("coin-on", "coin-in");
+    $("#coin").hidden = false;
+    renderTabs();
+    initCoinChart();
+    if (C.data) renderCoin(C.data, true);
+    void b.offsetWidth;
+    requestAnimationFrame(() => b.classList.remove("coin-in"));
+    pollCoin();
+  }
+  function initCoinChart() {
+    const LW = window.LightweightCharts;
+    if (C.chart || !LW) return;
+    C.chart = LW.createChart($("#coinChart"), {
+      autoSize: true,
+      layout: { background: { color: "#000" }, textColor: "#6b6b70", fontSize: 11, fontFamily: '"Pretendard Variable", Pretendard, sans-serif', attributionLogo: false },
+      grid: { vertLines: { color: "rgba(255,255,255,.035)" }, horzLines: { color: "rgba(255,255,255,.035)" } },
+      rightPriceScale: { borderColor: "rgba(255,255,255,.08)" },
+      timeScale: { borderColor: "rgba(255,255,255,.08)", timeVisible: true, secondsVisible: false },
+      crosshair: { mode: 0 },
+      localization: { priceFormatter: (p) => p.toFixed(2) + "%" },
+    });
+    C.line = C.chart.addLineSeries({ color: "#ececec", lineWidth: 2, priceLineColor: "rgba(255,255,255,.35)" });
+  }
+  async function pollCoin() {
+    const d = await fetch(`/api/coin?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!d) return;
+    C.data = d;
+    const sm = document.querySelector('#mkt button[data-m="COIN"] small');
+    if (sm && d.quote) sm.textContent = "김프 " + pc2(d.quote.k, 1);
+    if (S.view === "coin") renderCoin(d);
+  }
+  function renderCoin(d, redraw) {
+    const q = d.quote, st = d.stats;
+    $("#ckStatus").textContent = d.error ? `${d.status} · ${d.error}` : d.status;
+    if (!q) return;
+    const kn = $("#ckNow");
+    tweenNumber(kn, q.k * 100, (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "%");
+    kn.className = "cc-v " + cls(q.k);
+    $("#cuNow").textContent = pc2(q.ku); $("#cuNow").className = "cc-v sm " + cls(q.ku);
+    $("#cuSub").textContent = `업비트 테더 ${wonK(q.usdt)}`;
+    const f = d.funding || {};
+    $("#cfNow").textContent = f.rate == null ? "-" : pc2(f.rate, 4);
+    $("#cfNow").className = "cc-v sm " + (f.rate > 0 ? "up" : f.rate < 0 ? "down" : "");
+    $("#cfSub").textContent = f.rate == null ? "" : `${f.rate >= 0 ? "매도 쪽이 받음" : "매도 쪽이 냄"} · 연 ${pc2(f.rate * 3 * 365, 1)}`;
+    $("#cpKr").textContent = wonK(q.kr);
+    $("#cpUs").textContent = "$" + q.us.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    $("#cpFx").textContent = q.fx.toFixed(1) + "원";
+    if (st) {
+      $("#ckSub").textContent = `7일 평균 ${pc2(st.mean)} · 평균에서 ${st.z == null ? "-" : (st.z >= 0 ? "+" : "−") + Math.abs(st.z).toFixed(1)}σ`;
+      const lo = Math.min(st.lo, q.k, st.in_at), hi = Math.max(st.hi, q.k, st.out_at), span = hi - lo || 1;
+      const x = (v) => Math.min(100, Math.max(0, ((v - lo) / span) * 100));
+      $("#kbIn").style.width = x(st.in_at) + "%";
+      $("#kbOut").style.width = (100 - x(st.out_at)) + "%";
+      $("#kbMean").style.left = x(st.mean) + "%";
+      const now = $("#kbNow"); now.style.left = x(q.k) + "%";
+      now.className = "kb-now" + (q.k <= st.in_at ? " buy" : q.k >= st.out_at ? " sell" : "");
+      $("#kbLo").textContent = pc2(lo); $("#kbHi").textContent = pc2(hi);
+      $("#kbRule").textContent = `매수 ${pc2(st.in_at)} 이하 · 정리 ${pc2(st.out_at)} 이상`;
+    } else {
+      $("#ckSub").textContent = "7일 기록을 모으는 중";
+    }
+    // 페이퍼 포지션
+    const p = d.pos, ps = $("#cpState");
+    $("#cpBreak").hidden = !p;
+    if (p) {
+      ps.textContent = `보유 중 · ${p.days < 1 ? Math.max(1, Math.round(p.days * 24)) + "시간" : p.days.toFixed(1) + "일"}째`;
+      ps.className = "cp-state on";
+      $("#cpWhy").textContent = `김프 ${pc2(p.k)} 에 진입 → 지금 ${pc2(p.k_now)} · ${wonK(p.notional)} · ${p.qty.toFixed(5)} BTC`;
+      const set = (id, v) => { const e = $(id); e.textContent = pc2(v); e.className = cls(v); };
+      set("#cbK", p.kimp_pct); set("#cbFx", p.fx_pct); set("#cbFund", p.fund_pct); set("#cbCost", -p.cost_pct);
+      $("#cbNet").textContent = `${pc2(p.net_pct)} · ${sWon(p.net_krw)}`; $("#cbNet").className = cls(p.net_pct);
+    } else {
+      ps.textContent = "대기 중"; ps.className = "cp-state";
+      $("#cpWhy").textContent = st ? `김프가 ${pc2(st.in_at)} 이하로 내려오면 진입합니다 (지금 ${pc2(q.k)})` : "기록을 모은 뒤 판단합니다";
+    }
+    const tt = d.total || { n: 0, net_krw: 0, wins: 0 };
+    bumpText($("#ctNet"), tt.n ? sWon(tt.net_krw) : "-");
+    $("#ctNet").className = cls(tt.net_krw);
+    $("#ctSub").textContent = tt.n ? `${tt.n}회 · 이익 ${tt.wins}회` : "아직 거래 없음";
+    $("#cnBtn").textContent = wonK(d.notional);
+    $("#ctCount").textContent = tt.n ? `${tt.n}회` : "";
+    const key = JSON.stringify(d.trades || []);
+    if (C.trKey !== key) {
+      C.trKey = key;
+      const ul = $("#coinTrades"); 
+      if ((d.trades || []).length) {
+        ul.innerHTML = "";
+        const fmtT = (t) => { const x = new Date(t * 1000); return `${x.getMonth() + 1}/${x.getDate()} ${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; };
+        d.trades.forEach((t) => {
+          const li = document.createElement("li");
+          li.innerHTML = `<span>${fmtT(t.t_in)} → ${fmtT(t.t_out)}</span><span>김프 ${pc2(t.k_in)} → ${pc2(t.k_out)} <small>환율 ${pc2(t.fx_pct)} · 펀딩 ${pc2(t.fund_pct)}</small></span><b class="${cls(t.net_krw)}">${sWon(t.net_krw)}</b>`;
+          ul.appendChild(li);
+        });
+      }
+    }
+    // 차트
+    if (C.line && d.series && (redraw || d.series.length !== C.n || !C.drawn)) {
+      C.n = d.series.length; C.drawn = true;
+      C.line.setData(d.series.map(([t, k]) => ({ time: t + 9 * 3600, value: k * 100 })));
+      C.lines.forEach((l) => C.line.removePriceLine(l)); C.lines = [];
+      if (st) {
+        C.lines.push(C.line.createPriceLine({ price: st.in_at * 100, color: "#2fbf71", lineWidth: 1, lineStyle: 2, title: "매수" }));
+        C.lines.push(C.line.createPriceLine({ price: st.mean * 100, color: "#6b6b70", lineWidth: 1, lineStyle: 1, title: "평균" }));
+        C.lines.push(C.line.createPriceLine({ price: st.out_at * 100, color: "#f2b33d", lineWidth: 1, lineStyle: 2, title: "정리" }));
+      }
+      if (!C.fit) { C.fit = true; C.chart.timeScale().fitContent(); }
+    } else if (C.line && d.series && d.series.length) {
+      const [t, k] = d.series[d.series.length - 1];
+      C.line.update({ time: t + 9 * 3600, value: q.k * 100 });
+    }
+  }
+  $("#cnBtn").addEventListener("click", () => { $("#cnInput").value = (C.data && C.data.notional) || ""; $("#cnMsg").textContent = ""; $("#cnDialog").showModal(); });
+  $("#cnCancel").addEventListener("click", () => $("#cnDialog").close());
+  $("#cnForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await fetch(`/api/coin?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ notional: Number($("#cnInput").value) }) }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    if (r.ok) { $("#cnDialog").close(); pollCoin(); } else $("#cnMsg").textContent = r.msg || "저장 실패";
+  });
+  setInterval(() => { if (document.body.classList.contains("ready")) pollCoin(); }, 5000);
 
   // ------------------------------------------------------------ 연결
   let ws, retry = 0;
@@ -1197,6 +1347,7 @@
     document.body.classList.remove("booting");
     document.body.classList.add("ready");
     movePill(true);
+    pollCoin();
     setTimeout(() => document.body.classList.add("booted"), 1100);   // 첫 등장 애니메이션은 한 번만
     connect();
     window.addEventListener("resize", () => movePill(true));

@@ -115,6 +115,7 @@ class UIServer:
         self.on_mode = None          # async (mode, password) -> {"ok", "msg"} (Runner 가 설정)
         self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
+        self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
         self.host = host
         self.port = port
         # 같은 PC의 다른 프로그램이 명령을 보내지 못하도록 세션 토큰 사용
@@ -133,6 +134,8 @@ class UIServer:
         self.app.router.add_get("/api/markets", self.markets)
         self.app.router.add_get("/api/snapshot", self.snapshot)
         self.app.router.add_post("/api/cmd", self.cmd)
+        self.app.router.add_get("/api/coin", self.coin_view)
+        self.app.router.add_post("/api/coin", self.coin_view)
         self.app.router.add_get("/ws", self.ws)
         self.app.router.add_static("/static", STATIC, show_index=False)
         self.runner: web.AppRunner | None = None
@@ -243,6 +246,19 @@ class UIServer:
         out = [{"market": m, "label": e.prof.label, "phase": e.phase.value, "open": e._is_market_hours()}
                for m, e in self.engines.items()]
         return web.Response(text=_dumps(out), content_type="application/json")
+
+    async def coin_view(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.coin is None:
+            return web.json_response({"status": "준비 중"})
+        if req.method == "POST":
+            body = await req.json()
+            try:
+                return web.json_response(self.coin.set_notional(float(body.get("notional"))))
+            except (TypeError, ValueError):
+                return web.json_response({"ok": False, "msg": "숫자를 입력하세요"})
+        return web.Response(text=_dumps(self.coin.snapshot()), content_type="application/json")
 
     async def snapshot(self, req: web.Request) -> web.Response:
         if not self._auth(req):

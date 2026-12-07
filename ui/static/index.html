@@ -101,6 +101,54 @@
 
 <div class="notice" id="notice" role="status"><div class="notice-in" id="noticeText"></div></div>
 
+<section class="coin" id="coin" hidden aria-label="코인 김치프리미엄">
+  <div class="coin-top">
+    <div class="cc cc-main">
+      <div class="cc-h"><b>비트코인 김프</b><span class="muted" id="ckStatus">연결 중</span></div>
+      <div class="cc-v" id="ckNow">-</div>
+      <div class="cc-s" id="ckSub"></div>
+      <div class="kbar" id="kbar" title="최근 7일 김프 범위에서 지금 위치">
+        <i class="kb-zone in" id="kbIn"></i><i class="kb-zone out" id="kbOut"></i><i class="kb-mean" id="kbMean"></i><i class="kb-now" id="kbNow"></i>
+      </div>
+      <div class="kbar-l"><span id="kbLo"></span><span id="kbRule"></span><span id="kbHi"></span></div>
+    </div>
+    <div class="cc"><div class="cc-h"><b>테더 김프</b></div><div class="cc-v sm" id="cuNow">-</div><div class="cc-s" id="cuSub"></div></div>
+    <div class="cc"><div class="cc-h"><b>선물 펀딩비</b><span class="muted">8시간마다</span></div><div class="cc-v sm" id="cfNow">-</div><div class="cc-s" id="cfSub"></div></div>
+    <div class="cc"><div class="cc-h"><b>시세</b></div>
+      <dl class="cc-px"><div><dt>업비트 BTC</dt><dd id="cpKr">-</dd></div><div><dt>해외 선물 (OKX)</dt><dd id="cpUs">-</dd></div><div><dt>환율</dt><dd id="cpFx">-</dd></div></dl></div>
+  </div>
+  <div class="coin-mid">
+    <section class="panel"><div class="panel-head"><h2>김프 7일</h2>
+      <div class="legend"><span class="lg kin">매수 기준</span><span class="lg kmean">7일 평균</span><span class="lg kout">정리 기준</span></div></div>
+      <div class="chart" id="coinChart"></div></section>
+    <section class="panel coin-pos"><div class="panel-head"><h2>김프 헤지 · 페이퍼</h2><span class="tag">가상 매매</span></div>
+      <div class="cp-state" id="cpState">대기 중</div>
+      <p class="muted cp-why" id="cpWhy"></p>
+      <dl class="cp-break" id="cpBreak" hidden>
+        <div><dt>김프 변화</dt><dd id="cbK">-</dd></div><div><dt>환율 영향</dt><dd id="cbFx">-</dd></div>
+        <div><dt>펀딩비</dt><dd id="cbFund">-</dd></div><div><dt>수수료</dt><dd id="cbCost">-</dd></div>
+        <div class="sum"><dt>합계</dt><dd id="cbNet">-</dd></div>
+      </dl>
+      <dl class="money cp-money">
+        <div><dt>누적 손익 (가상)</dt><dd id="ctNet">-</dd><small id="ctSub"></small></div>
+        <div><dt>1회 금액</dt><dd><button type="button" class="cap" id="cnBtn">-</button></dd><small>업비트 매수 기준</small></div>
+      </dl>
+      <p class="muted cp-rule">업비트에서 비트코인을 사고 해외 선물로 같은 수량을 팔아 가격 변동을 상쇄합니다. 김프가 7일 평균보다 많이 낮을 때 들어가 평균 위로 돌아오면 정리합니다. 송금은 하지 않습니다.</p>
+    </section>
+  </div>
+  <div class="coin-low">
+    <section class="panel"><div class="panel-head"><h2>페이퍼 거래 기록</h2><span class="muted" id="ctCount"></span></div>
+      <ul class="history coin-tr" id="coinTrades"><li class="empty">아직 거래가 없습니다. 김프가 매수 기준 아래로 내려오면 가상으로 진입합니다.</li></ul></section>
+    <section class="panel coin-note"><div class="panel-head"><h2>검증 결과 (2026-07 ~ 12, 150일)</h2></div>
+      <ul class="notes">
+        <li><b>김프 헤지</b> 150일 +6~7% (8~9회, 최대 평가손 -2%). 환율이 12.6% 내린 기간이라 환율을 빼면 +9%.</li>
+        <li><b>환율 위험</b> 이 포지션은 원화 기준으로 달러를 들고 있는 것과 같아, 원화가 강해지면 손실이 납니다.</li>
+        <li><b>선물 스캘핑</b> 1분봉 14,112가지 설정 중 수수료를 넘긴 것이 0개라 넣지 않았습니다.</li>
+        <li><b>펀딩비</b> 선물 매도 쪽이 받는 이자. 최근 4년 47개월 중 44개월 플러스, 연 3~12%.</li>
+      </ul></section>
+  </div>
+</section>
+
 <main class="grid">
   <section class="panel watch" aria-label="감시 종목">
     <div class="panel-head"><h2>감시 종목</h2><span class="muted" id="watchCount"></span></div>
@@ -180,6 +228,16 @@
   </form>
 </dialog>
 
+<dialog class="modal" id="cnDialog">
+  <form id="cnForm">
+    <h3>코인 페이퍼 1회 금액</h3>
+    <p>김프 헤지를 한 번 할 때 업비트에서 사는 금액(원)입니다. 가상 매매라 실제 돈은 쓰지 않습니다. 다음 진입부터 적용됩니다.</p>
+    <label class="mode-pw"><span>금액 (원)</span><input type="number" id="cnInput" min="10000" step="any" inputmode="decimal"></label>
+    <p class="lock-msg" id="cnMsg" role="alert"></p>
+    <menu><button type="button" class="btn ghost" id="cnCancel">취소</button><button type="submit" class="btn arm">저장</button></menu>
+  </form>
+</dialog>
+
 <dialog class="modal" id="updDialog">
   <form id="updForm">
     <h3 id="updTitle">업데이트</h3>
@@ -234,6 +292,7 @@
       <div><dt>↑ ↓</dt><dd>감시 종목 이동 (차트가 따라 바뀜)</dd></div>
       <div><dt>Home · End</dt><dd>첫 종목 · 마지막 종목</dd></div>
       <div><dt>← → · 1 2</dt><dd>국내 · 미국 탭</dd></div>
+      <div><dt>3</dt><dd>코인 탭</dd></div>
       <div><dt>P</dt><dd>보유 종목 차례로 보기</dd></div>
       <div><dt>?</dt><dd>이 도움말</dd></div>
     </dl>

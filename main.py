@@ -311,12 +311,22 @@ class Runner:
         self.updater = Updater()
         self.ui.on_update = self.handle_update
         upd_task = asyncio.create_task(self._update_loop())
+        # 코인 (김프 감시 + 페이퍼): 공개 시세만 쓰므로 모드와 상관없이 항상 돈다
+        from coin.kimp import KimpMonitor
+
+        def _fx():
+            e = getattr(self, "engines", {}).get("US")
+            return e.fx_krw if e else None
+        self.coin = KimpMonitor(DATA_DIR, fx_source=_fx)
+        self.ui.coin = self.coin
+        self.coin.start()
         while True:
             switched = await self._session(mode, secrets)
             if not switched:
                 break
             mode = switched
         upd_task.cancel()
+        await self.coin.stop()
         await self.ui.stop()
 
     async def _session(self, mode: str, secrets: dict) -> str | None:
