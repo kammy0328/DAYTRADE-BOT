@@ -41,7 +41,7 @@ _BASE_CANDIDATES: dict[str, dict] = {
     "mom_classic": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0,     # 예전 기본값
                     "strategy.max_entries_per_symbol": 2, "strategy.min_atr_cost_mult": 0.0},
     "pb_default": {"strategy.name": "pullback"},                 # 눌림 재돌파 (보강지시서, 검증 반영 프리셋)
-    "orb": {"strategy.name": "orb"},                             # 시초 구간 돌파, 장 마감까지 보유
+    # ORB(시초 구간 돌파)는 리플레이에서 국내 -6.4%, 미국 -5.0% 로 크게 잃어 후보에서 뺌 (전략 코드는 남김)
     "scalp_tight": _SCALP_TIGHT,                                 # 스캘핑: +0.6% 익절 / -0.4% 손절 / 3분
     "scalp_wide": _SCALP_WIDE,                                   # 스캘핑: +1.0% 익절 / -0.5% 손절 / 5분
 }

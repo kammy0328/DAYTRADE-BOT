@@ -1,8 +1,12 @@
 """자동 판단: 장 마감 뒤 최근 거래일을 후보 전략마다 리플레이해 성적표를 갱신하고 다음 거래일 전략을 고른다.
 
-- 후보: 모멘텀 돌파(여러 청산 방식), 눌림 재돌파, 시초 구간 돌파(ORB), 스캘핑 2종
+- 후보: 모멘텀 돌파(여러 청산 방식), 눌림 재돌파(종일/오전), 스캘핑 2종
 - 성적표(data/wf_matrix_{market}.json): 후보 × 날짜 → 그날 순수익률. 이미 계산한 날은 다시 돌리지 않는다
-- 고르는 법: 직전 10거래일 일별 수익의 샤프 비율이 가장 높은 후보. 모든 후보가 0 이하면 그날은 관망
+- 고르는 법 (보수적): 검증된 기본 전략(mom_base)을 그대로 쓰고,
+  · 최근 30거래일(최소 20일 쌓인 뒤) 합계 수익이 기본 전략보다 2%p 이상 높은 후보가 있으면 그 후보로 교체
+  · 기본 전략이 30일 동안 -3% 이하이고 모든 후보가 손실이면 관망
+  2026-11~12 리플레이에서 10일 성적으로 매일 바꾸는 방식은 국내·미국 모두 기본 고정보다 나빴다
+  (국내 +1.39% → +0.81%, 미국 +0.70% → +0.10%). 하루하루 성적은 운이 커서 짧게 보고 바꾸면 소음을 쫓게 된다.
 - 결과는 data/active_params_{market}.json 에 쓰고, 엔진이 다음 거래일 시작 전에 다시 읽는다
 """
 from __future__ import annotations
@@ -12,24 +16,25 @@ import json
 import logging
 from datetime import date
 
-from backtest.walkforward import candidates, make_settings, walk_forward, write_active
+from backtest.walkforward import candidates, make_settings, write_active
 from config.settings import DATA_DIR
 
 log = logging.getLogger("auto_tune")
 
-LOOKBACK = 10
-METRIC = "sharpe"
-KEEP_DAYS = 30
-MIN_DAYS = 3
+DEFAULT = "mom_base"
+LOOKBACK = 30          # 비교 기간 (거래일)
+MIN_DAYS = 20          # 이만큼 쌓이기 전에는 기본 전략 유지
+SWITCH_MARGIN = 0.02   # 교체하려면 기본 전략보다 합계 수익이 이만큼 높아야 함
+BROKEN = -0.03         # 기본 전략이 이 이하 + 모든 후보 손실 → 관망
+KEEP_DAYS = 40
 
 LABELS = {
-    "mom_base": "모멘텀 돌파",
+    "mom_base": "모멘텀 돌파 (기본)",
     "mom_classic": "모멘텀 돌파 (예전 기본값)",
     "mom_classic_exit": "모멘텀 돌파 (일반 청산)",
     "mom_staged": "모멘텀 돌파 + 단계별 청산",
     "pb_default": "눌림 재돌파",
     "pb_morning": "눌림 재돌파 (오전만)",
-    "orb": "시초 구간 돌파",
     "scalp_tight": "스캘핑 (+0.6% 익절 / -0.4% 손절)",
     "scalp_wide": "스캘핑 (+1.0% 익절 / -0.5% 손절)",
 }
@@ -80,7 +85,7 @@ class AutoTuner:
             mat = self.load()
             cands = candidates(self.market)
             have = sorted({d for row in mat.values() for d in row})
-            n = LOOKBACK + 2 if len(have) < LOOKBACK else 3
+            n = MIN_DAYS + 2 if len(have) < MIN_DAYS else 3
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n)
             days: list[date] = ds.days()
@@ -100,21 +105,30 @@ class AutoTuner:
             self.running = False
 
     def decide(self, mat: dict[str, dict[str, float]]) -> dict:
-        keys = sorted({d for row in mat.values() for d in row})[-KEEP_DAYS:]
+        keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+        sums = {k: sum(row.get(d, 0.0) for d in keys) for k, row in mat.items()}
+        ranking = [(label(k), round(v * 100, 2)) for k, v in sorted(sums.items(), key=lambda x: -x[1])[:5]]
+        pick: str | None = DEFAULT
         if len(keys) < MIN_DAYS:
-            self.status = f"비교할 거래일이 부족합니다 ({len(keys)}일). 기본 전략으로 매매합니다"
-            self.last_result = {"pick": None, "trade": True, "days": len(keys)}
-            return self.last_result
-        lb = min(LOOKBACK, len(keys))
-        nxt = walk_forward(mat, keys + ["next"], lb, METRIC, min_days=lb)[-1]
-        write_active(self.market, nxt.pick, nxt.score, lb, "next")
-        hist = keys[-lb:]
-        table = sorted(((sum(mat[k].get(d, 0.0) for d in hist), k) for k in mat), reverse=True)
-        self.last_result = {"pick": nxt.pick, "label": label(nxt.pick), "score": nxt.score, "trade": nxt.pick is not None,
-                            "days": lb, "ranking": [(label(k), round(v * 100, 2)) for v, k in table[:5]]}
-        self.status = (f"다음 거래일: {label(nxt.pick)} (최근 {lb}일 기준)" if nxt.pick
-                       else f"다음 거래일: 관망 (최근 {lb}일 동안 모든 전략이 손실)")
-        log.info("%s 자동 판단 결과: %s", self.market, self.last_result)
+            why = f"성적 쌓는 중 ({len(keys)}/{MIN_DAYS}거래일). 검증된 기본 전략으로 매매합니다"
+        else:
+            rivals = {k: v for k, v in sums.items() if k != DEFAULT}
+            best = max(rivals, key=rivals.get) if rivals else None
+            base = sums.get(DEFAULT, 0.0)
+            if best and rivals[best] > 0 and rivals[best] >= base + SWITCH_MARGIN:
+                pick = best
+                why = (f"최근 {len(keys)}일 {label(best)} {rivals[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% "
+                       f"(차이 {SWITCH_MARGIN * 100:.0f}%p 이상) → 교체")
+            elif base <= BROKEN and all(v <= 0 for v in sums.values()):
+                pick = None
+                why = f"최근 {len(keys)}일 모든 전략 손실 (기본 {base * 100:+.2f}%) → 관망"
+            else:
+                why = f"최근 {len(keys)}일 기본 전략 {base * 100:+.2f}%, 뚜렷하게 나은 후보 없음 → 유지"
+        write_active(self.market, pick, sums.get(pick, 0.0) if pick else 0.0, len(keys), "next")
+        self.last_result = {"pick": pick, "label": label(pick), "trade": pick is not None, "days": len(keys),
+                            "ranking": ranking, "why": why}
+        self.status = f"다음 거래일: {label(pick)} · {why}"
+        log.info("%s 자동 판단: %s", self.market, self.status)
         return self.last_result
 
 
