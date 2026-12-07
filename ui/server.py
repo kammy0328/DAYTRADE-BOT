@@ -116,6 +116,7 @@ class UIServer:
         self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
+        self.coin_fut = None         # coin.positioning.PositioningPaper
         self.host = host
         self.port = port
         # 같은 PC의 다른 프로그램이 명령을 보내지 못하도록 세션 토큰 사용
@@ -136,6 +137,7 @@ class UIServer:
         self.app.router.add_post("/api/cmd", self.cmd)
         self.app.router.add_get("/api/coin", self.coin_view)
         self.app.router.add_post("/api/coin", self.coin_view)
+        self.app.router.add_get("/api/overview", self.overview)
         self.app.router.add_get("/ws", self.ws)
         self.app.router.add_static("/static", STATIC, show_index=False)
         self.runner: web.AppRunner | None = None
@@ -254,11 +256,21 @@ class UIServer:
             return web.json_response({"status": "준비 중"})
         if req.method == "POST":
             body = await req.json()
+            target = self.coin_fut if body.get("which") == "fut" and self.coin_fut else self.coin
             try:
-                return web.json_response(self.coin.set_notional(float(body.get("notional"))))
+                return web.json_response(target.set_notional(float(body.get("notional"))))
             except (TypeError, ValueError):
                 return web.json_response({"ok": False, "msg": "숫자를 입력하세요"})
-        return web.Response(text=_dumps(self.coin.snapshot()), content_type="application/json")
+        snap = self.coin.snapshot()
+        snap["fut"] = self.coin_fut.snapshot() if self.coin_fut else None
+        return web.Response(text=_dumps(snap), content_type="application/json")
+
+    async def overview(self, req: web.Request) -> web.Response:
+        """전체 현황: 주식(국내·미국) + 코인(김프·선물) 전략별 오늘·누적 손익. 금액은 원화로 맞춘다."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        from coin.overview import build_overview
+        return web.Response(text=_dumps(build_overview(self.engines, self.coin, self.coin_fut)), content_type="application/json")
 
     async def snapshot(self, req: web.Request) -> web.Response:
         if not self._auth(req):

@@ -317,9 +317,12 @@ class Runner:
         def _fx():
             e = getattr(self, "engines", {}).get("US")
             return e.fx_krw if e else None
+        from coin.positioning import PositioningPaper
         self.coin = KimpMonitor(DATA_DIR, fx_source=_fx)
-        self.ui.coin = self.coin
+        self.coin_fut = PositioningPaper(DATA_DIR)
+        self.ui.coin, self.ui.coin_fut = self.coin, self.coin_fut
         self.coin.start()
+        self.coin_fut.start()
         while True:
             switched = await self._session(mode, secrets)
             if not switched:
@@ -327,6 +330,7 @@ class Runner:
             mode = switched
         upd_task.cancel()
         await self.coin.stop()
+        await self.coin_fut.stop()
         await self.ui.stop()
 
     async def _session(self, mode: str, secrets: dict) -> str | None:

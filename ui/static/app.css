@@ -755,3 +755,50 @@ body.coin-in .coin { opacity: 0; transform: translateX(18px); transition: none; 
 .chip.auto { width: clamp(120px, 14vw, 250px); }
 .chip.regime { width: clamp(100px, 11vw, 210px); }
 .conn { width: clamp(110px, 12vw, 200px); }
+
+/* ======================================================================
+   전체 현황 (대시보드)
+   ====================================================================== */
+.dash { grid-row: 2 / 6; grid-column: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  transition: opacity .25s ease, transform .3s var(--ease); }
+body.dash-on .runway, body.dash-on .notice, body.dash-on .grid, body.dash-on .lower { display: none; }
+body.view-in .coin, body.view-in .dash { opacity: 0; transform: translateX(18px); transition: none; }
+.dash-top { display: grid; grid-template-columns: 1.3fr 1.3fr 1fr; gap: 12px; padding: 20px 24px 18px; border-bottom: 1px solid var(--line); }
+.dt { padding: 14px 16px; border-radius: 12px; background: var(--raise); border: 1px solid var(--line); min-width: 0; }
+.dt-v { font-size: 40px; font-weight: 300; letter-spacing: -.03em; line-height: 1.25; font-variant-numeric: tabular-nums; transition: color .5s; white-space: nowrap; }
+.dt-v.sm { font-size: 26px; font-weight: 350; margin-top: 6px; }
+.dt .cc-s b { color: var(--ink-2); font-weight: 500; }
+.dash-mid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); min-height: 0; border-bottom: 1px solid var(--line); }
+.dash .panel { overflow-y: auto; }
+.dash-head, .drow { display: grid; grid-template-columns: minmax(150px, 1.5fr) minmax(110px, 1fr) 1fr 1fr 1fr 1fr; gap: 10px; align-items: center; }
+.dash-head { color: var(--ink-3); font-size: 11.5px; padding: 0 10px 6px; border-bottom: 1px solid var(--line); }
+.dash-head span:nth-child(n+3), .drow > :nth-child(n+3) { text-align: right; }
+.drow { padding: 11px 10px; border-radius: 9px; cursor: pointer; font-variant-numeric: tabular-nums; transition: background .25s;
+  animation: rowIn .42s var(--ease) both; border-bottom: 1px solid var(--line); }
+.drow:hover { background: var(--raise); }
+.drow .dn b { display: block; font-weight: 600; font-size: 13.5px; }
+.drow .dn small { color: var(--ink-3); font-size: 11.5px; }
+.drow .ds { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ink-2); }
+.drow .ds i { font-style: normal; display: inline-flex; align-items: center; gap: 6px; }
+.drow .ds i::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+.drow .ds i.on::before { background: #2fbf71; animation: breathe 1.8s ease-in-out infinite; }
+.drow b.v { font-weight: 550; font-size: 13.5px; }
+.drow small.sub { display: block; color: var(--ink-3); font-size: 11px; }
+.kind { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; margin-left: 6px; font-weight: 650; vertical-align: 1px; background: var(--raise-2); color: var(--ink-2); }
+.kind.live { background: var(--up); color: #000; }
+.dash-low { min-height: 0; }
+.exp-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.exp-grid div { border-left: 1px solid var(--line); padding-left: 12px; display: flex; flex-direction: column; gap: 2px; }
+.exp-grid div:first-child { border-left: 0; padding-left: 0; }
+.exp-grid b { font-size: 12px; color: var(--ink-2); font-weight: 600; }
+.exp-grid span { font-size: 16px; font-weight: 450; font-variant-numeric: tabular-nums; }
+.exp-grid small { font-size: 11.5px; color: var(--ink-3); }
+.exp-note { font-size: 12px; margin: 12px 0 2px; max-width: 110ch; }
+.lg.c0::before { background: #ececec; } .lg.c1::before { background: #f2b33d; } .lg.c2::before { background: #2fbf71; } .lg.c3::before { background: #4f8cff; }
+.kb-zone.out.sell { background: linear-gradient(270deg, rgba(79, 140, 255, .5), rgba(79, 140, 255, .06)); }
+.coin-pos .kbar { margin-top: 4px; }
+.cp-state.short { color: #8fb4ff; }
+@media (max-width: 1100px) { .dash { display: block; } .dash-top, .dash-mid, .exp-grid { grid-template-columns: 1fr; } .dash .chart { height: 300px; } }
+.coin-pos > *, .dash .panel > * { flex: none; }
+.dash .panel > .chart, .coin .panel > .chart { flex: 1; }
+.coin { grid-template-rows: auto minmax(0, 1fr) minmax(250px, 31vh); }

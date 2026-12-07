@@ -101,6 +101,35 @@
 
 <div class="notice" id="notice" role="status"><div class="notice-in" id="noticeText"></div></div>
 
+<section class="dash" id="dash" hidden aria-label="전체 현황">
+  <div class="dash-top">
+    <div class="dt"><div class="cc-h"><b>실거래 · 오늘</b><span class="muted" id="dLiveN"></span></div>
+      <div class="dt-v" id="dLiveToday">-</div><div class="cc-s">누적 <b id="dLiveCum">-</b></div></div>
+    <div class="dt"><div class="cc-h"><b>페이퍼 · 오늘</b><span class="muted" id="dPaperN"></span></div>
+      <div class="dt-v" id="dPaperToday">-</div><div class="cc-s">누적 <b id="dPaperCum">-</b> · 가상 매매라 실제 돈이 아닙니다</div></div>
+    <div class="dt dt-info"><div class="cc-h"><b>보유</b></div><div class="dt-v sm" id="dPos">-</div><div class="cc-s" id="dFx"></div></div>
+  </div>
+  <div class="dash-mid">
+    <section class="panel"><div class="panel-head"><h2>전략별 현황</h2><span class="muted">누르면 해당 화면으로 이동</span></div>
+      <div class="dash-head"><span>전략</span><span>상태</span><span>오늘</span><span>누적</span><span>거래 · 승률</span><span>운용 금액</span></div>
+      <div class="dash-rows" id="dashRows"></div>
+    </section>
+    <section class="panel"><div class="panel-head"><h2>누적 손익</h2><div class="legend" id="dashLegend"></div></div>
+      <div class="chart" id="dashChart"></div><p class="empty" id="dashEmpty" hidden>거래가 쌓이면 전략별 누적 손익이 그려집니다.</p></section>
+  </div>
+  <div class="dash-low">
+    <section class="panel"><div class="panel-head"><h2>백테스트로 본 전략별 성적</h2><span class="muted">과거 기록이며 앞으로의 수익을 보장하지 않습니다</span></div>
+      <div class="exp-grid">
+        <div><b>국내 주식</b><span>20거래일 +2.1%</span><small>하락장 인버스 포함 시 +7.4% · 낙폭 1.3%</small></div>
+        <div><b>미국 주식</b><span>19거래일 +2.2%</span><small>낙폭 0.1%</small></div>
+        <div><b>코인 김프 헤지</b><span>150일 +6~7%</span><small>환율이 12.6% 내린 기간 · 평가손 최대 -2%</small></div>
+        <div><b>비트코인 선물</b><span>4년 +81% (연 +14~34%)</span><small>1배 기준 · 낙폭 31% · 이익 난 달 60%</small></div>
+      </div>
+      <p class="muted exp-note">전체 수익률은 전략별 수익률을 더한 값이 아니라, 전략마다 넣은 금액 비율로 평균한 값입니다. 여러 전략을 함께 돌리면 수익률이 커지기보다 손익의 출렁임이 줄어듭니다.</p>
+    </section>
+  </div>
+</section>
+
 <section class="coin" id="coin" hidden aria-label="코인 김치프리미엄">
   <div class="coin-top">
     <div class="cc cc-main">
@@ -137,15 +166,21 @@
     </section>
   </div>
   <div class="coin-low">
-    <section class="panel"><div class="panel-head"><h2>페이퍼 거래 기록</h2><span class="muted" id="ctCount"></span></div>
-      <ul class="history coin-tr" id="coinTrades"><li class="empty">아직 거래가 없습니다. 김프가 매수 기준 아래로 내려오면 가상으로 진입합니다.</li></ul></section>
-    <section class="panel coin-note"><div class="panel-head"><h2>검증 결과 (2026-07 ~ 12, 150일)</h2></div>
-      <ul class="notes">
-        <li><b>김프 헤지</b> 150일 +6~7% (8~9회, 최대 평가손 -2%). 환율이 12.6% 내린 기간이라 환율을 빼면 +9%.</li>
-        <li><b>환율 위험</b> 이 포지션은 원화 기준으로 달러를 들고 있는 것과 같아, 원화가 강해지면 손실이 납니다.</li>
-        <li><b>선물 스캘핑</b> 1분봉 14,112가지 설정 중 수수료를 넘긴 것이 0개라 넣지 않았습니다.</li>
-        <li><b>펀딩비</b> 선물 매도 쪽이 받는 이자. 최근 4년 47개월 중 44개월 플러스, 연 3~12%.</li>
-      </ul></section>
+    <section class="panel"><div class="panel-head"><h2>페이퍼 거래 기록</h2><span><button type="button" class="ver" id="btnProof">검증 결과</button> <span class="muted" id="ctCount"></span></span></div>
+      <ul class="history coin-tr" id="coinTrades"><li class="empty">아직 거래가 없습니다. 조건이 맞으면 가상으로 진입합니다.</li></ul></section>
+    <section class="panel coin-pos"><div class="panel-head"><h2>비트코인 선물 · 페이퍼</h2><span class="tag">가상 매매</span></div>
+      <div class="cp-state" id="fpState">대기 중</div>
+      <p class="muted cp-why" id="fpWhy"></p>
+      <div class="kbar" id="fbar" title="개인 계좌 롱/숏 비율: 최근 90일 범위에서 지금 위치">
+        <i class="kb-zone in" id="fbLo"></i><i class="kb-zone out sell" id="fbHi"></i><i class="kb-now" id="fbNow"></i>
+      </div>
+      <div class="kbar-l"><span id="fbL">숏 쏠림 → 매수</span><span id="fbM"></span><span id="fbR">롱 쏠림 → 매도</span></div>
+      <dl class="money cp-money">
+        <div><dt>누적 손익 (가상)</dt><dd id="ftNet">-</dd><small id="ftSub"></small></div>
+        <div><dt>1회 금액</dt><dd><button type="button" class="cap" id="fnBtn">-</button></dd><small>1배 기준</small></div>
+      </dl>
+      <p class="muted cp-rule">개인 투자자가 한쪽으로 크게 쏠리면 반대로 들어가 24시간 뒤 정리합니다. 스캘핑이 아니라 한 달에 7~8회 매매합니다.</p>
+    </section>
   </div>
 </section>
 
@@ -228,10 +263,25 @@
   </form>
 </dialog>
 
+<dialog class="modal settings-dlg" id="proofDialog">
+  <form method="dialog">
+    <h3>코인 전략 검증 결과</h3>
+    <ul class="notes">
+      <li><b>김프 헤지</b> 150일 +6~7% (8~9회, 최대 평가손 -2%). 환율이 12.6% 내린 기간이라 환율을 빼면 +9%.</li>
+      <li><b>환율 위험</b> 김프 헤지는 원화 기준으로 달러를 들고 있는 것과 같아, 원화가 강해지면 손실이 납니다.</li>
+      <li><b>선물 쏠림 역추세</b> 4년 +81% (1배, 네 해 모두 +, 낙폭 31%). 설정 36가지 중 34가지가 이익.</li>
+      <li><b>선물 스캘핑</b> 1분봉 14,112가지 설정 중 수수료를 넘긴 것이 0개. 15분봉에서 남았던 설정도 그 전 3.5년에는 모두 손실이라 넣지 않았습니다.</li>
+      <li><b>그 밖에 버린 신호</b> 펀딩비 극단, 상위 트레이더 따라가기, 미결제약정 급감, 체결 쏠림: 4년 모두 수수료 뒤 손실.</li>
+      <li><b>펀딩비</b> 선물 매도 쪽이 받는 이자. 최근 4년 47개월 중 44개월 플러스, 연 3~12%.</li>
+    </ul>
+    <menu><button value="ok" class="btn arm">닫기</button></menu>
+  </form>
+</dialog>
+
 <dialog class="modal" id="cnDialog">
   <form id="cnForm">
-    <h3>코인 페이퍼 1회 금액</h3>
-    <p>김프 헤지를 한 번 할 때 업비트에서 사는 금액(원)입니다. 가상 매매라 실제 돈은 쓰지 않습니다. 다음 진입부터 적용됩니다.</p>
+    <h3 id="cnTitle">코인 페이퍼 1회 금액</h3>
+    <p>한 번 진입할 때 쓰는 금액(원)입니다. 가상 매매라 실제 돈은 쓰지 않습니다. 다음 진입부터 적용됩니다.</p>
     <label class="mode-pw"><span>금액 (원)</span><input type="number" id="cnInput" min="10000" step="any" inputmode="decimal"></label>
     <p class="lock-msg" id="cnMsg" role="alert"></p>
     <menu><button type="button" class="btn ghost" id="cnCancel">취소</button><button type="submit" class="btn arm">저장</button></menu>
@@ -293,6 +343,7 @@
       <div><dt>Home · End</dt><dd>첫 종목 · 마지막 종목</dd></div>
       <div><dt>← → · 1 2</dt><dd>국내 · 미국 탭</dd></div>
       <div><dt>3</dt><dd>코인 탭</dd></div>
+      <div><dt>0</dt><dd>전체 현황</dd></div>
       <div><dt>P</dt><dd>보유 종목 차례로 보기</dd></div>
       <div><dt>?</dt><dd>이 도움말</dd></div>
     </dl>

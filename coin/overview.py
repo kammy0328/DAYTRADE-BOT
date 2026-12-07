@@ -1,0 +1,57 @@
+"""전체 현황판: 전략별 오늘 손익·누적 손익·상태를 한 표로. 미국 주식은 원화로 환산."""
+from __future__ import annotations
+
+import time
+from datetime import datetime, timedelta, timezone
+
+KST = timezone(timedelta(hours=9))
+
+
+def _day(ts: float) -> str:
+    return datetime.fromtimestamp(ts, KST).date().isoformat()
+
+
+def _paper_row(key: str, label: str, snap: dict, state: str, note: str) -> dict:
+    today = _day(time.time())
+    days: dict[str, float] = {}
+    for t in snap.get("all_trades") or []:
+        d = _day(t["t_out"])
+        days[d] = days.get(d, 0.0) + t["net_krw"]
+    pos = snap.get("pos")
+    tot = snap.get("total") or {"n": 0, "net_krw": 0.0, "wins": 0}
+    return {"key": key, "label": label, "kind": "paper", "running": snap.get("status") == "실시간", "state": state, "note": note,
+            "today": days.get(today, 0.0) + (pos["net_krw"] if pos else 0.0), "open": pos["net_krw"] if pos else 0.0,
+            "cum": tot["net_krw"], "trades": tot["n"], "wins": tot["wins"], "positions": 1 if pos else 0,
+            "capital": snap.get("notional", 0.0), "days": sorted(days.items())}
+
+
+def build_overview(engines: dict, kimp, fut) -> dict:
+    fx = None
+    us = engines.get("US")
+    if us is not None and getattr(us, "fx_krw", None):
+        fx = us.fx_krw
+    if not fx and kimp is not None and kimp.q:
+        fx = kimp.q.fx
+    rows = []
+    for m, e in engines.items():
+        k = 1.0 if m == "KR" else (fx or 0.0)
+        r = e.risk.to_dict()
+        cu = e.db.cumulative()
+        rows.append({"key": m, "label": f"{e.prof.label} 주식", "kind": e.mode, "running": not r["manual_pause"],
+                     "state": e.phase.label, "note": e.auto_label() if hasattr(e, "auto_label") else "",
+                     "today": r["pnl"] * k, "open": r["unrealized"] * k, "cum": cu["net"] * k, "trades": cu["trades"], "wins": cu["wins"],
+                     "positions": r["positions"], "capital": r["capital"] * k, "usd": m != "KR", "fx_missing": m != "KR" and not fx,
+                     "days": [[d["day"], d["net"] * k] for d in reversed(e.db.daily_summary(400))]})
+    if kimp is not None:
+        s = kimp.snapshot()
+        s["all_trades"] = kimp.state["trades"]
+        pos = s.get("pos")
+        rows.append(_paper_row("KIMP", "코인 김프 헤지", s, "보유 중" if pos else "대기 중",
+                               "업비트 현물 매수 + 해외 선물 매도"))
+    if fut is not None:
+        s = fut.snapshot()
+        s["all_trades"] = fut.state["trades"]
+        pos = s.get("pos")
+        rows.append(_paper_row("FUT", "비트코인 선물", s, ("매수 보유" if pos["side"] > 0 else "매도 보유") if pos else "대기 중",
+                               "개인 쏠림 역추세 · 24시간 보유"))
+    return {"fx": fx, "rows": rows, "at": time.time()}
