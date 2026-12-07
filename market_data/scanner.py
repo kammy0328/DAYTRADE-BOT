@@ -114,6 +114,10 @@ class Scanner:
         i = self.info.get(symbol)
         return i.name if i else symbol
 
+    def en_name(self, symbol: str) -> str:
+        i = self.info.get(symbol)
+        return (getattr(i, "en_name", "") or "") if i else ""
+
     def security_type(self, symbol: str) -> str:
         i = self.info.get(symbol)
         return sec_of(symbol, i.security_type if i else "STOCK")

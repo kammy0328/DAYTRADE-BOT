@@ -313,7 +313,7 @@ class TossClient(MarketDataClient, TradingClient):
                     symbol=s["symbol"], name=s.get("name", s["symbol"]), market=s.get("market", ""),
                     security_type=s.get("securityType", "STOCK"), is_common=bool(s.get("isCommonShare", True)),
                     status=s.get("status", "ACTIVE"), suspended=bool(kd.get("krxTradingSuspended")),
-                    liquidation=bool(kd.get("liquidationTrading")))
+                    liquidation=bool(kd.get("liquidationTrading")), en_name=s.get("englishName") or "")
         return out
 
     async def get_warnings(self, symbol: str) -> list[Warning_]:

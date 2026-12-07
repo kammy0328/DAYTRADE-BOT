@@ -150,6 +150,11 @@ class LoggerDB:
         return [{"day": r["day"], "trades": int(r["n"]), "net": float(r["net"] or 0), "wins": int(r["wins"] or 0)}
                 for r in rows]
 
+    def fills_for_symbol(self, day: str, symbol: str) -> list[dict]:
+        return self._query("""SELECT side, purpose, exit_reason, filled_qty, avg_fill_price, updated_at, created_at
+                              FROM orders WHERE day=? AND mode=? AND symbol=? AND filled_qty>0
+                              ORDER BY updated_at""", (day, self.mode, symbol))
+
     def cumulative(self) -> dict:
         r = self._query("""SELECT COUNT(*) AS n, COALESCE(SUM(net),0) AS net, MIN(day) AS since,
                            COUNT(DISTINCT day) AS days, SUM(CASE WHEN net>0 THEN 1 ELSE 0 END) AS wins

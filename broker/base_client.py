@@ -41,6 +41,7 @@ class StockInfo:
     status: str = "ACTIVE"
     suspended: bool = False
     liquidation: bool = False
+    en_name: str = ""
 
 
 @dataclass

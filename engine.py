@@ -104,7 +104,7 @@ class Engine:
         self.candles.on_close.append(self._on_bar_close)
         self.scanner.on_watch_changed = self._on_watch_changed
         self.om.on_entry_filled = self._entry_filled
-        self.om.on_exit_filled = lambda sym: self._schedule_cat_sync(sym)
+        self.om.on_exit_filled = lambda sym: (self._schedule_cat_sync(sym), self._refresh_chart_marks(sym))
         self.om.on_position_closed = self._on_position_closed
         self.om.on_alert = self._alert
         self.om.on_slippage = self._on_slippage
@@ -474,6 +474,12 @@ class Engine:
         if not pos.entry_meta and sym in self._entry_meta:
             pos.entry_meta = self._entry_meta.pop(sym)
         self._schedule_cat_sync(sym)
+        self._refresh_chart_marks(sym)
+
+    def _refresh_chart_marks(self, sym: str) -> None:
+        """체결이 나면 보고 있는 차트에 매수·매도 표시를 바로 갱신 (DB 기록 직후에 읽도록 살짝 늦춤)."""
+        if self.selected == sym:
+            asyncio.get_event_loop().call_later(0.8, lambda: self.events.publish("chart", self.chart(sym)))
 
     def _features(self, sym: str) -> dict:
         """그 순간 종목 상태 (연구 일지·신호 기록용)."""
@@ -513,7 +519,7 @@ class Engine:
 
     def _on_bar_close(self, symbol: str, bar: Candle) -> None:
         if self.selected == symbol:
-            self.events.publish("chart", self.candles.chart_payload(symbol))
+            self.events.publish("chart", self.chart(symbol))
         if self.journal.enabled and (symbol in self.scanner.watch or symbol in self.pf.positions):
             ser = self.candles.series.get(symbol)
             self.journal.write(self.clock.now(), "bar", s=symbol, ts=bar.start, o=bar.open, h=bar.high, l=bar.low,
@@ -887,7 +893,10 @@ class Engine:
         elif cmd == "select":
             self.selected = str(arg) if arg else None
             if self.selected:
-                return {"ok": True, "chart": self.candles.chart_payload(self.selected)}
+                ch = self.chart(self.selected)
+                if not ch["bars"]:
+                    asyncio.ensure_future(self._chart_history(self.selected))
+                return {"ok": True, "chart": ch}
         else:
             return {"ok": False, "msg": f"알 수 없는 명령 {cmd}"}
         self._persist_state()
@@ -935,6 +944,48 @@ class Engine:
         self.log("info", f"운용 금액을 {fmt_money(self.market, amount)}(으)로 바꿨습니다")
         return {"ok": True}
 
+    def chart(self, sym: str) -> dict:
+        """차트 데이터 + 오늘 이 종목의 매수·매도 체결 위치와 거래 기록."""
+        p = self.candles.chart_payload(sym)
+        day = self.day.isoformat()
+        p["fills"] = []
+        for f in self.db.fills_for_symbol(day, sym):
+            try:
+                ts = int(datetime.fromisoformat(f["updated_at"]).timestamp())
+            except (TypeError, ValueError):
+                continue
+            p["fills"].append({"ts": ts, "side": f["side"], "purpose": f["purpose"], "reason": f["exit_reason"],
+                               "qty": f["filled_qty"], "px": f["avg_fill_price"]})
+        p["trades"] = [t for t in self.db.trades_for_day(day) if t["symbol"] == sym]
+        p["name"], p["en"] = self.scanner.name(sym), self.scanner.en_name(sym)
+        return p
+
+    async def _chart_history(self, sym: str) -> None:
+        """장 마감 뒤 등 실시간 봉이 없을 때: 토스에서 그날 1분봉을 받아 차트만 그린다 (매매에는 안 씀)."""
+        if not isinstance(self.md, TossClient):
+            return
+        try:
+            rows = await self.md.get_candles_1m(sym, 200)
+            rows2 = await self.md.get_candles_1m(sym, 200, before=rows[0]["t"]) if rows else []
+        except Exception:  # noqa: BLE001
+            return
+        rows = rows2 + rows
+        if not rows:
+            return
+        last_day = rows[-1]["t"].date()
+        rows = [r for r in rows if r["t"].date() == last_day]
+        cv = ca = 0.0
+        bars = []
+        for r in rows:
+            cv += r["v"]
+            ca += r["v"] * r["c"]
+            bars.append({"t": int(r["t"].timestamp()), "o": r["o"], "h": r["h"], "l": r["l"], "c": r["c"],
+                         "v": r["v"], "closed": True, "vw": (ca / cv) if cv else r["c"]})
+        p = self.chart(sym)
+        p.update(bars=bars, history=True, vwap=bars[-1]["vw"] if bars else None)
+        if self.selected == sym:
+            self.events.publish("chart", p)
+
     def _save_watch(self) -> None:
         """마지막 감시 종목표를 1분에 한 번 저장 (장 마감·재시작 후에도 보여주기)."""
         if not self.scanner.watch or self.clock.monotonic() - self._watch_saved < 60:
@@ -944,6 +995,7 @@ class Engine:
         for w in self.scanner.watch.values():
             d = w.to_dict()
             d["price"] = self.last_price(w.symbol) or w.price
+            d["en"] = self.scanner.en_name(w.symbol)
             items.append(d)
         self._last_watch = {"at": self.clock.now().isoformat(), "items": items}
         self.db.kv_set("last_watch", self._last_watch)
@@ -956,6 +1008,7 @@ class Engine:
             base = w.price / (1 + w.change) if w.price and w.change > -1 else 0
             ser = self.candles.series.get(w.symbol)
             d = w.to_dict()
+            d["en"] = self.scanner.en_name(w.symbol)
             d.update({"price": px, "change": (px / base - 1) if base else w.change,
                       "vwap": ser.vwap if ser and ser.cum_vol else w.vwap,
                       "rvol": (ser.rvol(now) if ser else None) or w.rvol,
@@ -973,7 +1026,7 @@ class Engine:
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
             "next_open": self.schedule.next_open(now).isoformat(),
             "risk": self.risk.to_dict(), "regime": self.regime.to_dict(),
-            "positions": [p.to_dict(now) for p in self.pf.positions.values()],
+            "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,
             "account": self.account, "fx_krw": self.fx_krw,

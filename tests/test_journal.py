@@ -109,3 +109,25 @@ def test_engine_journal_paths_run_with_journal_enabled(settings, tmp_path):
     kinds = {x["k"] for x in lines}
     assert {"bar", "watch", "regime"} <= kinds
     e.db.close()
+
+
+async def test_chart_payload_has_fills_and_trades(settings, clock):
+    """차트에 매수·매도 표시를 그릴 체결 기록과 거래가 들어간다."""
+    from core.models import ExitReason
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings)
+    r = Rig(settings, clock)
+    r.om.db = e.db
+    r.pf.db = getattr(r.pf, "db", None)
+    await r.open("005930", 10, 10_000)
+    await r.om.submit_exit("005930", 10, ExitReason.TAKE_PROFIT)
+    await drain()
+    r.tick("005930", 10_100, 10_000)
+    await drain()
+    e.day = clock.now().astimezone(e.tz).date()
+    p = e.chart("005930")
+    sides = [f["side"] for f in p["fills"]]
+    assert "BUY" in sides and "SELL" in sides and all(isinstance(f["ts"], int) for f in p["fills"])
+    assert len(p["trades"]) == 1
+    e.db.close()

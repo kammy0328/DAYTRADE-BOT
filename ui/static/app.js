@@ -183,13 +183,17 @@
       if (!row) {
         row = document.createElement("div");
         row.className = "row"; row.tabIndex = 0; row.dataset.sym = w.symbol;
+        // 처음 그릴 때가 아니라 장중에 새로 들어온 종목이면 잠깐 강조했다가 서서히 사라지게
+        if (S.watchSeeded && !at) { row.classList.add("fresh"); setTimeout(() => row.classList.remove("fresh"), 6000); }
         row.innerHTML = `<span class="nm"><b></b><small></small></span><span class="px"></span><span class="chg"></span><span class="rv"></span>`;
         row.addEventListener("click", () => select(w.symbol));
         row.addEventListener("keydown", (e) => { if (e.key === "Enter") select(w.symbol); });
         S.rows.set(w.symbol, row);
       }
       if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
-      row.querySelector("b").innerHTML = escapeHtml(w.name) + (w.held ? '<span class="held-tag">보유</span>' : "");
+      const en = w.en || (isUSD() ? w.symbol : "");
+      row.querySelector("b").innerHTML = escapeHtml(w.name) + (w.held ? '<span class="held-tag">보유</span>' : "")
+        + (en ? `<i class="en" title="${escapeHtml(en)}">${escapeHtml(en)}</i>` : "");
       const sm = row.querySelector("small");
       sm.textContent = w.block ? w.block : `VWAP ${won(w.vwap)} ${w.price >= (w.vwap || 0) ? "위" : "아래"}`;
       sm.className = w.block ? "" : "ready";
@@ -201,6 +205,7 @@
       row.classList.toggle("sel", S.selected === w.symbol);
     });
     for (const [sym, row] of S.rows) if (!seen.has(sym)) { row.remove(); S.rows.delete(sym); }
+    if (list.length) S.watchSeeded = true;
     if (!S.selected && list.length) select(list[0].symbol, true);
   }
   function setPrice(row, price) {
@@ -257,6 +262,7 @@
     S.candle.setData(bars);
     S.vwap.setData(p.bars.map((b) => ({ time: b.t + OFF(), value: b.vw })));
     S.lastBar = bars.length ? { ...bars[bars.length - 1] } : null;
+    setMarks(p, bars);
     if (S.fitFor !== p.symbol) {
       S.fitFor = p.symbol;
       const ts = S.chart.timeScale();
@@ -264,6 +270,27 @@
       ts.scrollToRealTime();
     }
     updatePriceLines();
+  }
+  // 오늘 이 종목의 매수(▲ 아래)·매도(▼ 위) 체결 위치와 거래 요약
+  function setMarks(p, bars) {
+    if (!S.candle.setMarkers) return;
+    const times = new Set(bars.map((b) => b.time));
+    const marks = (p.fills || []).map((f) => {
+      let t = Math.floor(f.ts / 60) * 60 + OFF();
+      if (!times.has(t)) { const near = bars.filter((b) => b.time <= t).pop(); if (!near) return null; t = near.time; }
+      const buy = f.side === "BUY";
+      return { time: t, position: buy ? "belowBar" : "aboveBar", shape: buy ? "arrowUp" : "arrowDown",
+               color: buy ? "#ff5c5c" : "#4f8cff",
+               text: `${buy ? "매수" : "매도"} ${won(f.px)}${!buy && f.reason ? " · " + (REASON[f.reason] || f.reason) : ""}` };
+    }).filter(Boolean).sort((a, b) => a.time - b.time);
+    S.candle.setMarkers(marks);
+    const tr = p.trades || [];
+    const net = tr.reduce((a, t) => a + (t.net || 0), 0);
+    const el = $("#chartTrades");
+    if (!el) return;
+    if (!tr.length && !marks.length) { el.textContent = p.history ? "지난 장 1분봉" : ""; el.className = "muted"; return; }
+    el.textContent = `오늘 이 종목 ${tr.length}회 · ${signed(net)}` + (p.history ? " · 지난 장 1분봉" : "");
+    el.className = cls(net);
   }
   function updatePriceLines() {
     if (!S.candle) return;
@@ -278,7 +305,7 @@
     S.selected = sym;
     for (const [s, row] of S.rows) row.classList.toggle("sel", s === sym);
     const w = (S.snap?.watch || []).find((x) => x.symbol === sym);
-    $("#chartTitle").textContent = `${w ? w.name : sym} · 1분봉`;
+    $("#chartTitle").textContent = `${w ? w.name : sym}${w && w.en ? " · " + w.en : ""} · 1분봉`;
     const res = await api("select", sym);
     if (res.chart) setChart(res.chart);
   }
@@ -466,6 +493,8 @@
       const li = document.createElement("li");
       const when = (t.exit_time || "").slice(5, 16).replace("-", "/").replace("T", " ");
       li.innerHTML = `<span>${when}</span><span>${escapeHtml(t.name || t.symbol)} <small>${REASON[t.reason] || t.reason}</small></span><b class="${cls(t.net)}">${signed(t.net)}</b>`;
+      li.title = "누르면 차트에서 매수·매도 위치를 봅니다";
+      li.addEventListener("click", () => select(t.symbol));
       tr.appendChild(li);
     });
   }
