@@ -153,9 +153,10 @@
   }
 
   // ------------------------------------------------------------ 감시 종목
-  function renderWatch(list) {
+  function renderWatch(list, at) {
     const box = $("#watch");
-    $("#watchCount").textContent = `${list.length}종목`;
+    $("#watchCount").textContent = at ? `${list.length}종목 · ${at.slice(5, 10).replace("-", "/")} ${at.slice(11, 16)} 기준` : `${list.length}종목`;
+    box.classList.toggle("stale", !!at);
     const seen = new Set();
     list.sort((a, b) => (b.held - a.held) || (!!a.block - !!b.block) || (b.score - a.score));
     list.forEach((w, i) => {
@@ -382,6 +383,27 @@
     });
   }
 
+  function renderHistory(h) {
+    if (!h) return;
+    const days = $("#history");
+    days.innerHTML = "";
+    if (!h.days.length) days.innerHTML = '<li class="empty">아직 거래 기록이 없습니다</li>';
+    h.days.forEach((d) => {
+      const li = document.createElement("li");
+      li.innerHTML = `<span>${d.day.slice(5).replace("-", "/")}</span><span>${d.trades}회 · 승 ${d.wins}</span><b class="${cls(d.net)}">${signed(d.net)}</b>`;
+      days.appendChild(li);
+    });
+    const tr = $("#recentTrades");
+    tr.innerHTML = "";
+    if (!h.trades.length) tr.innerHTML = '<li class="empty">아직 거래 기록이 없습니다</li>';
+    h.trades.forEach((t) => {
+      const li = document.createElement("li");
+      const when = (t.exit_time || "").slice(5, 16).replace("-", "/").replace("T", " ");
+      li.innerHTML = `<span>${when}</span><span>${escapeHtml(t.name || t.symbol)} <small>${REASON[t.reason] || t.reason}</small></span><b class="${cls(t.net)}">${signed(t.net)}</b>`;
+      tr.appendChild(li);
+    });
+  }
+
   // ------------------------------------------------------------ 킬 스위치
   let killShown = false;
   function renderKill(r) {
@@ -428,6 +450,25 @@
       await new Promise((res) => setTimeout(res, 500));
     }
     location.reload();
+  });
+
+  // ------------------------------------------------------------ 업데이트
+  async function checkUpdate() {
+    const u = await fetch(`/api/update?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!u) return;
+    $("#footVer").textContent = `v${u.current}`;
+    const b = $("#btnUpdate");
+    b.hidden = !(u.available && u.installable);
+    if (u.available) { b.textContent = `업데이트 v${u.latest}`; $("#updTitle").textContent = `새 버전 v${u.latest} 이 있습니다 (지금 v${u.current})`; }
+  }
+  $("#btnUpdate").addEventListener("click", () => { $("#updMsg").textContent = ""; $("#updDialog").showModal(); });
+  $("#updCancel").addEventListener("click", () => $("#updDialog").close());
+  $("#updForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("#updOk").disabled = true; $("#updMsg").textContent = "설치 파일을 받는 중… (몇십 초 걸릴 수 있습니다)";
+    const r = await fetch(`/api/update?t=${T}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    $("#updOk").disabled = false;
+    $("#updMsg").textContent = r.msg || "";
   });
 
   // ------------------------------------------------------------ 버튼 (사용자 조작은 킬스위치와 포지션 종료뿐)
@@ -487,6 +528,7 @@
     $("#log").innerHTML = "";
     (s.logs || []).slice().reverse().forEach((l) => addLog(l, false));
     renderReport(s.report);
+    renderHistory(s.history);
     applyState(s);
   }
 
@@ -495,7 +537,7 @@
     S.cur = s.currency || S.cur;
     renderTop(s);
     renderRunway(s.risk);
-    renderWatch(s.watch);
+    renderWatch(s.watch, s.watch_at);
     renderPositions(s.positions, s);
     renderKill(s.risk);
     $("#footStatus").textContent = `재연결 ${s.conn.reconnects}회 · 오늘 체결 ${s.trades_today}건`;
@@ -597,6 +639,7 @@
 
   async function boot() {
     await unlockFlow();
+    checkUpdate(); setInterval(checkUpdate, 5 * 60 * 1000);
     initChart();
     S.markets = await fetch(`/api/markets?t=${T}`).then((r) => r.json());
     // 장이 열려 있는 시장을 먼저 보여준다

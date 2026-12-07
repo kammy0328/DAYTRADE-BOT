@@ -245,12 +245,17 @@ build\build.bat
 ```
 `dist\DaytradeBot\DaytradeBot.exe` 를 실행하고 처음 설정 화면에서 키를 입력합니다 (`.env`는 모드·자금 같은 일반 설정용). 로그·DB는 같은 폴더의 `data\`에 쌓입니다.
 
-## 릴리스
+## 설치 · 업데이트
 
-GitHub 에서 릴리스를 발행하면 Actions 가 Windows 에서 테스트 → exe 빌드 → 릴리스에 두 파일을 첨부합니다.
+**설치 파일**: https://github.com/kammy0328/DAYTRADE-BOT/raw/builds/DaytradeBot-Setup.exe
 
-- `DaytradeBot.exe`: 파일 하나짜리. 원하는 폴더에 두고 실행하면 옆에 `.env`(페이퍼 모드)와 `data\` 가 자동으로 생깁니다. 실거래는 `.env` 의 `BOT_MODE=live`
-- `DaytradeBot-<버전>-windows.zip`: 폴더판. 시작이 조금 더 빠르고 자동 실행 배치 파일(`tools\`)이 들어 있습니다
+- 관리자 권한 없이 `%LOCALAPPDATA%\Programs\DaytradeBot` 에 설치되고 시작 메뉴·바탕화면 바로가기가 생깁니다.
+- 처음 실행하면 페이퍼 모드 `.env` 와 `data\` 가 설치 폴더에 생깁니다. 예전에 exe 로 쓰던 `data` 폴더와 `.env` 를 여기로 복사하면 설정·기록·키를 그대로 이어 씁니다.
+- 단일 실행 파일: https://github.com/kammy0328/DAYTRADE-BOT/raw/builds/DaytradeBot.exe (설치 없이 실행, 자동 업데이트는 안 됨)
+
+**앱 안 업데이트**: `main` 에 코드가 올라가면 Actions 가 Windows 에서 테스트·빌드해 `builds` 브랜치에 최신 설치 파일과 `version.json` 을 올립니다. 앱은 6시간마다 확인해서 새 버전이 있으면 상단에 `업데이트 vX` 버튼을 띄웁니다. 누르면 설치 파일을 받아 sha256 을 확인하고, 프로그램을 닫은 뒤 조용히 설치하고 다시 켭니다. 보유 포지션이 있으면 업데이트하지 않습니다.
+
+GitHub 에서 릴리스를 발행하면 같은 파일들이 릴리스에도 첨부됩니다.
 
 ## 실거래 전 확인할 것
 

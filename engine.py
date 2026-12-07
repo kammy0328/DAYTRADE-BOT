@@ -115,6 +115,11 @@ class Engine:
         self.om.journal = self.journal
         self._entry_meta: dict[str, dict] = {}
         self._jmin = ""
+        # 재시작해도 화면이 비지 않게: 지난 활동 기록과 마지막 감시 종목을 불러온다
+        for row in self.db.recent_logs(150):
+            self.events.log_history.append(row)
+        self._last_watch = self.db.kv_get("last_watch", None)
+        self._watch_saved = 0.0
         if isinstance(self.md, TossClient):
             self.om.get_book = self.md.get_orderbook
         self._slip: dict[str, list[float]] = {}
@@ -123,7 +128,7 @@ class Engine:
         self.rec.on_alert = self._alert
 
         # 사용자 킬스위치는 해제할 때까지 재시작·날짜가 바뀌어도 유지
-        self.risk.manual_pause = bool(self.db.kv_get("user_halt", False))
+        self.risk.manual_pause = bool(self.db.kv_get("user_halt", False, shared=True))
         self.tuner = None
         if self.mode in ("paper", "live") and isinstance(self.md, TossClient):
             from backtest.auto_tune import AutoTuner
@@ -763,6 +768,7 @@ class Engine:
                     await self.scanner.scan()
                 except Exception as e:
                     log.exception("scan: %r", e)
+                self._save_watch()
             elif self.pf.positions:
                 self.scanner.held = set(self.pf.positions)
                 await self.md.set_tick_subscriptions(self.scanner.subscriptions(), market=self.market)
@@ -817,13 +823,13 @@ class Engine:
     async def command(self, cmd: str, arg=None) -> dict:
         if cmd in ("halt", "pause"):
             self.risk.manual_pause = True
-            self.db.kv_set("user_halt", True)
+            self.db.kv_set("user_halt", True, shared=True)
             await self.om.cancel_all(Purpose.ENTRY, "킬스위치")
             self.log("warn", "킬스위치 켬: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
             self.notifier.fire("HALT", f"[{self.prof.label}] 킬스위치를 켰습니다", 0)
         elif cmd in ("unhalt", "resume"):
             self.risk.manual_pause = False
-            self.db.kv_set("user_halt", False)
+            self.db.kv_set("user_halt", False, shared=True)
             self.log("info", "킬스위치 해제: 자동 매매를 다시 시작합니다")
             self.notifier.fire("HALT", f"[{self.prof.label}] 킬스위치를 해제했습니다", 0)
         elif cmd == "close_all":
@@ -877,6 +883,19 @@ class Engine:
         return out
 
     # ------------------------------------------------------------------ 스냅샷
+    def _save_watch(self) -> None:
+        """마지막 감시 종목표를 1분에 한 번 저장 (장 마감·재시작 후에도 보여주기)."""
+        if not self.scanner.watch or self.clock.monotonic() - self._watch_saved < 60:
+            return
+        self._watch_saved = self.clock.monotonic()
+        items = []
+        for w in self.scanner.watch.values():
+            d = w.to_dict()
+            d["price"] = self.last_price(w.symbol) or w.price
+            items.append(d)
+        self._last_watch = {"at": self.clock.now().isoformat(), "items": items}
+        self.db.kv_set("last_watch", self._last_watch)
+
     def snapshot(self, light: bool = False) -> dict:
         now = self.clock.now()
         watch = []
@@ -890,6 +909,10 @@ class Engine:
                       "rvol": (ser.rvol(now) if ser else None) or w.rvol,
                       "block": self.scanner.entry_block_reason(w.symbol, now) or self.regime.symbol_blocked(w.symbol)})
             watch.append(d)
+        watch_at = None
+        if not watch and self._last_watch and self.phase not in (Phase.TRADING, Phase.OPENING, Phase.NO_NEW_ENTRY):
+            watch_at = self._last_watch.get("at")
+            watch = [{**d, "block": "", "stale": True} for d in self._last_watch.get("items", [])]
         conn = self.md.conn
         snap = {
             "mode": self.mode, "market": self.market, "market_label": self.prof.label,
@@ -900,7 +923,7 @@ class Engine:
             "risk": self.risk.to_dict(), "regime": self.regime.to_dict(),
             "positions": [p.to_dict(now) for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
-            "watch": watch,
+            "watch": watch, "watch_at": watch_at,
             "conn": {"connected": conn.connected, "reconnects": conn.reconnects, "last_error": conn.last_error,
                      "subscribed": len(conn.subscribed),
                      "ip_blocked": getattr(self.md, "ip_blocked", False)},
@@ -916,6 +939,7 @@ class Engine:
             snap["report"] = build_report(self.db.trades_for_day(self.day.isoformat()), self.risk.capital,
                                           self.day.isoformat())
             snap["trades"] = self.db.trades_for_day(self.day.isoformat())[-50:]
+            snap["history"] = {"days": self.db.daily_summary(10), "trades": self.db.recent_trades(20)}
             snap["logs"] = list(self.events.log_history)[-150:]
             snap["settings"] = self.settings_view()
             snap["clock_skew"] = self.clock_skew

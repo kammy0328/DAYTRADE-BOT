@@ -97,6 +97,7 @@ class UIServer:
         self.engines: dict = engines or {}
         self.gate = gate or Gate()
         self.on_mode = None          # async (mode, password) -> {"ok", "msg"} (Runner 가 설정)
+        self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
         self.host = host
         self.port = port
         # 같은 PC의 다른 프로그램이 명령을 보내지 못하도록 세션 토큰 사용
@@ -107,6 +108,8 @@ class UIServer:
         self.app.router.add_post("/api/auth/setup", self.auth_setup)
         self.app.router.add_post("/api/auth/unlock", self.auth_unlock)
         self.app.router.add_post("/api/mode", self.set_mode)
+        self.app.router.add_get("/api/update", self.update)
+        self.app.router.add_post("/api/update", self.update)
         self.app.router.add_get("/api/markets", self.markets)
         self.app.router.add_get("/api/snapshot", self.snapshot)
         self.app.router.add_post("/api/cmd", self.cmd)
@@ -143,6 +146,11 @@ class UIServer:
             if not self.engines and p != "/api/markets":
                 return web.json_response({"starting": True}, status=503)
         return await handler(req)
+
+    async def update(self, req: web.Request) -> web.Response:
+        if self.on_update is None:
+            return web.json_response({"available": False})
+        return web.json_response(await self.on_update(req.method == "POST"))
 
     async def set_mode(self, req: web.Request) -> web.Response:
         if self.on_mode is None:

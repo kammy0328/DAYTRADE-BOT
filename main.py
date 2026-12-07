@@ -224,11 +224,16 @@ class Runner:
                     setattr(s.secrets, k, secrets[k])
         self._secrets = secrets
         self._gate = gate
+        from core.updater import Updater
+        self.updater = Updater()
+        self.ui.on_update = self.handle_update
+        upd_task = asyncio.create_task(self._update_loop())
         while True:
             switched = await self._session(mode, secrets)
             if not switched:
                 break
             mode = switched
+        upd_task.cancel()
         await self.ui.stop()
 
     async def _session(self, mode: str, secrets: dict) -> str | None:
@@ -293,7 +298,51 @@ class Runner:
                 if secrets.get(k):
                     setattr(s.secrets, k, secrets[k])
         logging.getLogger("main").warning("모드 전환: %s → %s", mode, new)
+        win = getattr(self, "_win", None)
+        if win is not None:
+            try:
+                win.set_title(f"단타봇 · {MODE_KO[new]}")
+            except Exception:  # noqa: BLE001
+                pass
         return new
+
+    async def _update_loop(self) -> None:
+        while True:
+            await self.updater.check()
+            if self.updater.available:
+                logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)",
+                                               self.updater.latest.get("version"), self.updater.current)
+            await asyncio.sleep(6 * 3600)
+
+    async def handle_update(self, apply: bool) -> dict:
+        u = self.updater
+        if not apply:
+            return u.status()
+        if not u.available:
+            return {**u.status(), "ok": False, "msg": "이미 최신 버전입니다"}
+        if not u.installable:
+            return {**u.status(), "ok": False, "msg": "설치형(Windows)에서만 자동 업데이트할 수 있습니다"}
+        held = sum(len(e.pf.positions) for e in self.engines.values())
+        if held:
+            return {**u.status(), "ok": False, "msg": f"보유 포지션 {held}종목이 있습니다. 포지션 종료 후 업데이트하세요"}
+        try:
+            setup = await u.download()
+            u.launch(setup)
+        except Exception as e:  # noqa: BLE001
+            u.state, u.error = "error", str(e)
+            return {**u.status(), "ok": False, "msg": str(e)}
+        logging.getLogger("main").warning("업데이트 설치를 위해 종료합니다 (%s → %s)", u.current, u.latest.get("version"))
+        asyncio.get_running_loop().call_later(1.0, self._close_for_update)
+        return {**u.status(), "ok": True, "msg": "업데이트를 설치합니다. 잠시 뒤 프로그램이 다시 켜집니다"}
+
+    def _close_for_update(self) -> None:
+        self._stop_evt.set()
+        win = getattr(self, "_win", None)
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
 
     async def request_mode(self, new: str, password: str = "") -> dict:
         """UI 의 모드 전환 버튼. 실거래로 갈 때는 시작 암호를 다시 확인한다."""
@@ -365,6 +414,7 @@ class Runner:
             win = webview.create_window(title, url, width=1480, height=920, min_size=(1100, 720),
                                         background_color="#000000", text_select=True)
             win.events.closed += self.request_stop
+            self._win = win
             webview.start(private_mode=False)
             self.request_stop()
         self.stopped.wait(15)

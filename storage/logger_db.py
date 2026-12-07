@@ -107,13 +107,14 @@ class LoggerDB:
                     json.dumps(detail, ensure_ascii=False, default=str)))
 
     # ---------- 상태 ----------
-    def kv_set(self, key: str, value: Any) -> None:
+    def kv_set(self, key: str, value: Any, shared: bool = False) -> None:
+        """shared=True 면 모드(페이퍼/실거래)와 상관없이 같은 값 (예: 사용자 킬스위치)."""
         self._exec("INSERT INTO kv(key,value,updated_at) VALUES(?,?,datetime('now')) "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                   (f"{self.mode}:{key}", json.dumps(value, ensure_ascii=False, default=str)))
+                   (key if shared else f"{self.mode}:{key}", json.dumps(value, ensure_ascii=False, default=str)))
 
-    def kv_get(self, key: str, default: Any = None) -> Any:
-        rows = self._query("SELECT value FROM kv WHERE key=?", (f"{self.mode}:{key}",))
+    def kv_get(self, key: str, default: Any = None, shared: bool = False) -> Any:
+        rows = self._query("SELECT value FROM kv WHERE key=?", (key if shared else f"{self.mode}:{key}",))
         if not rows:
             return default
         try:
@@ -136,6 +137,22 @@ class LoggerDB:
     def recent_events(self, day: str, limit: int = 200) -> list[dict]:
         return self._query("SELECT ts,level,category,message FROM events WHERE day=? AND mode=? ORDER BY id DESC LIMIT ?",
                            (day, self.mode, limit))
+
+    def recent_logs(self, limit: int = 150) -> list[dict]:
+        """날짜와 상관없이 최근 활동 기록 (재시작해도 화면 로그가 비지 않게)."""
+        rows = self._query("SELECT ts,level,category,message FROM events WHERE mode=? ORDER BY id DESC LIMIT ?",
+                           (self.mode, limit))
+        return [{"ts": r["ts"], "level": r["level"], "cat": r["category"], "msg": r["message"]} for r in rows][::-1]
+
+    def daily_summary(self, days: int = 10) -> list[dict]:
+        rows = self._query("""SELECT day, COUNT(*) AS n, SUM(net) AS net, SUM(CASE WHEN net>0 THEN 1 ELSE 0 END) AS wins
+                              FROM trades WHERE mode=? GROUP BY day ORDER BY day DESC LIMIT ?""", (self.mode, days))
+        return [{"day": r["day"], "trades": int(r["n"]), "net": float(r["net"] or 0), "wins": int(r["wins"] or 0)}
+                for r in rows]
+
+    def recent_trades(self, limit: int = 20) -> list[dict]:
+        return self._query("""SELECT day, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, net, reason
+                              FROM trades WHERE mode=? ORDER BY exit_time DESC LIMIT ?""", (self.mode, limit))
 
     # ---------- 캔들 캐시 ----------
     def cache_candles(self, symbol: str, interval: str, rows: list[tuple]) -> None:

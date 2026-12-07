@@ -48,6 +48,7 @@
     <span class="conn" id="conn"><i class="dot"></i><span id="connText">연결 중</span></span>
   </div>
   <div class="bar-right">
+    <button class="btn ghost upd" id="btnUpdate" hidden>업데이트</button>
     <button class="btn" id="btnHalt" aria-pressed="false">킬스위치</button>
     <button class="btn danger" id="btnClose">포지션 종료</button>
   </div>
@@ -117,10 +118,14 @@
       <div><dt>최대 낙폭</dt><dd id="stMdd">-</dd></div>
     </dl>
     <ul class="reasons" id="reasons"></ul>
+    <h3 class="sub">최근 거래일</h3>
+    <ul class="history" id="history"><li class="empty">아직 거래 기록이 없습니다</li></ul>
+    <h3 class="sub">최근 거래</h3>
+    <ul class="history trades" id="recentTrades"><li class="empty">아직 거래 기록이 없습니다</li></ul>
   </section>
 </section>
 
-<footer class="foot"><span id="footStatus"></span><span>차트: TradingView Lightweight Charts</span></footer>
+<footer class="foot"><span id="footStatus"></span><span><span id="footVer"></span> · 차트: TradingView Lightweight Charts</span></footer>
 
 <div class="kill" id="kill" hidden>
   <div class="kill-sweep"></div>
@@ -143,6 +148,15 @@
       <input type="password" id="modePw" autocomplete="current-password"></label>
     <p class="lock-msg" id="modeMsg" role="alert"></p>
     <menu><button type="button" value="cancel" class="btn ghost" id="modeCancel">취소</button><button type="submit" class="btn danger" id="modeOk">전환</button></menu>
+  </form>
+</dialog>
+
+<dialog class="modal" id="updDialog">
+  <form id="updForm">
+    <h3 id="updTitle">새 버전이 있습니다</h3>
+    <p>설치하면 프로그램이 잠깐 꺼졌다가 다시 켜지고, 시작 암호를 다시 입력해야 합니다. 설정·기록·키는 그대로 남습니다. 보유 포지션이 있으면 업데이트하지 않습니다.</p>
+    <p class="lock-msg" id="updMsg" role="alert"></p>
+    <menu><button type="button" class="btn ghost" id="updCancel">나중에</button><button type="submit" class="btn arm" id="updOk">지금 업데이트</button></menu>
   </form>
 </dialog>
 
