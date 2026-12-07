@@ -150,6 +150,13 @@ class LoggerDB:
         return [{"day": r["day"], "trades": int(r["n"]), "net": float(r["net"] or 0), "wins": int(r["wins"] or 0)}
                 for r in rows]
 
+    def cumulative(self) -> dict:
+        r = self._query("""SELECT COUNT(*) AS n, COALESCE(SUM(net),0) AS net, MIN(day) AS since,
+                           COUNT(DISTINCT day) AS days, SUM(CASE WHEN net>0 THEN 1 ELSE 0 END) AS wins
+                           FROM trades WHERE mode=?""", (self.mode,))[0]
+        return {"trades": int(r["n"] or 0), "net": float(r["net"] or 0), "since": r["since"],
+                "days": int(r["days"] or 0), "wins": int(r["wins"] or 0)}
+
     def recent_trades(self, limit: int = 20) -> list[dict]:
         return self._query("""SELECT day, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, net, reason
                               FROM trades WHERE mode=? ORDER BY exit_time DESC LIMIT ?""", (self.mode, limit))

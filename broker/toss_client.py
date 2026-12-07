@@ -79,6 +79,7 @@ class TossClient(MarketDataClient, TradingClient):
         self.account_seq: str = str(self.secrets.account_seq or "")
         self.clock_skew_s: float | None = None
         self.ip_blocked = False
+        self.auth_error = ""          # 토큰 발급 실패 사유 (키 오류 등), 성공하면 비움
         # websocket
         self.conn = ConnState()
         self._desired: dict[str, list[str]] = {"KR": [], "US": []}   # 시장별 실시간 체결 구독
@@ -177,7 +178,9 @@ class TossClient(MarketDataClient, TradingClient):
                     if r.status == 403 or code == "access_denied":
                         self.ip_blocked = True
                         self._alert("IP_BLOCKED", "허용 IP 가 아닌 곳에서 토큰 발급을 시도했습니다. WTS > 설정 > Open API > 허용 IP 를 확인하세요.")
+                    self.auth_error = str(code)
                     raise BrokerError(r.status, str(code), str(body))
+            self.auth_error = ""
             self._token = body["access_token"]
             self._token_exp = time.time() + float(body.get("expires_in", 86400))
             self._token_version += 1
@@ -403,6 +406,25 @@ class TossClient(MarketDataClient, TradingClient):
         res = await self._request("GET", "/api/v1/buying-power", "ORDER_INFO",
                                   params={"currency": MARKETS[market].currency}, account=True, priority=3)
         return _f(res.get("cashBuyingPower"))
+
+    async def get_exchange_rate(self, base: str = "USD", quote: str = "KRW") -> float | None:
+        res = await self._request("GET", "/api/v1/exchange-rate", "MARKET_INFO",
+                                  params={"baseCurrency": base, "quoteCurrency": quote})
+        return _f((res or {}).get("rate")) or None
+
+    def status(self) -> dict:
+        """토스 연결 상태 (화면 표시용)."""
+        if not (self.secrets.client_id and self.secrets.client_secret):
+            return {"state": "nokey", "label": "토스 키 없음"}
+        if self.ip_blocked:
+            return {"state": "ip", "label": "토스 차단: 허용 IP 아님"}
+        if self.auth_error:
+            return {"state": "auth", "label": f"토스 인증 실패 ({self.auth_error})"}
+        if not self._token:
+            return {"state": "connecting", "label": "토스 연결 중"}
+        if not self.conn.connected:
+            return {"state": "ws", "label": "토스 로그인됨 · 실시간 연결 대기"}
+        return {"state": "ok", "label": "토스 연결됨"}
 
     async def get_commission_rate(self, market: str = "KR") -> float | None:
         res = await self._request("GET", "/api/v1/commissions", "ORDER_INFO", account=True, priority=6)

@@ -35,22 +35,27 @@
   </form>
   <div class="lock-card" id="startingCard" hidden><h1>단타봇</h1><p class="muted">엔진을 시작하는 중입니다</p><div class="bar-loader"></div></div>
 </div>
-<header class="bar">
-  <div class="bar-left">
+<header class="bar pywebview-drag-region">
+  <div class="bar-left pywebview-drag-region">
     <button class="mode" id="mode" type="button" title="실행 모드 바꾸기">데모</button>
     <div class="mkt" id="mkt" role="tablist" aria-label="시장 선택"></div>
     <time class="clock" id="clock">--:--:--</time>
     <span class="phase" id="phase">연결 중</span>
   </div>
-  <div class="bar-mid">
+  <div class="bar-mid pywebview-drag-region">
     <span class="chip auto" id="auto" title="봇이 최근 성적으로 고른 오늘의 전략">자동 판단 준비 중</span>
     <span class="chip" id="regime" title="시장 상황 필터">시장 확인 중</span>
-    <span class="conn" id="conn"><i class="dot"></i><span id="connText">연결 중</span></span>
+    <span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span>
   </div>
-  <div class="bar-right">
-    <button class="btn ghost upd" id="btnUpdate" hidden>업데이트</button>
+  <div class="bar-right pywebview-drag-region">
+    <button class="ver" id="btnUpdate" type="button" title="버전 · 업데이트">v-</button>
     <button class="btn" id="btnHalt" aria-pressed="false">킬스위치</button>
     <button class="btn danger" id="btnClose">포지션 종료</button>
+    <div class="winctl" id="winctl" hidden>
+      <button type="button" id="wMin" aria-label="최소화"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+      <button type="button" id="wMax" aria-label="최대화"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
+      <button type="button" id="wClose" class="x" aria-label="닫기"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
+    </div>
   </div>
 </header>
 
@@ -59,6 +64,12 @@
     <span class="pnl-label">오늘 순손익</span>
     <div class="pnl-num" id="pnlNum" aria-live="polite"></div>
     <div class="pnl-sub"><span id="pnlPct">0.00%</span><span class="sep"></span>실현 <b id="realized">0</b><span class="sep"></span>평가 <b id="unrealized">0</b></div>
+    <div class="pnl-krw" id="pnlKrw" hidden></div>
+    <dl class="money">
+      <div><dt>누적 손익</dt><dd id="cumNet">-</dd><small id="cumSub"></small></div>
+      <div><dt>운용 금액</dt><dd><button type="button" class="cap" id="capBtn" title="봇이 굴릴 금액 바꾸기">-</button></dd><small id="capSub"></small></div>
+      <div><dt>토스 주문가능</dt><dd id="bpNum">-</dd><small id="bpSub"></small></div>
+    </dl>
   </div>
   <div class="track-wrap">
     <div class="track" id="track">
@@ -125,7 +136,7 @@
   </section>
 </section>
 
-<footer class="foot"><span id="footStatus"></span><span><span id="footVer"></span> · 차트: TradingView Lightweight Charts</span></footer>
+<footer class="foot"><span id="footStatus"></span><span>차트: TradingView Lightweight Charts</span></footer>
 
 <div class="kill" id="kill" hidden>
   <div class="kill-sweep"></div>
@@ -139,15 +150,21 @@
 
 <dialog class="modal" id="modeDialog">
   <form id="modeForm">
-    <h3>실행 모드</h3>
-    <div class="mode-pick" role="radiogroup" aria-label="실행 모드">
-      <label><input type="radio" name="mode" value="paper"><span><b>페이퍼</b><small>토스 실시간 시세로 가상 매매. 실제 주문 없음</small></span></label>
-      <label><input type="radio" name="mode" value="live"><span><b>실거래</b><small>실제 계좌로 주문. 손실이 날 수 있습니다</small></span></label>
-    </div>
-    <label class="mode-pw" id="modePwWrap" hidden>시작 암호를 한 번 더 입력하세요
-      <input type="password" id="modePw" autocomplete="current-password"></label>
+    <h3 id="modeTitle">실거래로 전환할까요?</h3>
+    <p id="modeBody">전환하는 즉시 봇이 실제 계좌로 주문을 냅니다. 페이퍼에서 들고 있던 가상 포지션은 가상으로 정리하고, 실거래에서는 새로 종목을 찾아 진입합니다. 멈추려면 킬스위치를 누르세요.</p>
     <p class="lock-msg" id="modeMsg" role="alert"></p>
-    <menu><button type="button" value="cancel" class="btn ghost" id="modeCancel">취소</button><button type="submit" class="btn danger" id="modeOk">전환</button></menu>
+    <menu><button type="button" class="btn ghost" id="modeCancel">취소</button><button type="submit" class="btn danger" id="modeOk">실거래로 전환</button></menu>
+  </form>
+</dialog>
+
+<dialog class="modal" id="capDialog">
+  <form id="capForm">
+    <h3>운용 금액</h3>
+    <p id="capHelp">봇이 굴릴 금액입니다. 거래당 위험(0.5%)·일일 손실 한도(2.5%)가 이 금액 기준으로 정해지고, 토스 주문가능금액보다 많이 사지는 않습니다.</p>
+    <label class="mode-pw">금액 <span id="capUnit"></span><input type="number" id="capInput" min="1" step="any" inputmode="decimal"></label>
+    <div class="cap-quick" id="capQuick"></div>
+    <p class="lock-msg" id="capMsg" role="alert"></p>
+    <menu><button type="button" class="btn ghost" id="capCancel">취소</button><button type="submit" class="btn arm" id="capOk">저장</button></menu>
   </form>
 </dialog>
 

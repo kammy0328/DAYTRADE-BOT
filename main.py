@@ -20,7 +20,6 @@ import argparse
 import asyncio
 import logging
 import logging.handlers
-import os
 import signal
 import sys
 import threading
@@ -31,7 +30,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from broker.toss_client import TossClient  # noqa: E402
-from config.settings import APP_DIR, DATA_DIR, ENV_PATH, USER_DIR, load_settings  # noqa: E402
+from config.settings import APP_DIR, DATA_DIR, ENV_PATH, USER_DIR, load_settings, set_env_value  # noqa: E402,F401
 from core.vault import Vault  # noqa: E402
 from engine import Engine  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
@@ -75,6 +74,32 @@ def setup_logging(settings) -> None:
         h.addFilter(red)
         root.addHandler(h)
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+
+
+class WindowApi:
+    """화면 안 창 조절 버튼 (최소화·최대화·닫기) → pywebview 창 제어."""
+
+    def __init__(self):
+        self._win = None
+        self._max = True
+
+    def minimize(self):
+        if self._win:
+            self._win.minimize()
+
+    def toggle_maximize(self):
+        if not self._win:
+            return False
+        if self._max:
+            self._win.restore()
+        else:
+            self._win.maximize()
+        self._max = not self._max
+        return self._max
+
+    def close(self):
+        if self._win:
+            self._win.destroy()
 
 
 class KeepAwake:
@@ -141,25 +166,6 @@ async def check_public_ip(allowed: str) -> str:
 
 
 MODE_KO = {"demo": "데모", "paper": "페이퍼", "live": "실거래"}
-
-
-def set_env_value(path: Path, key: str, value: str) -> None:
-    """.env 의 한 줄만 바꾼다 (없으면 추가). 주석·다른 값은 그대로."""
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        lines = []
-    for i, ln in enumerate(lines):
-        if ln.strip().startswith(f"{key}="):
-            lines[i] = f"{key}={value}"
-            break
-    else:
-        lines.append(f"{key}={value}")
-    try:
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    except OSError:
-        pass
-    os.environ[key] = value
 
 
 def migrate_legacy_data() -> None:
@@ -364,7 +370,8 @@ class Runner:
                 pass
 
     async def request_mode(self, new: str, password: str = "") -> dict:
-        """UI 의 모드 전환 버튼. 실거래로 갈 때는 시작 암호를 다시 확인한다."""
+        """UI 의 모드 버튼. 페이퍼 → 실거래: 페이퍼(가상) 포지션은 가상으로 정리하고 바로 전환.
+        실거래 → 페이퍼: 실제 보유 종목이 있으면 관리가 끊기므로 전환하지 않는다."""
         cur = self.settings.mode
         if new not in ("paper", "live"):
             return {"ok": False, "msg": "페이퍼 또는 실거래만 고를 수 있습니다"}
@@ -373,16 +380,15 @@ class Runner:
         if not (self._secrets.get("client_id") and self._secrets.get("client_secret")):
             return {"ok": False, "msg": "토스 API 키가 없습니다. 처음 설정에서 키를 넣어야 합니다"}
         held = sum(len(e.pf.positions) for e in self.engines.values())
-        if held:
-            return {"ok": False, "msg": f"보유 포지션 {held}종목이 있습니다. 포지션 종료 후 전환하세요"}
-        if new == "live":
-            from core.vault import VaultError, VaultLocked
-            try:
-                await asyncio.get_running_loop().run_in_executor(None, self._gate.vault.unlock, password)
-            except VaultLocked as e:
-                return {"ok": False, "msg": f"암호를 여러 번 틀려 잠겼습니다. {int(e.seconds)}초 후 다시 시도하세요"}
-            except VaultError:
-                return {"ok": False, "msg": "시작 암호가 틀렸습니다"}
+        if held and cur == "live":
+            return {"ok": False, "msg": f"실제 보유 종목 {held}개가 있습니다. 포지션 종료 후 전환하세요"}
+        if held:   # 페이퍼 가상 포지션: 가상으로 정리해 기록을 마무리한 뒤 전환
+            for e in self.engines.values():
+                await e.command("close_all")
+            for _ in range(40):
+                if not any(e.pf.positions for e in self.engines.values()):
+                    break
+                await asyncio.sleep(0.25)
         set_env_value(ENV_PATH, "BOT_MODE", new)
         self._switch_to = new
         self._switch_evt.set()
@@ -430,8 +436,16 @@ class Runner:
                 self._wait()
                 return
             title = {"demo": "단타봇 · 데모", "paper": "단타봇 · 페이퍼", "live": "단타봇 · 실거래"}[self.settings.mode]
+            try:
+                webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True   # 버튼을 눌러도 창이 끌리지 않게
+            except Exception:  # noqa: BLE001
+                pass
+            api = WindowApi()
+            # 창 테두리·제목줄 없이 화면 상단 막대가 제목줄 역할 (끌어서 이동, 더블클릭 최대화, ─ □ ✕)
             win = webview.create_window(title, url, width=1480, height=920, min_size=(1100, 720),
-                                        background_color="#000000", text_select=True)
+                                        background_color="#000000", text_select=True, frameless=True,
+                                        easy_drag=False, js_api=api, maximized=True)
+            api._win = win
             win.events.closed += self.request_stop
             self._win = win
             webview.start(private_mode=False)

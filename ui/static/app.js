@@ -12,6 +12,13 @@
   const unit = () => (isUSD() ? "" : "원");
   const pct = (v, d = 2) => (v == null || isNaN(v) ? "-" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(d) + "%");
   const cls = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  // 미국장 금액 옆에 원화 환산 (토스 환율)
+  const krw = (v, sign = false) => {
+    const fx = S.fx;
+    if (!isUSD() || !fx || v == null || isNaN(v)) return "";
+    const w = Math.round(v * fx);
+    return "≈ " + (sign ? (w > 0 ? "+" : w < 0 ? "−" : "") : "") + Math.abs(w).toLocaleString("ko-KR") + "원";
+  };
   const REASON = {
     STOP_LOSS: "손절", TRAILING_STOP: "트레일링 청산", TAKE_PROFIT: "부분 익절", TIME_CUT: "타임컷",
     MARKET_CLOSE: "장 마감 청산", KILL_SWITCH: "손실 한도 청산", MANUAL: "수동 청산", CATASTROPHE: "비상 손절",
@@ -96,9 +103,14 @@
       rg.textContent = idx || "시장 정상"; rg.className = "chip";
     }
     const c = $("#conn");
-    const ok = s.conn.connected && !s.conn.ip_blocked;
-    c.className = "conn " + (ok ? "ok" : "bad");
-    $("#connText").textContent = s.conn.ip_blocked ? "허용 IP 차단" : ok ? `실시간 ${s.conn.subscribed}종목` : "재연결 중";
+    const t = s.toss || { state: "demo", label: "데모" };
+    const live = ["PREOPEN", "OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION", "CLOSING_AUCTION"].includes(s.phase);
+    const st = t.state === "ok" ? "ok" : t.state === "ws" ? (live ? "bad" : "idle")
+      : ["ip", "auth", "nokey"].includes(t.state) ? "err" : "idle";
+    c.className = "conn " + st;
+    $("#connText").textContent = t.label + (t.state === "ok" && s.conn.subscribed ? ` · 실시간 ${s.conn.subscribed}종목` : "");
+    c.title = `토스 Open API: ${t.label}` + (s.conn.last_error ? `\n최근 오류: ${s.conn.last_error}` : "");
+    if (s.fx_krw) S.fx = s.fx_krw;
     S.halted = S.halted || {};
     S.halted[s.market] = s.risk.manual_pause;
     const halted = anyHalted();
@@ -132,6 +144,11 @@
     $("#pnlPct").className = cls(r.pnl_pct);
     $("#realized").textContent = signed(r.realized);
     $("#unrealized").textContent = signed(r.unrealized);
+    const pk = $("#pnlKrw"); const kt = krw(pnl, true);
+    pk.hidden = !kt; pk.textContent = kt;
+    S.capital = r.capital;
+    $("#capBtn").textContent = money(r.capital);
+    $("#capSub").textContent = krw(r.capital);
     const left = lim, right = Math.max(-lim, pnl * 1.12);
     const span = right - left || 1;
     const x = (v) => Math.min(100, Math.max(0, ((v - left) / span) * 100));
@@ -383,6 +400,54 @@
     });
   }
 
+  function renderMoney(s) {
+    const cu = s.cumulative;
+    if (cu) {
+      const el = $("#cumNet");
+      el.textContent = cu.trades ? signed(cu.net) : "-";
+      el.className = cls(cu.net);
+      const pctTxt = cu.trades && S.capital ? ` · ${pct(cu.net / S.capital)}` : "";
+      const kw = krw(cu.net, true);
+      $("#cumSub").textContent = cu.trades ? `${cu.days}거래일 ${cu.trades}회${pctTxt}${kw ? " · " + kw : ""}` : "아직 거래 없음";
+    }
+    const a = s.account || {};
+    const bp = $("#bpNum"), sub = $("#bpSub");
+    if (s.toss && s.toss.state === "demo") { bp.textContent = "-"; sub.textContent = "데모 모드"; sub.className = ""; return; }
+    if (a.buying_power == null) { bp.textContent = "조회 중"; sub.textContent = a.error ? `조회 실패 (${a.error})` : ""; return; }
+    bp.textContent = money(a.buying_power);
+    const notes = [];
+    if (krw(a.buying_power)) notes.push(krw(a.buying_power));
+    if (s.mode === "live" && S.capital > a.buying_power * 1.001 && !(s.positions || []).length) notes.push("운용 금액이 주문가능보다 큽니다");
+    if (s.mode === "paper") notes.push("페이퍼는 가상 자금으로 매매");
+    sub.textContent = notes.join(" · ");
+    sub.className = notes.some((n) => n.includes("큽니다")) ? "warn" : "";
+  }
+
+  // 운용 금액 바꾸기
+  $("#capBtn").addEventListener("click", () => {
+    const usd = isUSD();
+    $("#capUnit").textContent = usd ? "(달러)" : "(원)";
+    $("#capInput").value = S.capital || "";
+    $("#capMsg").textContent = "";
+    const q = $("#capQuick"); q.innerHTML = "";
+    const bp = S.lastSnap && S.lastSnap.account && S.lastSnap.account.buying_power;
+    const opts = usd ? [100, 500, 1000, 3000] : [100000, 500000, 1000000, 5000000];
+    if (bp) opts.unshift(Math.floor(bp));
+    opts.forEach((v, i) => {
+      const b = document.createElement("button"); b.type = "button";
+      b.textContent = (i === 0 && bp ? "주문가능 전액 " : "") + money(v);
+      b.addEventListener("click", () => { $("#capInput").value = v; });
+      q.appendChild(b);
+    });
+    $("#capDialog").showModal();
+  });
+  $("#capCancel").addEventListener("click", () => $("#capDialog").close());
+  $("#capForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await api("set_capital", Number($("#capInput").value));
+    if (r.ok) $("#capDialog").close(); else $("#capMsg").textContent = r.msg || "저장 실패";
+  });
+
   function renderHistory(h) {
     if (!h) return;
     const days = $("#history");
@@ -419,28 +484,10 @@
   $("#killDismiss").addEventListener("click", () => $("#kill").classList.add("dismissed"));
 
   // ------------------------------------------------------------ 실행 모드 전환 (페이퍼 ↔ 실거래)
-  const modeDlg = $("#modeDialog");
-  const syncModeForm = () => {
-    const v = (modeDlg.querySelector("input[name=mode]:checked") || {}).value;
-    $("#modePwWrap").hidden = !(v === "live" && S.mode !== "live");
-    $("#modeOk").textContent = v === "live" ? "실거래로 전환" : "페이퍼로 전환";
-  };
-  $("#mode").addEventListener("click", () => {
-    modeDlg.querySelectorAll("input[name=mode]").forEach((r) => { r.checked = r.value === (S.mode === "live" ? "live" : "paper"); });
-    $("#modePw").value = ""; $("#modeMsg").textContent = "";
-    syncModeForm();
-    modeDlg.showModal();
-  });
-  modeDlg.addEventListener("change", syncModeForm);
-  $("#modeCancel").addEventListener("click", () => modeDlg.close());
-  $("#modeForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const mode = modeDlg.querySelector("input[name=mode]:checked").value;
-    if (mode === S.mode) { modeDlg.close(); return; }
-    $("#modeOk").disabled = true; $("#modeMsg").textContent = "확인하는 중…";
+  async function switchMode(mode) {
+    $("#modeMsg").textContent = "전환하는 중…";
     const r = await fetch(`/api/mode?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, password: $("#modePw").value }) }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
-    $("#modeOk").disabled = false;
+      body: JSON.stringify({ mode }) }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
     if (!r.ok) { $("#modeMsg").textContent = r.msg; return; }
     $("#modeMsg").textContent = `${r.msg}. 엔진을 다시 시작하는 중…`;
     await new Promise((res) => setTimeout(res, 1500));
@@ -450,18 +497,64 @@
       await new Promise((res) => setTimeout(res, 500));
     }
     location.reload();
+  }
+  $("#mode").addEventListener("click", () => {
+    const toLive = S.mode !== "live";
+    $("#modeTitle").textContent = toLive ? "실거래로 전환할까요?" : "페이퍼로 전환할까요?";
+    $("#modeBody").textContent = toLive
+      ? "전환하는 즉시 봇이 실제 계좌로 주문을 냅니다. 페이퍼에서 들고 있던 가상 포지션은 가상으로 정리하고, 실거래에서는 새로 종목을 찾아 진입합니다. 멈추려면 킬스위치를 누르세요."
+      : "실제 주문을 멈추고 가상 매매로 돌아갑니다. 실제로 보유 중인 종목이 있으면 먼저 포지션 종료를 해야 합니다.";
+    $("#modeOk").textContent = toLive ? "실거래로 전환" : "페이퍼로 전환";
+    $("#modeOk").className = "btn " + (toLive ? "danger" : "arm");
+    $("#modeMsg").textContent = "";
+    $("#modeDialog").showModal();
   });
+  $("#modeCancel").addEventListener("click", () => $("#modeDialog").close());
+  $("#modeForm").addEventListener("submit", (e) => { e.preventDefault(); switchMode(S.mode === "live" ? "paper" : "live"); });
 
-  // ------------------------------------------------------------ 업데이트
+  // ------------------------------------------------------------ 창 조절 (제목줄 없는 창)
+  function setupWindow() {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.minimize || setupWindow.done) return;
+    setupWindow.done = true;
+    $("#winctl").hidden = false;
+    $("#wMin").addEventListener("click", () => window.pywebview.api.minimize());
+    const toggle = () => window.pywebview.api.toggle_maximize();
+    $("#wMax").addEventListener("click", toggle);
+    $("#wClose").addEventListener("click", () => window.pywebview.api.close());
+    document.querySelector("header.bar").addEventListener("dblclick", (e) => {
+      if (e.target.classList.contains("pywebview-drag-region")) toggle();
+    });
+  }
+  if (window.pywebview && window.pywebview.api) setupWindow();
+  window.addEventListener("pywebviewready", setupWindow);
+
+  // ------------------------------------------------------------ 업데이트 (버전 표시는 항상, 새 버전이면 강조)
+  let UPD = null;
   async function checkUpdate() {
     const u = await fetch(`/api/update?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (!u) return;
-    $("#footVer").textContent = `v${u.current}`;
+    UPD = u;
     const b = $("#btnUpdate");
-    b.hidden = !(u.available && u.installable);
-    if (u.available) { b.textContent = `업데이트 v${u.latest}`; $("#updTitle").textContent = `새 버전 v${u.latest} 이 있습니다 (지금 v${u.current})`; }
+    b.textContent = u.available ? `업데이트 v${u.latest}` : `v${u.current}`;
+    b.classList.toggle("new", !!u.available);
+    b.title = u.available ? `새 버전 v${u.latest} (지금 v${u.current})` : `지금 버전 v${u.current}`;
   }
-  $("#btnUpdate").addEventListener("click", () => { $("#updMsg").textContent = ""; $("#updDialog").showModal(); });
+  $("#btnUpdate").addEventListener("click", async () => {
+    await checkUpdate();
+    const u = UPD || {};
+    $("#updMsg").textContent = "";
+    $("#updOk").hidden = !(u.available && u.installable);
+    if (u.available && u.installable) {
+      $("#updTitle").textContent = `새 버전 v${u.latest} 이 있습니다 (지금 v${u.current})`;
+    } else if (u.available) {
+      $("#updTitle").textContent = `새 버전 v${u.latest} 이 있습니다`;
+      $("#updMsg").textContent = "이 실행 파일은 자동 설치를 지원하지 않습니다. 설치 파일(DaytradeBot-Setup.exe)로 설치하면 다음부터 버튼 하나로 업데이트됩니다.";
+    } else {
+      $("#updTitle").textContent = u.current === "dev" ? "개발용 빌드입니다" : `최신 버전입니다 (v${u.current})`;
+      $("#updMsg").textContent = u.error || "";
+    }
+    $("#updDialog").showModal();
+  });
   $("#updCancel").addEventListener("click", () => $("#updDialog").close());
   $("#updForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -529,6 +622,8 @@
     (s.logs || []).slice().reverse().forEach((l) => addLog(l, false));
     renderReport(s.report);
     renderHistory(s.history);
+    S.lastSnap = s;
+    renderMoney(s);
     applyState(s);
   }
 
@@ -540,8 +635,17 @@
     renderWatch(s.watch, s.watch_at);
     renderPositions(s.positions, s);
     renderKill(s.risk);
+    if (!s.cumulative && S.lastSnap && S.lastSnap.market === s.market) s.cumulative = S.lastSnap.cumulative;
+    renderMoney(s);
     $("#footStatus").textContent = `재연결 ${s.conn.reconnects}회 · 오늘 체결 ${s.trades_today}건`;
   }
+  // 기록·누적은 1분마다 새로 (체결이 생기면 바로 반영되도록 짧게)
+  setInterval(async () => {
+    if (!S.market) return;
+    const s = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!s || s.market !== S.market) return;
+    renderReport(s.report); renderHistory(s.history); S.lastSnap = s; renderMoney(s);
+  }, 30000);
 
   function escapeHtml(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 

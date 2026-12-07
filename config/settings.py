@@ -357,6 +357,27 @@ def _apply_active_params(s: "Settings") -> bool:
     return True
 
 
+def set_env_value(path: Path, key: str, value: str) -> None:
+    """.env 의 한 줄만 바꾼다 (없으면 추가). 주석·다른 값은 그대로."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for i, ln in enumerate(lines):
+        if ln.strip().startswith(f"{key}="):
+            lines[i] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    import os as _os2
+    _os2.environ[key] = value
+
+
 def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR") -> Settings:
     """market='US' 면 미국 기본값을 깔고, 환경변수는 US_ 접두(예: US_RISK_CAPITAL)를 우선 적용한다."""
     if load_dotenv is not None:

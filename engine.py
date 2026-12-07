@@ -18,7 +18,7 @@ from broker.toss_client import TossClient
 from config.settings import Settings
 from core.clock import Clock, MarketSchedule, Phase, SimClock
 from core.events import EventBus
-from core.market import fmt_px
+from core.market import fmt_money, fmt_px
 from core.models import Candle, EntrySignal, ExitReason, Position, Purpose, Tick, new_client_id
 from core.ticks import round_to_tick
 from core.timesync import ntp_offset
@@ -120,6 +120,8 @@ class Engine:
             self.events.log_history.append(row)
         self._last_watch = self.db.kv_get("last_watch", None)
         self._watch_saved = 0.0
+        self.account: dict = {}       # 실제 토스 계좌 주문가능금액 (페이퍼에서도 조회만)
+        self.fx_krw: float | None = None   # 미국장: 1달러 = ?원
         if isinstance(self.md, TossClient):
             self.om.get_book = self.md.get_orderbook
         self._slip: dict[str, list[float]] = {}
@@ -288,7 +290,7 @@ class Engine:
                 self._alert("IP_BLOCKED", "허용 IP 가 아닙니다. 토스증권 WTS > 설정 > Open API > 허용 IP 에 이 PC 의 공인 IP 를 등록하세요.")
         await self._preopen_tasks(initial=True)
         loops = [self._scheduler_loop(), self._scanner_loop(), self._regime_loop(), self._order_loop(),
-                 self._reconcile_loop(), self._persist_loop(), self._ui_loop()]
+                 self._reconcile_loop(), self._persist_loop(), self._ui_loop(), self._account_loop()]
         self._tasks = [asyncio.create_task(c) for c in loops]
         if self.tuner is not None and not self._is_market_hours() and self._active_stale():
             self._maybe_start_tune("시작")
@@ -409,11 +411,13 @@ class Engine:
             # 1분봉 매매에는 몇 초 차이는 영향이 거의 없음. Windows 기본 동기화 오차(1~3초)는 경고하지 않는다
             if off is not None and abs(off) > 5.0:
                 self._alert("CLOCK", f"PC 시계가 {off:+.1f}초 어긋나 있습니다. Windows 설정 > 시간 및 언어 > 지금 동기화를 눌러 주세요.")
-        # 수수료율
+        # 수수료율 (토스 계좌의 실제 수수료. 페이퍼도 같은 값으로 계산)
         try:
-            rate = await self.trading.get_commission_rate(market=self.market)
+            src = self.md if isinstance(self.md, TossClient) else self.trading
+            rate = await src.get_commission_rate(market=self.market)
             if rate:
                 self.s.risk.commission_rate = rate
+                self.log("info", f"토스 수수료율 {rate * 100:.4f}% 적용 (매도 시 거래세·SEC 수수료는 별도 반영)")
         except BrokerError:
             pass
         # 베이스라인 (오늘 처음 실행일 때만)
@@ -836,6 +840,11 @@ class Engine:
             await self.om.cancel_all(Purpose.ENTRY, "킬스위치")
             self.log("warn", "킬스위치 켬: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
             self.notifier.fire("HALT", f"[{self.prof.label}] 킬스위치를 켰습니다", 0)
+        elif cmd == "set_capital":
+            try:
+                return self.set_capital(float(arg))
+            except (TypeError, ValueError):
+                return {"ok": False, "msg": "숫자를 입력하세요"}
         elif cmd in ("unhalt", "resume"):
             self.risk.manual_pause = False
             self.db.kv_set("user_halt", False, shared=True)
@@ -892,6 +901,39 @@ class Engine:
         return out
 
     # ------------------------------------------------------------------ 스냅샷
+    async def _account_loop(self) -> None:
+        """실제 토스 계좌 주문가능금액과 환율을 주기적으로 조회 (화면 표시·운용 금액 확인용)."""
+        if not isinstance(self.md, TossClient):
+            return
+        while True:
+            try:
+                bp = await self.md.get_buying_power(market=self.market)
+                self.account = {"buying_power": bp, "currency": self.prof.currency,
+                                "at": self.clock.now().isoformat(), "error": ""}
+            except BrokerError as e:
+                self.account = {**self.account, "error": e.code}
+            except Exception as e:  # noqa: BLE001
+                self.account = {**self.account, "error": repr(e)[:80]}
+            if self.market == "US":
+                try:
+                    self.fx_krw = await self.md.get_exchange_rate("USD", "KRW") or self.fx_krw
+                except Exception:  # noqa: BLE001
+                    pass
+            await asyncio.sleep(60 if self._is_market_hours() else 300)
+
+    def set_capital(self, amount: float) -> dict:
+        if not amount or amount <= 0:
+            return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}
+        from config.settings import ENV_PATH, set_env_value
+        self.s.risk.capital = float(amount)
+        self.risk.capital_override = None
+        key = "RISK_CAPITAL" if self.market == "KR" else "US_RISK_CAPITAL"
+        set_env_value(ENV_PATH, key, str(int(amount) if self.market == "KR" else round(amount, 2)))
+        if self.paper is not None and not self.pf.positions and not self.om.active_orders():
+            self.paper.cash = float(amount)
+        self.log("info", f"운용 금액을 {fmt_money(self.market, amount)}(으)로 바꿨습니다")
+        return {"ok": True}
+
     def _save_watch(self) -> None:
         """마지막 감시 종목표를 1분에 한 번 저장 (장 마감·재시작 후에도 보여주기)."""
         if not self.scanner.watch or self.clock.monotonic() - self._watch_saved < 60:
@@ -933,6 +975,8 @@ class Engine:
             "positions": [p.to_dict(now) for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,
+            "account": self.account, "fx_krw": self.fx_krw,
+            "toss": self.md.status() if isinstance(self.md, TossClient) else {"state": "demo", "label": "데모 · 토스 미연결"},
             "conn": {"connected": conn.connected, "reconnects": conn.reconnects, "last_error": conn.last_error,
                      "subscribed": len(conn.subscribed),
                      "ip_blocked": getattr(self.md, "ip_blocked", False)},
@@ -949,6 +993,7 @@ class Engine:
                                           self.day.isoformat())
             snap["trades"] = self.db.trades_for_day(self.day.isoformat())[-50:]
             snap["history"] = {"days": self.db.daily_summary(10), "trades": self.db.recent_trades(20)}
+            snap["cumulative"] = self.db.cumulative()
             snap["logs"] = list(self.events.log_history)[-150:]
             snap["settings"] = self.settings_view()
             snap["clock_skew"] = self.clock_skew
