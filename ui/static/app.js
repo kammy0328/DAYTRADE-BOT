@@ -513,25 +513,28 @@
   $("#modeForm").addEventListener("submit", (e) => { e.preventDefault(); switchMode(S.mode === "live" ? "paper" : "live"); });
 
   // ------------------------------------------------------------ 창 조절 (제목줄 없는 창)
-  function setupWindow() {
-    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.minimize || setupWindow.done) return;
-    setupWindow.done = true;
+  // 버튼·더블클릭은 서버를 거쳐 창을 조절한다 (pywebview 자바스크립트 연결이 늦게 붙어도 동작)
+  const win = (action) => fetch(`/api/window?t=${T}`, { method: action ? "POST" : "GET",
+    headers: { "Content-Type": "application/json" }, body: action ? JSON.stringify({ action }) : undefined })
+    .then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  (async () => {
+    const w = await win("");
+    if (!w.windowed) return;
+    document.body.classList.add("windowed");
     $("#winctl").hidden = false;
-    $("#wMin").addEventListener("click", () => window.pywebview.api.minimize());
-    const toggle = () => window.pywebview.api.toggle_maximize();
-    $("#wMax").addEventListener("click", toggle);
-    $("#wClose").addEventListener("click", () => window.pywebview.api.close());
-    document.querySelector("header.bar").addEventListener("dblclick", (e) => {
-      if (e.target.classList.contains("pywebview-drag-region")) toggle();
+    $("#wMin").addEventListener("click", () => win("minimize"));
+    $("#wMax").addEventListener("click", () => win("toggle"));
+    $("#wClose").addEventListener("click", () => win("close"));
+    document.addEventListener("dblclick", (e) => {
+      if (e.target.closest && e.target.closest("button, input, a, .row, .mkt")) return;
+      if (e.target.closest && e.target.closest(".pywebview-drag-region")) { window.getSelection && window.getSelection().removeAllRanges(); win("toggle"); }
     });
-  }
-  if (window.pywebview && window.pywebview.api) setupWindow();
-  window.addEventListener("pywebviewready", setupWindow);
+  })();
 
   // ------------------------------------------------------------ 업데이트 (버전 표시는 항상, 새 버전이면 강조)
   let UPD = null;
-  async function checkUpdate() {
-    const u = await fetch(`/api/update?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  async function checkUpdate(refresh = false) {
+    const u = await fetch(`/api/update?t=${T}${refresh ? "&refresh=1" : ""}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (!u) return;
     UPD = u;
     const b = $("#btnUpdate");
@@ -540,7 +543,7 @@
     b.title = u.available ? `새 버전 v${u.latest} (지금 v${u.current})` : `지금 버전 v${u.current}`;
   }
   $("#btnUpdate").addEventListener("click", async () => {
-    await checkUpdate();
+    await checkUpdate(true);
     const u = UPD || {};
     $("#updMsg").textContent = "";
     $("#updOk").hidden = !(u.available && u.installable);
@@ -562,6 +565,7 @@
     const r = await fetch(`/api/update?t=${T}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
     $("#updOk").disabled = false;
     $("#updMsg").textContent = r.msg || "";
+    if (!r.ok) { $("#updOk").hidden = true; checkUpdate(); }
   });
 
   // ------------------------------------------------------------ 버튼 (사용자 조작은 킬스위치와 포지션 종료뿐)

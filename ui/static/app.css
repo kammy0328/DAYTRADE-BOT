@@ -422,7 +422,10 @@ body.ready .lower { animation: boot .7s .22s var(--ease) both; }
 
 
 /* ---------- 창 조절 (제목줄 없는 창) ---------- */
-.winctl { display: flex; margin-left: 6px; margin-right: -16px; height: 48px; }
+[hidden] { display: none !important; }
+.winctl { position: fixed; top: 0; right: 0; z-index: 300; display: flex; height: 48px; }
+body.windowed .bar { padding-right: 148px; }
+.lock-drag { position: absolute; top: 0; left: 0; right: 0; height: 48px; }
 .winctl[hidden] { display: none; }
 .winctl button { width: 44px; height: 48px; border: 0; background: transparent; color: var(--ink-2); cursor: pointer;
   display: grid; place-items: center; transition: background .15s, color .15s; }

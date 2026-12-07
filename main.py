@@ -81,7 +81,13 @@ class WindowApi:
 
     def __init__(self):
         self._win = None
+        self._max = True         # 실제 창 상태 (pywebview maximized/restored 이벤트로 갱신)
+
+    def _on_max(self, *_):
         self._max = True
+
+    def _on_restore(self, *_):
+        self._max = False
 
     def minimize(self):
         if self._win:
@@ -92,9 +98,10 @@ class WindowApi:
             return False
         if self._max:
             self._win.restore()
+            self._max = False
         else:
             self._win.maximize()
-        self._max = not self._max
+            self._max = True
         return self._max
 
     def close(self):
@@ -230,6 +237,7 @@ class Runner:
         # 1) 잠금 화면부터 띄운다: 시작 암호를 맞혀야 키를 복호화하고 엔진을 만든다
         gate = Gate(Vault(DATA_DIR), ENV_PATH, mode)
         self.ui = UIServer(None, port=self.settings.ui_port, gate=gate)
+        self.ui.on_window = self.window_control
         await self.ui.start()
         self.ready.set()
         self._stop_evt = asyncio.Event()
@@ -339,12 +347,17 @@ class Runner:
                                                self.updater.latest.get("version"), self.updater.current)
             await asyncio.sleep(6 * 3600)
 
-    async def handle_update(self, apply: bool) -> dict:
+    async def handle_update(self, apply: bool, refresh: bool = False) -> dict:
         u = self.updater
         if not apply:
+            if refresh:
+                await u.check()
             return u.status()
+        await u.check()                      # 누르는 순간 다시 확인 (예전 확인 결과로 판단하지 않게)
         if not u.available:
-            return {**u.status(), "ok": False, "msg": "이미 최신 버전입니다"}
+            latest = (u.latest or {}).get("version", "?")
+            return {**u.status(), "ok": False,
+                    "msg": f"이미 최신 버전입니다 (지금 v{u.current}, 배포된 최신 v{latest})" if not u.error else u.error}
         if not u.installable:
             return {**u.status(), "ok": False, "msg": "설치형(Windows)에서만 자동 업데이트할 수 있습니다"}
         held = sum(len(e.pf.positions) for e in self.engines.values())
@@ -359,6 +372,21 @@ class Runner:
         logging.getLogger("main").warning("업데이트 설치를 위해 종료합니다 (%s → %s)", u.current, u.latest.get("version"))
         asyncio.get_running_loop().call_later(1.0, self._close_for_update)
         return {**u.status(), "ok": True, "msg": "업데이트를 설치합니다. 잠시 뒤 프로그램이 다시 켜집니다"}
+
+    def window_control(self, action: str) -> dict:
+        api = getattr(self, "_winapi", None)
+        if api is None or api._win is None:
+            return {"windowed": False}
+        try:
+            if action == "minimize":
+                api.minimize()
+            elif action == "toggle":
+                api.toggle_maximize()
+            elif action == "close":
+                api.close()
+        except Exception as e:  # noqa: BLE001
+            return {"windowed": True, "max": api._max, "error": repr(e)}
+        return {"windowed": True, "max": api._max}
 
     def _close_for_update(self) -> None:
         self._stop_evt.set()
@@ -446,6 +474,12 @@ class Runner:
                                         background_color="#000000", text_select=True, frameless=True,
                                         easy_drag=False, js_api=api, maximized=True)
             api._win = win
+            self._winapi = api
+            try:
+                win.events.maximized += api._on_max
+                win.events.restored += api._on_restore
+            except Exception:  # noqa: BLE001
+                pass
             win.events.closed += self.request_stop
             self._win = win
             webview.start(private_mode=False)

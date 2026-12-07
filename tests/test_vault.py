@@ -43,6 +43,9 @@ async def test_api_is_locked_until_password(tmp_path):
         t = ui.token
         r = await c.get(f"/api/snapshot?t={t}")
         assert r.status == 423
+        r = await c.get(f"/api/window?t={t}")          # 창 조절은 잠금 화면에서도 가능
+        assert r.status == 200 and (await r.json())["windowed"] is False
+        assert (await c.get("/api/window")).status == 403
         st = await (await c.get(f"/api/auth/status?t={t}")).json()
         assert st["state"] == "setup"
         r = await (await c.post(f"/api/auth/setup?t={t}", json={"password": "pw-Test-7", "password2": "pw-Test-7",

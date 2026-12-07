@@ -98,6 +98,7 @@ class UIServer:
         self.gate = gate or Gate()
         self.on_mode = None          # async (mode, password) -> {"ok", "msg"} (Runner 가 설정)
         self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
+        self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.host = host
         self.port = port
         # 같은 PC의 다른 프로그램이 명령을 보내지 못하도록 세션 토큰 사용
@@ -108,6 +109,8 @@ class UIServer:
         self.app.router.add_post("/api/auth/setup", self.auth_setup)
         self.app.router.add_post("/api/auth/unlock", self.auth_unlock)
         self.app.router.add_post("/api/mode", self.set_mode)
+        self.app.router.add_get("/api/window", self.window)
+        self.app.router.add_post("/api/window", self.window)
         self.app.router.add_get("/api/update", self.update)
         self.app.router.add_post("/api/update", self.update)
         self.app.router.add_get("/api/markets", self.markets)
@@ -138,7 +141,7 @@ class UIServer:
     @web.middleware
     async def _lock_mw(self, req: web.Request, handler):
         p = req.path
-        if (p.startswith("/api/") and not p.startswith("/api/auth/")) or p == "/ws":
+        if (p.startswith("/api/") and not p.startswith("/api/auth/") and p != "/api/window") or p == "/ws":
             if not self._auth(req):
                 return web.Response(status=403)
             if not self.gate.unlocked:
@@ -147,10 +150,21 @@ class UIServer:
                 return web.json_response({"starting": True}, status=503)
         return await handler(req)
 
+    async def window(self, req: web.Request) -> web.Response:
+        """잠금 화면에서도 쓰는 창 조절 (토큰 필요)."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_window is None:
+            return web.json_response({"windowed": False})
+        action = ""
+        if req.method == "POST":
+            action = str((await req.json()).get("action", ""))
+        return web.json_response(self.on_window(action))
+
     async def update(self, req: web.Request) -> web.Response:
         if self.on_update is None:
             return web.json_response({"available": False})
-        return web.json_response(await self.on_update(req.method == "POST"))
+        return web.json_response(await self.on_update(req.method == "POST", req.query.get("refresh") == "1"))
 
     async def set_mode(self, req: web.Request) -> web.Response:
         if self.on_mode is None:

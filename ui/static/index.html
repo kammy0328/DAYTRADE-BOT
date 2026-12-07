@@ -8,7 +8,13 @@
 <script>window.UI_TOKEN = "__UI_TOKEN__";</script>
 </head>
 <body class="booting">
+<div class="winctl" id="winctl" hidden>
+  <button type="button" id="wMin" aria-label="최소화"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+  <button type="button" id="wMax" aria-label="최대화 / 이전 크기"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
+  <button type="button" id="wClose" class="x" aria-label="닫기"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
+</div>
 <div class="lock" id="lock" hidden>
+  <div class="lock-drag pywebview-drag-region" aria-hidden="true"></div>
   <form class="lock-card" id="unlockForm" hidden autocomplete="off">
     <h1>단타봇</h1>
     <p class="muted">시작 암호를 입력하세요</p>
@@ -51,11 +57,6 @@
     <button class="ver" id="btnUpdate" type="button" title="버전 · 업데이트">v-</button>
     <button class="btn" id="btnHalt" aria-pressed="false">킬스위치</button>
     <button class="btn danger" id="btnClose">포지션 종료</button>
-    <div class="winctl" id="winctl" hidden>
-      <button type="button" id="wMin" aria-label="최소화"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
-      <button type="button" id="wMax" aria-label="최대화"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
-      <button type="button" id="wClose" class="x" aria-label="닫기"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
-    </div>
   </div>
 </header>
 
@@ -170,7 +171,7 @@
 
 <dialog class="modal" id="updDialog">
   <form id="updForm">
-    <h3 id="updTitle">새 버전이 있습니다</h3>
+    <h3 id="updTitle">업데이트</h3>
     <p>설치하면 프로그램이 잠깐 꺼졌다가 다시 켜지고, 시작 암호를 다시 입력해야 합니다. 설정·기록·키는 그대로 남습니다. 보유 포지션이 있으면 업데이트하지 않습니다.</p>
     <p class="lock-msg" id="updMsg" role="alert"></p>
     <menu><button type="button" class="btn ghost" id="updCancel">나중에</button><button type="submit" class="btn arm" id="updOk">지금 업데이트</button></menu>
