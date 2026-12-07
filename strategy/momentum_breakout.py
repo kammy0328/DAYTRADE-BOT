@@ -61,6 +61,9 @@ def make_strategy(settings) -> BaseStrategy:
     name = settings.strategy.name
     if name == "momentum_breakout":
         return MomentumBreakout(settings)
+    if name == "pullback":
+        from strategy.pullback import PullbackRebreak
+        return PullbackRebreak(settings)
     if name == "orb":
         from strategy.orb import OpeningRangeBreakout
         return OpeningRangeBreakout(settings)

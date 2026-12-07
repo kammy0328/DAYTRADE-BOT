@@ -1,0 +1,184 @@
+"""워크포워드 자동 재선택.
+
+매 거래일 장 시작 전, 직전 lookback 일 동안 후보 설정들의 리플레이 성적을 비교해 그날 쓸 설정을 고른다.
+직전 성적이 기준(min_score)을 넘는 설정이 하나도 없으면 그날은 신규 진입을 쉰다(관망).
+
+이 방식의 진짜 성적 = '그날 고른 설정이 그날 낸 손익'을 이어 붙인 곡선 (선택에 그날 데이터를 쓰지 않음).
+고정 설정의 전체 기간 성적은 사후 선택이라 참고용일 뿐이다.
+
+사용 (토스 API 키 필요, 사용자 PC에서)
+  python -m backtest.walkforward --market kr --days 25 --lookback 7
+  → data/active_params_kr.json 생성. 봇은 시작할 때 이 파일을 읽어 그날 설정을 적용한다.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from config.settings import DATA_DIR, Settings, load_settings  # noqa: E402
+
+# 후보 설정 (보강지시서 전략 + 변형 + 기존 모멘텀)
+_ORIG = {"strategy.name": "pullback", "risk.first_tp_r": 0.0, "risk.first_tp_sell_ratio": 0.5,
+         "risk.initial_time_cut_sec": 240.0}
+_BASE_CANDIDATES: dict[str, dict] = {
+    "pb_default": {"strategy.name": "pullback"},                 # 검증 반영 프리셋 (1.5R·30%·타임컷 없음)
+    "pb_spec_orig": _ORIG,                                        # 보강지시서 원안
+    "pb_notc": {**_ORIG, "risk.initial_time_cut_sec": 99999.0},
+    "pb_r15": {**_ORIG, "risk.first_tp_r": 1.5},
+    "pb_sell0": {"strategy.name": "pullback", "risk.first_tp_sell_ratio": 0.0},
+    "pb_ema9": {"strategy.name": "pullback", "risk.exit_on_ema9": True},
+    "mom_base": {},
+    "mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0},
+}
+
+
+def candidates(market: str) -> dict[str, dict]:
+    morning = [["09:05", "10:15"]] if market == "KR" else [["09:35", "10:45"]]
+    return {**_BASE_CANDIDATES,
+            "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning}}
+
+
+def make_settings(market: str, overrides: dict, base: Settings | None = None) -> Settings:
+    s = base or Settings()
+    if base is None:
+        s.market = market
+        s.apply_market_defaults()
+    s.mode = "paper"
+    s.risk.catastrophe_stop = False
+    s.notify.telegram_enabled = False
+    if "strategy.name" in overrides:
+        s.strategy.name = overrides["strategy.name"]
+        s.apply_strategy_preset()
+    apply_params(s, overrides)
+    return s
+
+
+def apply_params(s: Settings, params: dict) -> None:
+    for key, value in params.items():
+        sec, attr = key.split(".")
+        obj = getattr(s, sec)
+        cur = getattr(obj, attr)
+        if isinstance(cur, bool):
+            value = bool(value)
+        elif isinstance(cur, int) and not isinstance(value, list):
+            value = int(value)
+        elif isinstance(cur, float):
+            value = float(value)
+        setattr(obj, attr, value)
+
+
+@dataclass
+class WFDay:
+    day: str
+    pick: str | None          # None = 관망
+    score: float
+    ret: float                # 그날 실제 수익률 (선택한 설정의 그날 성적)
+
+
+def walk_forward(matrix: dict[str, dict[str, float]], days: list[str], lookback: int = 7,
+                 metric: str = "sum", min_score: float = 0.0, min_days: int | None = None) -> list[WFDay]:
+    """matrix[config][day] = 그날 순수익률(운용자금 대비). 날짜는 오름차순 문자열."""
+    min_days = min_days or lookback
+    out: list[WFDay] = []
+    for i, d in enumerate(days):
+        hist = days[max(0, i - lookback):i]
+        if len(hist) < min_days:
+            continue
+        best, best_score = None, float("-inf")
+        for name, row in matrix.items():
+            vals = [row.get(h, 0.0) for h in hist]
+            score = _score(vals, metric)
+            if score > best_score:
+                best, best_score = name, score
+        if best is None or best_score <= min_score:
+            out.append(WFDay(d, None, best_score, 0.0))
+        else:
+            out.append(WFDay(d, best, best_score, matrix[best].get(d, 0.0)))
+    return out
+
+
+def _score(vals: list[float], metric: str) -> float:
+    if not vals:
+        return float("-inf")
+    if metric == "sum":
+        return sum(vals)
+    if metric == "sharpe":
+        m = sum(vals) / len(vals)
+        var = sum((v - m) ** 2 for v in vals) / max(1, len(vals) - 1)
+        return m / (var ** 0.5) if var > 0 else (m * 100)
+    if metric == "worst_ok":            # 합계가 플러스이면서 최악의 날이 너무 나쁘지 않은 것 우대
+        return sum(vals) + 0.5 * min(vals)
+    raise ValueError(metric)
+
+
+def summarize(wf: list[WFDay]) -> dict:
+    rets = [x.ret for x in wf]
+    eq, peak, mdd = 1.0, 1.0, 0.0
+    curve = []
+    for r in rets:
+        eq *= 1 + r
+        peak = max(peak, eq)
+        mdd = max(mdd, 1 - eq / peak)
+        curve.append(eq)
+    traded = [x for x in wf if x.pick]
+    return {"days": len(wf), "traded_days": len(traded), "total": eq - 1, "mdd": mdd,
+            "pos_days": sum(1 for r in rets if r > 0), "neg_days": sum(1 for r in rets if r < 0), "curve": curve}
+
+
+async def build_matrix(ds, market: str, days: list[date], candidates: dict[str, dict], progress=print) -> dict:
+    from backtest.market_replay import run_replay
+    matrix: dict[str, dict[str, float]] = {}
+    for name, ov in candidates.items():
+        r = await run_replay(lambda: make_settings(market, ov), ds, days, progress=lambda *_: None)
+        matrix[name] = {d["day"]: d["net_pct"] for d in r["per_day"]}
+        progress(f"{name}: {r['net_pct']*100:+.2f}% ({r['trades']}회)")
+    return matrix
+
+
+def write_active(market: str, pick: str | None, score: float, lookback: int, for_day: str) -> Path:
+    path = DATA_DIR / f"active_params_{market.lower()}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {"market": market, "for_day": for_day, "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "lookback_days": lookback, "pick": pick, "score": score,
+            "trade": pick is not None, "params": candidates(market).get(pick, {}) if pick else {}}
+    path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+async def main_async(args) -> None:
+    from backtest.toss_dataset import build_from_toss
+    market = args.market.upper()
+    base = load_settings("paper", market=market)
+    ds = await build_from_toss(base, market, args.days, progress=print)
+    days = ds.days()
+    matrix = await build_matrix(ds, market, days, candidates(market))
+    keys = [d.isoformat() for d in days]
+    wf = walk_forward(matrix, keys, args.lookback, args.metric)
+    summ = summarize(wf)
+    print(f"\n워크포워드 성적 ({summ['days']}일, 거래한 날 {summ['traded_days']}일): "
+          f"{summ['total']*100:+.2f}%  최대낙폭 {summ['mdd']*100:.2f}%")
+    # 다음 거래일용 선택 (오늘까지의 마지막 lookback 일)
+    nxt = walk_forward(matrix, keys + ["next"], args.lookback, args.metric)[-1]
+    path = write_active(market, nxt.pick, nxt.score, args.lookback, "next")
+    print(f"다음 거래일 설정: {nxt.pick or '관망(최근 성적이 모두 기준 미달)'} → {path}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="워크포워드 자동 재선택")
+    ap.add_argument("--market", choices=["kr", "us"], default="kr")
+    ap.add_argument("--days", type=int, default=25, help="받을 과거 거래일 수")
+    ap.add_argument("--lookback", type=int, default=10)
+    ap.add_argument("--metric", choices=["sum", "sharpe", "worst_ok"], default="sharpe")
+    asyncio.run(main_async(ap.parse_args()))
+
+
+if __name__ == "__main__":
+    main()

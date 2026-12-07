@@ -31,7 +31,7 @@ from broker.base_client import ConnState, MarketDataClient, RankingItem, StockIn
 from broker.paper_broker import PaperBroker
 from config.settings import Settings
 from core.clock import SimClock
-from core.models import Tick
+from core.models import ExitReason, Tick
 from engine import Engine
 from storage.logger_db import build_report
 
@@ -232,10 +232,16 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
             await eng._tick_schedule()
             await _drain()
         m += timedelta(minutes=1)
-    # 미청산분(데이터 끊김 등)은 마지막 가격으로 평가해 정리
+    # 데이터가 장 마감 전에 끊긴 경우 등 남은 포지션은 마지막 가격(슬리피지 1틱)으로 강제 청산해 손익에 포함
+    await eng.om.cancel_all()
+    await _drain()
     for sym, p in list(eng.pf.positions.items()):
         px = eng.last_price(sym) or p.avg_price
-        p.last_price = px
+        p.exiting = False
+        await eng.om.submit_exit(sym, p.qty, ExitReason.MARKET_CLOSE)
+        await _drain()
+        eng._on_tick(Tick(sym, px, 1e12, clock.now()))
+        await _drain()
     trades = eng.db.trades_for_day(day.isoformat())
     signals = eng.db._query("SELECT kind, COUNT(*) n FROM signals WHERE day=? GROUP BY kind", (day.isoformat(),))
     blocked = eng.db._query("SELECT detail FROM signals WHERE day=? AND kind='ENTRY_SIGNAL'", (day.isoformat(),))

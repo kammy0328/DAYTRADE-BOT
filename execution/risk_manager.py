@@ -123,6 +123,8 @@ class RiskManager:
                 swing = sig.stop_hint - tick_size(sig.stop_hint, sec_type)
                 stop = max(fixed, swing)
             stop = min(stop, min_dist)
+        if r.min_stop_atr > 0 and sig.atr and r.stop_mode != "orb":
+            stop = min(stop, entry - sig.atr * r.min_stop_atr)
         return float(round_to_tick(stop, "down", sec_type))
 
     def size(self, price: float, stop: float, buying_power: float) -> int:
@@ -140,10 +142,59 @@ class RiskManager:
         self.entries_today[symbol] = self.entries_today.get(symbol, 0) + 1
 
     # ------------------------------------------------------------------ 포지션 관리 (틱마다)
-    def evaluate(self, p: Position, price: float, now: datetime, sec_type: str = "STOCK") -> ExitSignal | None:
+    def breakeven_price(self, p: Position, sec_type: str = "STOCK") -> float:
+        buf = self.r.breakeven_buffer_pct or (self.pf.roundtrip_cost_pct() + 0.0002)
+        return float(round_to_tick(p.avg_price * (1 + buf), "up", sec_type))
+
+    def _evaluate_staged(self, p: Position, price: float, now: datetime, sec_type: str,
+                         atr: float | None) -> ExitSignal | None:
+        """INITIAL → (1차 목표 도달: 분할 익절 + 본절 고정) → TRAILING (ATR 연동 트레일링)."""
+        r = self.r
+        if p.stage == "TRAILING":
+            offset = max(p.peak_price * r.trailing_min_drop_pct, (atr or 0.0) * r.trailing_atr_multiplier)
+            trail = float(round_to_tick(p.peak_price - offset, "down", sec_type))
+            if trail > p.stop_price:
+                p.stop_price = trail
+            if price <= p.stop_price:
+                return ExitSignal(p.symbol, ExitReason.TRAILING_STOP, p.qty,
+                                  f"{fmt_px(p.symbol, price)} ≤ 트레일 {fmt_px(p.symbol, p.stop_price)}")
+            return None
+        # INITIAL
+        if p.stop_price and price <= p.stop_price:
+            return ExitSignal(p.symbol, ExitReason.STOP_LOSS, p.qty,
+                              f"{fmt_px(p.symbol, price)} ≤ 손절 {fmt_px(p.symbol, p.stop_price)}")
+        risk_r = p.avg_price - p.initial_stop if p.initial_stop else 0.0
+        target = p.avg_price + r.first_tp_r * risk_r if (r.first_tp_r > 0 and risk_r > 0) \
+            else p.avg_price * (1 + r.first_tp_pct)
+        if price >= target and not p.partial_taken:
+            p.partial_taken = True            # 체결 전 중복 트리거 방지 (is_partial_tp_pending 역할)
+            p.stage = "TRAILING"
+            p.trail_active = True
+            be = self.breakeven_price(p, sec_type)
+            if be > p.stop_price:
+                p.stop_price = be
+            p.breakeven_set = True
+            q = math.floor(p.qty * r.first_tp_sell_ratio)
+            if p.qty >= 2 and r.first_tp_sell_ratio > 0 and 1 <= q < p.qty:
+                return ExitSignal(p.symbol, ExitReason.TAKE_PROFIT, q, "1차 목표 도달: 분할 익절, 잔량 본절 고정")
+            return None                        # 1주면 분할 없이 본절 고정 + 트레일링
+        held_s = (now - p.entry_time).total_seconds()
+        peak_pnl = p.peak_price / p.avg_price - 1 if p.avg_price else 0.0
+        if held_s >= r.initial_time_cut_sec and peak_pnl < r.time_cut_peak_progress:
+            return ExitSignal(p.symbol, ExitReason.TIME_CUT, p.qty,
+                              f"{held_s/60:.1f}분 동안 최고 {peak_pnl*100:+.2f}%")
+        return None
+
+    def evaluate(self, p: Position, price: float, now: datetime, sec_type: str = "STOCK",
+                 atr: float | None = None) -> ExitSignal | None:
         r = self.r
         if p.qty <= 0 or p.exiting:
             return None
+        if r.exit_mode == "staged":
+            p.last_price = price
+            if price > p.peak_price:
+                p.peak_price = price
+            return self._evaluate_staged(p, price, now, sec_type, atr)
         p.last_price = price
         if price > p.peak_price:
             p.peak_price = price

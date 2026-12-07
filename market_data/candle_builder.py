@@ -42,6 +42,9 @@ class SymbolSeries:
         self.or_high: float | None = None     # 시초 구간(Opening Range) 고가/저가
         self.or_low: float | None = None
         self.or_state = ""                    # "" 미판정 | armed | skip | done
+        self.ema9: float | None = None        # 확정 1분봉 종가 EMA
+        self.ema20: float | None = None
+        self._last_dir = 0                    # 틱 규칙: 직전 가격 변화 방향
 
     @property
     def vwap(self) -> float:
@@ -88,6 +91,14 @@ class SymbolSeries:
         return sum(b.close for b in bars) / n
 
 
+def _update_ema(s: "SymbolSeries", close: float) -> None:
+    if s.ema9 is None:
+        s.ema9 = s.ema20 = close
+        return
+    s.ema9 += (close - s.ema9) * (2 / 10)
+    s.ema20 += (close - s.ema20) * (2 / 21)
+
+
 class CandleBuilder:
     def __init__(self, grace_s: float = 2.0):
         self.series: dict[str, SymbolSeries] = {}
@@ -113,6 +124,7 @@ class CandleBuilder:
         cur_min = floor_time(now, 1)
         s.bars1.clear()
         s.bars5.clear()
+        s.ema9 = s.ema20 = None
         s.cum_vol = s.cum_amt = 0.0
         b5: Candle | None = None
         for b in bars:
@@ -121,6 +133,7 @@ class CandleBuilder:
                 continue
             c = Candle(symbol, t, 1, b["o"], b["h"], b["l"], b["c"], b["v"], b["v"] * (b["h"] + b["l"] + b["c"]) / 3, True)
             s.bars1.append(c)
+            _update_ema(s, c.close)
             s.cum_vol += c.volume
             s.cum_amt += c.amount
             s.last_price = c.close
@@ -166,6 +179,12 @@ class CandleBuilder:
         if s.cur5 is not None and m5 > s.cur5.start:
             self._close5(s)
         p, v = t.price, t.volume
+        # 틱 규칙: 직전가보다 높으면 매수 체결, 낮으면 매도 체결, 같으면 직전 방향 유지
+        if s.last_price:
+            if p > s.last_price:
+                s._last_dir = 1
+            elif p < s.last_price:
+                s._last_dir = -1
         if s.cur1 is None:
             s.cur1 = Candle(t.symbol, m1, 1, p, p, p, p)
         if s.cur5 is None:
@@ -176,6 +195,10 @@ class CandleBuilder:
             c.close = p
             c.volume += v
             c.amount += p * v
+            if s._last_dir > 0:
+                c.up_vol += v
+            elif s._last_dir < 0:
+                c.down_vol += v
         s.cum_vol += v
         s.cum_amt += p * v
         s.last_price = p
@@ -200,6 +223,7 @@ class CandleBuilder:
             return
         c.closed = True
         s.bars1.append(c)
+        _update_ema(s, c.close)
         for cb in self.on_close:
             cb(s.symbol, c)
 

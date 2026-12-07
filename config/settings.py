@@ -121,7 +121,18 @@ class RegimeSettings:
 
 @dataclass
 class StrategySettings:
-    name: str = "momentum_breakout"   # momentum_breakout | orb
+    name: str = "momentum_breakout"   # momentum_breakout | orb | pullback
+    # ---- pullback (A급 타점: 돌파 → 눌림 → 재돌파) ----
+    trading_windows: list = field(default_factory=list)  # [["09:05","10:15"],["14:20","14:50"]] 비우면 제한 없음
+    max_turnover_rank: int = 0        # 필터 통과 종목 중 거래대금 순위 N위 이내만 (0=미사용)
+    min_trade_strength: float = 0.0   # 체결강도 근사(틱 규칙) 최소값 %, 실시간 틱이 있을 때만 (0=미사용)
+    min_close_location: float = 0.6  # 트리거 봉 종가가 봉 범위 상단 몇 % 이상 (매수 우위 대용)
+    volume_spike_ratio: float = 1.5   # 트리거 봉 거래량 >= 직전 5봉 평균 × k
+    ref_high_lookback: int = 15       # 1차 돌파 기준: 시초 5분 고가 또는 직전 N봉 최고가
+    max_pullback_pct: float = 0.015   # 돌파 후 고점 대비 최대 눌림 폭
+    pullback_touch_pct: float = 0.004  # 눌림 저점이 VWAP 또는 EMA9 에서 이 범위 이내까지 와야 인정
+    pattern_timeout_min: float = 20.0  # 1차 돌파 후 이 시간 안에 재돌파가 없으면 패턴 폐기
+    require_ema_trend: bool = True    # EMA9 > EMA20
     orb_minutes: int = 5              # ORB 시초 구간 길이(분)
     mode: str = "breakout"            # breakout | vwap_reclaim | both
     breakout_lookback: int = 5        # 직전 N개 1분봉 고점 돌파
@@ -148,6 +159,18 @@ class RiskSettings:
     min_stop_pct: float = 0.006       # 스윙저점이 너무 가까울 때 최소 손절폭
     atr_mult: float = 1.5
     orb_atr_frac: float = 0.1         # ORB 손절: 진입가 - 일봉 ATR × k
+    # ---- 단계별 청산 (exit_mode="staged"): INITIAL → PARTIAL_SECURED → TRAILING ----
+    exit_mode: str = "classic"        # classic | staged
+    first_tp_pct: float = 0.015       # 1차 목표 (진입가 대비)
+    first_tp_r: float = 0.0           # >0 이면 1차 목표 = 진입가 + 초기위험(R) × k (first_tp_pct 대신)
+    first_tp_sell_ratio: float = 0.5  # 1차 목표 도달 시 매도 비율 (0이면 매도 없이 본절+트레일링만)
+    breakeven_buffer_pct: float = 0.0  # 본절 스톱 = 진입가 × (1+버퍼). 0이면 왕복비용+0.02% 자동
+    trailing_min_drop_pct: float = 0.008
+    trailing_atr_multiplier: float = 1.5  # 트레일 폭 = max(고점×최소폭, 1분 ATR×k)
+    initial_time_cut_sec: float = 240.0  # INITIAL 상태에서 이 시간 안에 고점 수익이 기준 미만이면 청산
+    time_cut_peak_progress: float = 0.005
+    exit_on_ema9: bool = False        # TRAILING 상태에서 1분봉 종가가 EMA9 아래면 청산
+    min_stop_atr: float = 0.0         # 손절폭 최소 = 1분 ATR × k (노이즈에 털리지 않게, 0=미사용)
     take_profit_pct: float = 0.02     # 목표 수익 도달 시
     partial_take_ratio: float = 0.5   # 목표 도달 시 부분 익절 비율 (0이면 부분익절 없음)
     trail_activate_pct: float = 0.01  # +1% 이상에서 트레일링 활성
@@ -197,6 +220,8 @@ class Settings:
     execution: ExecutionSettings = field(default_factory=ExecutionSettings)
     notify: NotifySettings = field(default_factory=NotifySettings)
     ui_port: int = 8765
+    wf_pick: str = ""                # 워크포워드가 고른 오늘 설정 이름 (data/active_params_*.json)
+    wf_trade: bool = True            # False 면 워크포워드 판단상 오늘은 관망
     demo_speed: float = 6.0          # demo 모드 시계 배속
     db_path: str = str(DATA_DIR / "daytrade.sqlite3")
 
@@ -210,7 +235,12 @@ class Settings:
         return MARKETS[self.market]
 
     def apply_strategy_preset(self) -> None:
-        """ORB 는 '장 마감까지 보유 + ATR 손절' 청산 규칙과 한 세트로 동작한다."""
+        """ORB 는 '장 마감까지 보유 + ATR 손절', pullback 은 '단계별 청산'과 한 세트로 동작한다."""
+        if self.strategy.name == "pullback":
+            from strategy.pullback import pullback_preset
+            for key, value in pullback_preset(self.market).items():
+                sec, attr = key.split(".")
+                setattr(getattr(self, sec), attr, value)
         if self.strategy.name == "orb":
             from strategy.orb import ORB_RISK_PRESET
             for key, value in ORB_RISK_PRESET.items():
@@ -287,6 +317,31 @@ def _apply_env_section(obj, prefix: str) -> None:
             setattr(obj, f.name, v)
 
 
+def _apply_active_params(s: "Settings") -> None:
+    """워크포워드 결과(data/active_params_{market}.json)를 적용. 4일 넘게 지난 파일은 무시."""
+    from datetime import datetime as _dt
+    path = DATA_DIR / f"active_params_{s.market.lower()}.json"
+    if not path.exists():
+        return
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        age = (_dt.now() - _dt.fromisoformat(body["generated_at"])).total_seconds()
+    except (ValueError, KeyError, OSError):
+        return
+    if age > 4 * 86400:
+        return
+    params = body.get("params") or {}
+    if "strategy.name" in params:
+        s.strategy.name = params["strategy.name"]
+        s.apply_strategy_preset()
+    for key, value in params.items():
+        sec, attr = key.split(".")
+        if hasattr(s, sec) and hasattr(getattr(s, sec), attr):
+            setattr(getattr(s, sec), attr, value)
+    s.wf_pick = body.get("pick") or ""
+    s.wf_trade = bool(body.get("trade", True))
+
+
 def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR") -> Settings:
     """market='US' 면 미국 기본값을 깔고, 환경변수는 US_ 접두(예: US_RISK_CAPITAL)를 우선 적용한다."""
     if load_dotenv is not None:
@@ -315,6 +370,7 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
         s.scanner.exclude_symbols = [x.strip() for x in excl.split(",") if x.strip()]
     if s.market != "KR":
         s.db_path = str(DATA_DIR / f"daytrade_{s.market.lower()}.sqlite3")
+    _apply_active_params(s)
     if s.user_settings_path.exists():
         try:
             s.apply_overrides(json.loads(s.user_settings_path.read_text(encoding="utf-8")))

@@ -91,6 +91,21 @@ class Candle:
     volume: float = 0.0
     amount: float = 0.0
     closed: bool = False
+    up_vol: float = 0.0      # 틱 규칙(직전가 대비 상승) 체결량 — 체결강도 근사
+    down_vol: float = 0.0
+
+    @property
+    def strength(self) -> float | None:
+        """체결강도 근사(%) = 상승틱 체결량 / 하락틱 체결량 × 100. 틱 데이터가 없으면 None."""
+        if self.up_vol + self.down_vol <= 0:
+            return None
+        return self.up_vol / self.down_vol * 100 if self.down_vol > 0 else 999.0
+
+    @property
+    def close_location(self) -> float:
+        """봉 안에서 종가 위치 (0=저가, 1=고가). 1분봉만으로 계산 가능한 매수 우위 대용 지표."""
+        rng = self.high - self.low
+        return (self.close - self.low) / rng if rng > 0 else 0.5
 
     def to_dict(self) -> dict:
         return {"t": int(self.start.timestamp()), "o": self.open, "h": self.high, "l": self.low,
@@ -179,6 +194,7 @@ class Position:
     catastrophe_id: Optional[str] = None
     adopted: bool = False            # 재시작/대사로 인수한 포지션
     exiting: bool = False
+    stage: str = "INITIAL"           # 단계별 청산: INITIAL → TRAILING (1차 익절·본절 고정 후)
 
     def unrealized(self, price: float | None = None) -> float:
         p = price if price is not None else (self.last_price or self.avg_price)
@@ -197,7 +213,7 @@ class Position:
             "partial_taken": self.partial_taken, "pnl_pct": self.pnl_pct(), "unrealized": self.unrealized(),
             "realized": self.realized_pnl, "held_s": held, "entry_time": self.entry_time.isoformat(),
             "adopted": self.adopted, "exiting": self.exiting,
-            "catastrophe": bool(self.catastrophe_id),
+            "catastrophe": bool(self.catastrophe_id), "stage": self.stage,
         }
 
 

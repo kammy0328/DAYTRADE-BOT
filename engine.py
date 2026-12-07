@@ -111,6 +111,9 @@ class Engine:
 
         if self.mode == "live":
             self.risk.armed = False
+        if not settings.wf_trade:
+            # 워크포워드: 최근 성적이 기준 미달 → 오늘은 신규 진입 없이 관망 (UI 에서 재개 가능)
+            self.risk.manual_pause = True
 
         self.phase = Phase.CLOSED
         self.day: date = self.clock.now().date()
@@ -155,7 +158,10 @@ class Engine:
 
     # ------------------------------------------------------------------ 시작/종료
     async def start(self) -> None:
-        self.log("info", f"엔진 시작 · 모드 {self.mode}")
+        self.log("info", f"엔진 시작 · 모드 {self.mode} · 전략 {self.s.strategy.name}"
+                 + (f" · 워크포워드 선택 {self.s.wf_pick}" if self.s.wf_pick else ""))
+        if not self.s.wf_trade:
+            self.log("warn", "워크포워드 판단: 최근 성적이 기준 미달이라 오늘은 관망합니다 (진입 일시정지)")
         self._restore_state()
         try:
             await self.md.start()
@@ -217,6 +223,7 @@ class Engine:
                            breakeven_set=bool(p.get("breakeven_set")), entry_cost=float(p.get("entry_cost", 0)),
                            adopted=True)
             pos.catastrophe_id = p.get("catastrophe_id")
+            pos.stage = p.get("stage", "INITIAL")
             self.pf.positions[pos.symbol] = pos
             if pos.catastrophe_id:
                 self._cat_ids[pos.symbol] = (pos.catastrophe_id, pos.qty, 0.0)
@@ -237,6 +244,7 @@ class Engine:
             "entry_time": p.entry_time.isoformat(), "peak_price": p.peak_price, "stop_price": p.stop_price,
             "initial_stop": p.initial_stop, "trail_active": p.trail_active, "partial_taken": p.partial_taken,
             "breakeven_set": p.breakeven_set, "entry_cost": p.entry_cost, "catastrophe_id": p.catastrophe_id,
+            "stage": p.stage,
         } for p in self.pf.positions.values()])
         if self.paper is not None:
             self.db.kv_set(f"{d}:paper", self.paper.export_state())
@@ -300,7 +308,9 @@ class Engine:
         self.regime.check_flash_drop(t.symbol)
         p = self.pf.positions.get(t.symbol)
         if p is not None:
-            sig = self.risk.evaluate(p, t.price, self.clock.now(), self.scanner.security_type(t.symbol))
+            ser = self.candles.series.get(t.symbol)
+            sig = self.risk.evaluate(p, t.price, self.clock.now(), self.scanner.security_type(t.symbol),
+                                     ser.atr(14) if ser is not None else None)
             if sig is not None:
                 p.exiting = True
                 asyncio.ensure_future(self._exit(sig.symbol, sig.qty, sig.reason, sig.note))
@@ -323,6 +333,12 @@ class Engine:
     def _on_bar_close(self, symbol: str, bar: Candle) -> None:
         if self.selected == symbol:
             self.events.publish("chart", self.candles.chart_payload(symbol))
+        pos = self.pf.positions.get(symbol)
+        if pos is not None and self.s.risk.exit_on_ema9 and pos.stage == "TRAILING" and not pos.exiting:
+            ser = self.candles.series.get(symbol)
+            if ser is not None and ser.ema9 and bar.close < ser.ema9:
+                pos.exiting = True
+                asyncio.ensure_future(self._exit(symbol, pos.qty, ExitReason.TRAILING_STOP, "1분봉 종가 EMA9 이탈"))
         if self.phase != Phase.TRADING or symbol not in self.scanner.watch:
             return
         if self._past_entry_window():
@@ -333,6 +349,15 @@ class Engine:
         sig = self.strategy.on_bar_close(symbol, bar, ser, self.clock.now())
         if sig is not None:
             asyncio.ensure_future(self._try_entry(sig))
+
+    def _rank_block(self, sym: str) -> str:
+        """필터를 통과한 감시 종목 중 거래대금 순위 N위 밖이면 진입 보류 (주도주 집중)."""
+        n = self.s.strategy.max_turnover_rank
+        if n <= 0:
+            return ""
+        ok = sorted((w for w in self.scanner.watch.values() if not w.blocked), key=lambda w: -w.amount)
+        top = {w.symbol for w in ok[:n]}
+        return "" if sym in top else f"거래대금 상위 {n}위 밖"
 
     def _past_entry_window(self) -> bool:
         wend = self.s.strategy.entry_window_end
@@ -348,6 +373,7 @@ class Engine:
         name = self.scanner.name(sym)
         block = (self.risk.entry_block(sym, self.phase, self.om.active_order(sym) is not None)
                  or self.scanner.entry_block_reason(sym, now)
+                 or self._rank_block(sym)
                  or (f"시장 필터: {self.regime.lock_reason}" if self.regime.locked else "")
                  or self.regime.symbol_blocked(sym))
         if not block:
