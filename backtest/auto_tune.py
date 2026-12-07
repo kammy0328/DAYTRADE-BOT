@@ -27,6 +27,7 @@ MIN_DAYS = 20          # 이만큼 쌓이기 전에는 기본 전략 유지
 SWITCH_MARGIN = 0.02   # 교체하려면 기본 전략보다 합계 수익이 이만큼 높아야 함
 BROKEN = -0.03         # 기본 전략이 이 이하 + 모든 후보 손실 → 관망
 KEEP_DAYS = 40
+MATRIX_VERSION = 2     # 1.1.17~1.1.20 은 리플레이 엔진이 '정지' 상태로 시작해 거래 0회로 기록됨 → 다시 계산
 
 LABELS = {
     "mom_base": "모멘텀 돌파 (기본)",
@@ -75,7 +76,7 @@ class AutoTuner:
         mat = {k: {d: v for d, v in row.items() if d in keep} for k, row in mat.items()}
         detail = {k: {d: v for d, v in row.items() if d in keep} for k, row in detail.items()}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"market": self.market, "penalty": penalty if penalty is not None
+        self.path.write_text(json.dumps({"market": self.market, "v": MATRIX_VERSION, "penalty": penalty if penalty is not None
                                          else body.get("penalty", 0), "matrix": mat, "detail": detail},
                                         ensure_ascii=False), encoding="utf-8")
 
@@ -141,8 +142,8 @@ class AutoTuner:
             body = self._read()
             pen = self.penalty_ticks()
             mat, detail = body.get("matrix", {}), body.get("detail", {})
-            if body and body.get("penalty", 0) != pen:      # 체결 보정값이 바뀌면 성적표를 새로 계산
-                mat, detail = {}, {}
+            if body and (body.get("penalty", 0) != pen or body.get("v") != MATRIX_VERSION):
+                mat, detail = {}, {}     # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산
             cands = candidates(self.market)
             have = sorted({d for row in mat.values() for d in row})
             n = MIN_DAYS + 2 if len(have) < MIN_DAYS else 3

@@ -132,10 +132,13 @@ class Engine:
         # 사용자 킬스위치는 해제할 때까지 재시작·날짜가 바뀌어도 유지
         # 프로그램을 켜거나 모드를 바꾸면 '정지' 상태로 시작한다. ▶ 시작을 눌러야 신규 매수.
         # 예외: 매매 중에 업데이트로 재시작한 경우에는 이전 상태(실행 중)를 이어간다.
-        resume = self.db.kv_get(f"resume_running:{self.market}", False, shared=True)
-        self.risk.manual_pause = not bool(resume)
-        if resume:
-            self.db.kv_set(f"resume_running:{self.market}", False, shared=True)
+        # (리플레이·백테스트 엔진은 해당 없음: 화면에서 쓰는 실제 앱 엔진만 정지 상태로 시작)
+        self.interactive = isinstance(self.md, TossClient) or self.mode == "demo"
+        if self.interactive:
+            resume = self.db.kv_get(f"resume_running:{self.market}", False, shared=True)
+            self.risk.manual_pause = not bool(resume)
+            if resume:
+                self.db.kv_set(f"resume_running:{self.market}", False, shared=True)
         self.tuner = None
         if self.mode in ("paper", "live") and isinstance(self.md, TossClient):
             from backtest.auto_tune import AutoTuner
@@ -290,7 +293,9 @@ class Engine:
         self.log("info", f"엔진 시작 · 모드 {self.mode} · 자동 판단 전략: {self.auto_label()}")
         if not self.s.wf_trade:
             self.log("warn", "자동 판단: 최근 성적이 기준 미달이라 오늘은 관망합니다")
-        if self.risk.manual_pause:
+        if not self.interactive:
+            pass
+        elif self.risk.manual_pause:
             self.log("info", "정지 상태로 시작했습니다. ▶ 시작을 누르면 자동 매매를 시작합니다 (보유 종목 손절·익절 관리는 항상 동작)")
         else:
             self.log("info", "업데이트 전 실행 상태를 이어서 자동 매매를 계속합니다")
@@ -965,6 +970,13 @@ class Engine:
 
     def _apply_capital_cap(self, bp: float) -> None:
         avail = self._avail_capital(bp)
+        if self.mode != "live":
+            # 페이퍼는 가상 자금이라 운용 금액이 실제 주문가능보다 커도 된다 ('최대'만 주문가능을 따라감)
+            if self.s.risk.capital_max and avail > 0 and not self.pf.positions:
+                self.s.risk.capital = avail
+            self.risk.avail_capital = None
+            self.risk.capital_override = None
+            return
         self.risk.avail_capital = avail
         if self.s.risk.capital_max and avail > 0 and not self.pf.positions:
             # '최대' 설정: 보유 종목이 없을 때 주문가능 전액으로 맞춘다 (장중 보유 중엔 기준을 흔들지 않음)
@@ -990,7 +1002,7 @@ class Engine:
             return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}
         self.s.risk.capital_max = False
         set_env_value(ENV_PATH, mkey, "false")
-        if bp is not None:
+        if bp is not None and self.mode == "live":
             avail = self._avail_capital(bp)
             if amount > avail + 1e-9:
                 return {"ok": False, "msg": f"토스 주문가능금액 {fmt_money(self.market, avail)} 보다 크게 정할 수 없습니다"}

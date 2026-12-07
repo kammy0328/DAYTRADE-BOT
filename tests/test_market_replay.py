@@ -44,3 +44,19 @@ async def test_replay_day_runs_end_to_end(tmp_path):
     res = await replay_day(s, _ds(), D, str(tmp_path / "r.sqlite3"),
                            until=datetime(2026, 12, 4, 9, 59, tzinfo=KST))
     assert "trades" in res and isinstance(res["signals"], dict)
+
+
+async def test_replay_engine_is_not_paused(tmp_path):
+    """앱 엔진은 '정지'로 시작하지만 리플레이(백테스트·자동 판단) 엔진은 바로 매매해야 한다."""
+    from engine import Engine
+    s = Settings()
+    s.mode = "paper"
+    s.db_path = str(tmp_path / "x.sqlite3")
+    ds = _ds()
+    from backtest.market_replay import ReplayMarket
+    from core.clock import SimClock
+    clock = SimClock(datetime(2026, 12, 4, 9, 0, tzinfo=KST), manual=True)
+    e = Engine(s, clock=clock, md=ReplayMarket(ds, clock))
+    assert e.risk.manual_pause is False and not e.interactive
+    e.db.close()
+
