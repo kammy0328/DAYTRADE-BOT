@@ -157,11 +157,21 @@ class Scanner:
     # ------------------------------------------------------------------ 스캔
     async def scan(self) -> list[WatchItem]:
         now = self.clock.now()
-        try:
-            ranks = await self.md.get_rankings("MARKET_TRADING_AMOUNT", 100, True, market=self.s.market)
-        except BrokerError as e:
-            log.warning("랭킹 조회 실패: %s", e)
-            return list(self.watch.values())
+        ranks, seen = [], set()
+        for i, kind in enumerate(self.sc.ranking_kinds or ["MARKET_TRADING_AMOUNT"]):
+            try:
+                got = await self.md.get_rankings(kind, 100, True, market=self.s.market)
+            except BrokerError as e:
+                log.warning("랭킹 조회 실패(%s): %s", kind, e)
+                if i == 0:
+                    return list(self.watch.values())
+                continue
+            for r in got:
+                if r.symbol not in seen:
+                    seen.add(r.symbol)
+                    if i:
+                        r.rank += 100 * i          # 보조 순위에서 온 종목은 뒤 순위로
+                    ranks.append(r)
         unknown = [r.symbol for r in ranks if r.symbol not in self.info]
         if unknown:
             try:

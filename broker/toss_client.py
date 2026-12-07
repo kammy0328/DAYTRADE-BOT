@@ -279,7 +279,9 @@ class TossClient(MarketDataClient, TradingClient):
     async def get_rankings(self, kind: str = "MARKET_TRADING_AMOUNT", count: int = 100,
                            exclude_caution: bool = True, market: str = "KR") -> list[RankingItem]:
         res = await self._request("GET", "/api/v1/rankings", "RANKING", params={
-            "type": kind, "marketCountry": market, "duration": "realtime",
+            "type": kind, "marketCountry": market,
+            # 상승률 순위는 realtime 을 지원하지 않음 → 당일(1d)
+            "duration": "1d" if kind in ("TOP_GAINERS", "TOP_LOSERS") else "realtime",
             "excludeInvestmentCaution": "true" if exclude_caution else "false", "count": count})
         out = []
         for it in (res or {}).get("rankings", []):
@@ -310,6 +312,17 @@ class TossClient(MarketDataClient, TradingClient):
     async def get_price_limits(self, symbol: str):
         res = await self._request("GET", "/api/v1/price-limits", "MARKET_DATA", params={"symbol": symbol})
         return _f(res.get("upperLimitPrice"), 0) or None, _f(res.get("lowerLimitPrice"), 0) or None
+
+    async def get_orderbook(self, symbol: str) -> dict | None:
+        """최우선 매도·매수 호가. {"ask", "bid", "ask_vol", "bid_vol"}"""
+        res = await self._request("GET", "/api/v1/orderbook", "MARKET_DATA", params={"symbol": symbol})
+        asks, bids = (res or {}).get("asks") or [], (res or {}).get("bids") or []
+        if not asks or not bids:
+            return None
+        a = min(asks, key=lambda x: _f(x.get("price")) or 1e18)
+        b = max(bids, key=lambda x: _f(x.get("price")))
+        return {"ask": _f(a.get("price")), "bid": _f(b.get("price")),
+                "ask_vol": _f(a.get("volume")), "bid_vol": _f(b.get("volume"))}
 
     async def get_index_prices(self, symbols: list[str]) -> dict[str, float]:
         res = await self._request("GET", "/api/v1/market-indicators/prices", "MARKET_INDICATOR",

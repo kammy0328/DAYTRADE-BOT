@@ -117,7 +117,10 @@ class ReplayMarket(MarketDataClient):
                 continue
             last = ser.bars[i]["c"]
             out.append([sym, last, pc, ser.cum_amt[i]])
-        out.sort(key=lambda x: x[3], reverse=True)
+        if kind == "TOP_GAINERS":
+            out.sort(key=lambda x: x[1] / x[2], reverse=True)
+        else:
+            out.sort(key=lambda x: x[3], reverse=True)
         return [RankingItem(i + 1, s, last, pc, last / pc - 1, 0.0, amt)
                 for i, (s, last, pc, amt) in enumerate(out[:count])]
 
@@ -248,7 +251,7 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
     res = {"day": day.isoformat(), "trades": trades, "signals": {r["kind"]: r["n"] for r in signals},
            "blocked_detail": blocked, "open_positions": {s: p.qty for s, p in eng.pf.positions.items()},
            "unrealized": eng.pf.unrealized_net(), "kill": eng.risk.kill.__dict__,
-           "regime_lock_seen": eng.regime.lock_reason}
+           "regime_lock_seen": eng.regime.lock_reason, "slip": eng.exec_stats()}
     # 하루 재생이 끝나면 엔진이 띄운 보조 작업(비상손절 동기화, 청산 확인 등)을 정리
     for t in asyncio.all_tasks():
         if t is not asyncio.current_task():
@@ -270,6 +273,7 @@ async def run_replay(settings_factory, ds: ReplayDataset, days: list[date], unti
         rep["signals"] = r["signals"]
         rep["open_positions"] = r["open_positions"]
         rep["kill"] = r["kill"]["active"]
+        rep["slip"] = r.get("slip")
         per_day.append(rep)
         all_trades.extend(r["trades"])
         progress(f"{d} 거래 {rep['trades']}회 순손익 {rep['net']:+,.0f}원 ({rep['net_pct']*100:+.2f}%)"

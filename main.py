@@ -76,6 +76,50 @@ def setup_logging(settings) -> None:
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 
 
+class KeepAwake:
+    """Windows: 봇이 도는 동안 절전 모드로 들어가지 않게 한다 (화면은 꺼져도 됨)."""
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+
+    def on(self) -> None:
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(self.ES_CONTINUOUS | self.ES_SYSTEM_REQUIRED)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def off(self) -> None:
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(self.ES_CONTINUOUS)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def watch_sleep_resume(engines: dict, client, period: float = 5.0, gap: float = 60.0) -> None:
+    """PC 가 절전·최대 절전에서 깨어나면 (시간이 크게 건너뜀) 실시간 연결을 다시 맺고 잔고를 다시 맞춘다."""
+    import time
+    last = time.time()
+    while True:
+        await asyncio.sleep(period)
+        now = time.time()
+        jumped = now - last - period
+        last = now
+        if jumped < gap:
+            continue
+        msg = f"PC 가 약 {int(jumped // 60)}분 멈췄다가 다시 깨어났습니다. 실시간 연결과 잔고를 다시 확인합니다."
+        logging.getLogger("main").warning(msg)
+        if client is not None and hasattr(client, "force_reconnect"):
+            client.force_reconnect("절전 복귀")
+        for e in engines.values():
+            e._alert("WAKE", msg)
+            try:
+                await e.rec.run()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 async def check_public_ip(allowed: str) -> str:
     """토스에 등록한 허용 IP 와 지금 PC 의 공인 IP 비교. 다르면 경고 문구 반환 (신규 진입 일시정지)."""
     if not allowed:
@@ -158,7 +202,19 @@ class Runner:
             await e.start()
             if ip_note:
                 e.status_msg = ip_note
+        from notify.telegram_control import TelegramControl
+        sec = next(iter(self.settings_by_market.values())).secrets
+        tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
+        if tg.enabled and mode in ("paper", "live"):
+            tg.start()
+            await tg.reply("단타봇이 시작됐습니다. /help 로 원격 명령을 볼 수 있습니다.\n" + tg.status_text())
+        keep = KeepAwake()
+        keep.on()
+        wake = asyncio.create_task(watch_sleep_resume(self.engines, shared))
         await self._stop_evt.wait()
+        wake.cancel()
+        keep.off()
+        await tg.stop()
         for e in self.engines.values():
             await e.stop()
         if shared is not None:

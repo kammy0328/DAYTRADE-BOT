@@ -6,7 +6,7 @@ python -m pip install -r requirements.txt pyinstaller || exit /b 1
 python -m pytest -q || (echo 테스트 실패로 빌드를 중단합니다 & exit /b 1)
 pyinstaller --noconfirm --clean --windowed --name DaytradeBot ^
   --add-data "ui\static;ui\static" ^
-  --collect-submodules webview ^
+  --collect-submodules webview --collect-data tzdata ^
   --distpath dist --workpath build\out main.py || exit /b 1
 if not exist dist\DaytradeBot\.env.example copy .env.example dist\DaytradeBot\.env.example > nul
 echo.

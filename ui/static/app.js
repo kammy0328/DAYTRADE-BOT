@@ -96,7 +96,7 @@
     const au = $("#auto");
     if (s.auto) {
       au.textContent = s.auto.tuning ? "자동 판단 중…" : (s.auto.trade ? `자동: ${s.auto.label}` : "자동: 오늘은 관망");
-      au.title = s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략";
+      au.title = (s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략") + (s.auto.compare ? `\n\n실제 vs 리플레이\n${s.auto.compare}` : "");
       au.classList.toggle("busy", !!s.auto.tuning);
     }
     const notes = [];

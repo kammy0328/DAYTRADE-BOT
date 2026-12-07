@@ -107,6 +107,12 @@ class Engine:
         self.om.on_exit_filled = lambda sym: self._schedule_cat_sync(sym)
         self.om.on_position_closed = self._on_position_closed
         self.om.on_alert = self._alert
+        self.om.on_slippage = self._on_slippage
+        if isinstance(self.md, TossClient):
+            self.om.get_book = self.md.get_orderbook
+        self._slip: dict[str, list[float]] = {}
+        self._today_pick = settings.wf_pick or "mom_base"
+        self.last_compare = ""
         self.rec.on_alert = self._alert
 
         # 사용자 킬스위치는 해제할 때까지 재시작·날짜가 바뀌어도 유지
@@ -162,6 +168,42 @@ class Engine:
         self.notifier.fire(kind, msg, throttle_s=60)
 
     # ------------------------------------------------------------------ 시작/종료
+    # ------------------------------------------------------------------ 체결 품질
+    def _on_slippage(self, purpose: str, ticks: float, bps: float, qty: int) -> None:
+        a = self._slip.setdefault(purpose, [0.0, 0.0, 0])
+        a[0] += ticks
+        a[1] += bps
+        a[2] += 1
+
+    def exec_stats(self) -> dict:
+        out = {}
+        for k in ("ENTRY", "EXIT"):
+            t, b, n = self._slip.get(k, [0.0, 0.0, 0])
+            out[k.lower()] = {"ticks": round(t / n, 2) if n else None, "bps": round(b / n, 1) if n else None, "n": n}
+        return out
+
+    def _compare(self, day: str, pick: str, pct: float, n: int, slip: dict) -> None:
+        """오늘 실제 결과와 같은 날 리플레이를 비교해 알림 (백테스트를 믿어도 되는지 매일 확인)."""
+        try:
+            rep = self.tuner.compare_today(day, pick, pct, n, slip, self.mode == "live")
+        except Exception as e:  # noqa: BLE001
+            self.log("warn", f"실제·리플레이 비교 실패: {e}")
+            return
+        if not rep:
+            return
+
+        def sl(d):
+            parts = [f"{k_ko} {d[k]['ticks']:+.1f}틱" for k, k_ko in (("entry", "진입"), ("exit", "청산"))
+                     if d and d.get(k) and d[k].get("ticks") is not None]
+            return " / ".join(parts) or "체결 없음"
+        txt = (f"{day} 실제 {rep['actual_pct'] * 100:+.2f}% ({rep['actual_trades']}회) · "
+               f"같은 날 리플레이 {rep['replay_pct'] * 100:+.2f}% ({rep['replay_trades'] or 0}회) · "
+               f"차이 {rep['gap'] * 100:+.2f}%p\n체결 불리함: 실제 {sl(rep['live_slip'])}, 리플레이 {sl(rep['replay_slip'])}"
+               + (f"\n리플레이 체결 보정 {rep['penalty_ticks']}틱 적용 중" if rep.get("penalty_ticks") else ""))
+        self.last_compare = txt
+        self.log("info", "실제 vs 리플레이: " + txt.replace("\n", " · "))
+        self.notifier.fire("COMPARE", "실제 vs 리플레이\n" + txt, 0)
+
     def _apply_auto_hold(self) -> None:
         if not self.s.wf_trade:
             self.risk.auto_hold = "자동 판단: 최근 성적이 모든 전략에서 기준 미달이라 오늘은 관망"
@@ -183,12 +225,18 @@ class Engine:
         self._tick_strategy = getattr(self.strategy, "tick_driven", False)
         self._apply_auto_hold()
         self._profile_dirty = False
+        if not self._is_market_hours():
+            self._today_pick = self.s.wf_pick or "mom_base"
         self.log("info", f"자동 판단 적용: {self.auto_label()}")
 
     def _maybe_start_tune(self, reason: str) -> None:
         if self.tuner is None or (self._tune_task and not self._tune_task.done()):
             return
         self._tuned_day = self.day.isoformat()
+        traded_day = self.day.isoformat() if reason == "장 마감" and self.s.wf_trade else None
+        traded_pick = self._today_pick
+        actual = (self.pf.daily_pnl() / self.risk.capital if self.risk.capital else 0.0, len(self.pf.trades),
+                  self.exec_stats())
 
         async def go():
             self.log("info", f"자동 판단 시작 ({reason}): 후보 전략을 최근 거래일로 다시 비교합니다")
@@ -201,6 +249,8 @@ class Engine:
             self.log("info", self.tuner.status)
             if res.get("ranking"):
                 self.log("info", "최근 성적: " + ", ".join(f"{n} {v:+.2f}%" for n, v in res["ranking"]))
+            if traded_day:
+                self._compare(traded_day, traded_pick, *actual)
             self._profile_dirty = True
             if not self.pf.positions and not self._is_market_hours():
                 self.reload_profile()
@@ -607,8 +657,10 @@ class Engine:
         self.risk.safe_mode = ""
         self._kill_handled = self._liq_started = self._deadline_forced = False
         self.log("info", f"새 거래일 {self.day.isoformat()}")
+        self._slip = {}
         if self._profile_dirty and not self.pf.positions:
             self.reload_profile()
+        self._today_pick = self.s.wf_pick or "mom_base"
 
     async def _start_liquidation(self) -> None:
         self._liq_started = True
@@ -792,7 +844,7 @@ class Engine:
             "auto": {"label": self.auto_label(), "trade": self.s.wf_trade,
                      "tuning": bool(self._tune_task and not self._tune_task.done()),
                      "status": self.tuner.status if self.tuner else "데모 모드는 기본 전략으로 움직입니다",
-                     "pending": self._profile_dirty},
+                     "pending": self._profile_dirty, "compare": self.last_compare},
             "trades_today": len(self.pf.trades),
         }
         if not light:

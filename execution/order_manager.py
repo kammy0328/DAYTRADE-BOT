@@ -20,7 +20,7 @@ from broker.base_client import BrokerError, TradingClient
 from core.models import (BROKER_STATUS_MAP, BrokerOrderUpdate, EntrySignal, ExitReason, Order, OrderState,
                          OrderType, Purpose, Side, new_client_id)
 from core.market import fmt_money, fmt_px, market_of
-from core.ticks import add_ticks
+from core.ticks import add_ticks, tick_size
 from execution.portfolio import Portfolio
 from execution.risk_manager import RiskManager
 
@@ -61,6 +61,10 @@ class OrderManager:
         self._last_update: dict[str, datetime] = {}
         self._stop_for: dict[str, float] = {}       # client_id -> 진입 시 계산한 손절가
         self._signal_px: dict[str, float] = {}
+        self._exit_ref: dict[str, float] = {}       # 청산 결정 순간 가격 (슬리피지 측정용)
+        self.on_slippage = None                     # (purpose, ticks, bps) → 엔진이 하루 통계로 모음
+        self.get_book = None                        # async (symbol) -> {"ask","bid"} | None (실시간 모드만)
+        self.spread_skips = 0
         self.on_position_closed = None              # callback(symbol)
         self.on_entry_filled = None                 # callback(symbol, position)
         self.on_exit_filled = None                  # callback(symbol)
@@ -99,6 +103,19 @@ class OrderManager:
                 return None
             last = self.last_price(sym) or sig.price
             price = add_ticks(last, self.s.strategy.entry_offset_ticks, self.sec_type(sym))
+            book = await self._book(sym)
+            if book:
+                ask, bid = book["ask"], book["bid"]
+                mid = (ask + bid) / 2
+                if mid > 0 and (ask - bid) / mid > self.ex.max_spread_pct:
+                    self.spread_skips += 1
+                    self._log("info", f"{self.name_of(sym)} 호가 차이 {(ask - bid) / mid * 100:.2f}% 로 넓어 진입 안 함")
+                    return None
+                cap = sig.price * (1 + self.s.strategy.max_vwap_extension / 3)
+                if ask > cap:
+                    self._log("info", f"{self.name_of(sym)} 매도호가 {fmt_px(sym, ask)} 가 신호가보다 너무 높아 진입 안 함")
+                    return None
+                price = ask                             # 최우선 매도호가 지정가 (바로 체결, 추가 틱 안 냄)
             o = Order(new_client_id("en"), sym, Side.BUY, qty, OrderType.LIMIT, float(price), Purpose.ENTRY,
                       self.clock.now())
             self._register(o)
@@ -139,6 +156,7 @@ class OrderManager:
                 otype, price = OrderType.LIMIT, float(add_ticks(last, 0, self.sec_type(symbol)))
             o = Order(new_client_id("ex"), symbol, Side.SELL, qty, otype, price, Purpose.EXIT, self.clock.now(),
                       exit_reason=reason)
+            self._exit_ref[o.client_id] = float(self.last_price(symbol) or pos.last_price or pos.avg_price)
             pos.exiting = True
             self._register(o)
             await self._place(o)
@@ -314,6 +332,7 @@ class OrderManager:
         o.tax += tax
         if o.state in (OrderState.OPEN, OrderState.PENDING_SUBMIT):
             o.state = OrderState.PARTIALLY_FILLED if o.filled_qty < o.qty else OrderState.FILLED
+        self._measure_slippage(o, dq, price)
         if o.purpose == Purpose.ENTRY:
             first = o.symbol not in self.pf.positions
             pos = self.pf.apply_entry_fill(o.symbol, self.name_of(o.symbol), dq, price, comm, now,
@@ -399,6 +418,29 @@ class OrderManager:
         self._handle_foreign(u, force=True)
 
     # ------------------------------------------------------------------ 주기 관리
+    async def _book(self, sym: str) -> dict | None:
+        if not (self.get_book and self.ex.use_orderbook):
+            return None
+        try:
+            b = await asyncio.wait_for(self.get_book(sym), timeout=1.0)
+        except Exception:  # noqa: BLE001 — 호가를 못 받으면 기존 방식(현재가+N틱)
+            return None
+        return b if b and b.get("ask") and b.get("bid") and b["ask"] >= b["bid"] else None
+
+    def _measure_slippage(self, o: Order, dq: int, price: float) -> None:
+        """체결가가 판단 순간 가격보다 얼마나 불리했는지 (틱, bp). 양수 = 불리."""
+        if not self.on_slippage:
+            return
+        ref = self._signal_px.get(o.client_id) if o.purpose == Purpose.ENTRY else self._exit_ref.get(o.client_id)
+        if not ref:
+            return
+        diff = (price - ref) if o.purpose == Purpose.ENTRY else (ref - price)
+        t = tick_size(ref, self.sec_type(o.symbol)) or 1
+        try:
+            self.on_slippage(o.purpose.value, diff / t, diff / ref * 1e4, dq)
+        except Exception:  # noqa: BLE001
+            pass
+
     async def manage(self) -> None:
         now = self.clock.now()
         for o in list(self.active_orders()):

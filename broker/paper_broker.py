@@ -65,6 +65,7 @@ class PaperBroker(TradingClient):
         self.commission_rate = settings.risk.commission_rate
         self.tax_rate = settings.risk.sell_tax_rate
         self.slip = settings.risk.slippage_ticks
+        self._risk = settings.risk
         self.orders: dict[str, _PO] = {}
         self.holdings: dict[str, _Hold] = {}
         self.last: dict[str, float] = {}
@@ -119,6 +120,9 @@ class PaperBroker(TradingClient):
                     elif t.price == lim:
                         px, q = lim, min(po.remaining, max(1, avail // 2))
             po.fresh = False
+            pen = int(getattr(self._risk, "fill_penalty_ticks", 0) or 0)
+            if px and pen:
+                px = add_ticks(px, pen if po.side == Side.BUY else -pen, sec_of(t.symbol))
             if px and q > 0:
                 if po.order_type != OrderType.MARKET:
                     avail -= q

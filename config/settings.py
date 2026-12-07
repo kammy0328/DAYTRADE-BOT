@@ -99,6 +99,8 @@ class ScannerSettings:
     change_max: float = 0.12          # +12%
     overheat_block: float = 0.22      # +22% 이상 추격 금지
     min_rvol: float = 3.0             # 2026-11-30~12-07 실데이터 리플레이: 2.0 대비 거래 수↓, 비용 부담↓
+    # 후보 종목을 가져올 순위 (여러 개면 합침). 미국은 거래대금 상위가 대형주뿐이라 상승률 상위를 더함
+    ranking_kinds: list = field(default_factory=lambda: ["MARKET_TRADING_AMOUNT"])
     allow_etf: bool = False
     allow_preferred: bool = False
     exclude_symbols: list = field(default_factory=list)  # 장기 보유 종목 등 봇이 건드리지 않을 종목
@@ -187,6 +189,7 @@ class RiskSettings:
     commission_rate: float = 0.00015
     sell_tax_rate: float = 0.002      # 증권거래세(+농특세) — 실제 세율 확인 후 설정
     slippage_ticks: int = 1           # 페이퍼 체결 시 시장가 슬리피지
+    fill_penalty_ticks: int = 0       # 페이퍼·리플레이 체결을 이만큼 불리하게 (실거래 체결 측정으로 자동 보정)
 
 
 @dataclass
@@ -199,6 +202,8 @@ class ExecutionSettings:
     order_poll_s: float = 2.0         # WS 이벤트 누락 대비 상세 조회
     reconcile_interval_s: int = 15
     mismatch_safe_mode: bool = True
+    use_orderbook: bool = True        # 진입 직전 호가 조회: 최우선 매도호가로 지정가, 스프레드 넓으면 진입 포기
+    max_spread_pct: float = 0.004     # 매도·매수 호가 차이가 중간가의 이 비율보다 크면 진입 안 함
 
 
 @dataclass
@@ -375,6 +380,12 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
     # 전략·청산 값은 자동 판단(active_params)이 정한다. 예전 화면 설정(user_settings.json)은 더 이상 적용하지 않음
     if not _apply_active_params(s):
         s.apply_strategy_preset()
+    # 실거래 체결 측정으로 보정한 페이퍼·리플레이 체결 불리함 (틱)
+    try:
+        calib = json.loads((DATA_DIR / f"exec_calib_{s.market.lower()}.json").read_text(encoding="utf-8"))
+        s.risk.fill_penalty_ticks = int(calib.get("penalty_ticks", 0))
+    except (OSError, ValueError):
+        pass
     if s.mode not in ("demo", "paper", "live"):
         raise ValueError(f"알 수 없는 모드: {s.mode}")
     return s

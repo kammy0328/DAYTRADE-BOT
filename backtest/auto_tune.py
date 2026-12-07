@@ -58,18 +58,74 @@ class AutoTuner:
         self._build = dataset_builder        # 테스트에서 가짜 데이터셋 주입
 
     # ------------------------------------------------------------------ 성적표
-    def load(self) -> dict[str, dict[str, float]]:
+    def _read(self) -> dict:
         try:
-            return json.loads(self.path.read_text(encoding="utf-8")).get("matrix", {})
+            return json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
 
-    def save(self, mat: dict) -> None:
+    def load(self) -> dict[str, dict[str, float]]:
+        return self._read().get("matrix", {})
+
+    def save(self, mat: dict, detail: dict | None = None, penalty: int | None = None) -> None:
+        body = self._read()
+        detail = detail if detail is not None else body.get("detail", {})
         keys = sorted({d for row in mat.values() for d in row})[-KEEP_DAYS:]
         keep = set(keys)
         mat = {k: {d: v for d, v in row.items() if d in keep} for k, row in mat.items()}
+        detail = {k: {d: v for d, v in row.items() if d in keep} for k, row in detail.items()}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"market": self.market, "matrix": mat}, ensure_ascii=False), encoding="utf-8")
+        self.path.write_text(json.dumps({"market": self.market, "penalty": penalty if penalty is not None
+                                         else body.get("penalty", 0), "matrix": mat, "detail": detail},
+                                        ensure_ascii=False), encoding="utf-8")
+
+    # ------------------------------------------------------------------ 체결 보정
+    @property
+    def calib_path(self):
+        return DATA_DIR / f"exec_calib_{self.market.lower()}.json"
+
+    def penalty_ticks(self) -> int:
+        try:
+            return int(json.loads(self.calib_path.read_text(encoding="utf-8")).get("penalty_ticks", 0))
+        except (OSError, ValueError):
+            return 0
+
+    def compare_today(self, day: str, pick: str | None, actual_pct: float, actual_trades: int,
+                      live_slip: dict, live: bool) -> dict | None:
+        """오늘 실제(페이퍼/실거래) 결과 vs 같은 날 리플레이. 실거래면 체결 차이로 리플레이 보정값을 갱신."""
+        name = pick or DEFAULT
+        body = self._read()
+        ret = body.get("matrix", {}).get(name, {}).get(day)
+        if ret is None:
+            return None
+        det = body.get("detail", {}).get(name, {}).get(day) or {}
+        rep = {"day": day, "pick": name, "label": label(name), "actual_pct": round(actual_pct, 5),
+               "replay_pct": round(ret, 5), "gap": round(actual_pct - ret, 5), "actual_trades": actual_trades,
+               "replay_trades": det.get("trades"), "live_slip": live_slip, "replay_slip": det.get("slip"),
+               "mode": "live" if live else "paper", "pen_used": int(body.get("penalty", 0))}
+        try:
+            hist = json.loads(self.calib_path.read_text(encoding="utf-8")).get("history", [])
+        except (OSError, ValueError):
+            hist = []
+        hist = [h for h in hist if h.get("day") != day] + [rep]
+        hist = hist[-60:]
+        pen = self.penalty_ticks()
+        need = []      # 리플레이가 실제만큼 불리하려면 필요한 틱 = 그때 쓰던 보정 + (실제 - 리플레이)
+        for h in hist:
+            if h.get("mode") != "live":
+                continue
+            ls, rs = h.get("live_slip") or {}, h.get("replay_slip") or {}
+            for k in ("entry", "exit"):
+                a, b = (ls.get(k) or {}).get("ticks"), (rs.get(k) or {}).get("ticks")
+                if a is not None and b is not None:
+                    need.append(h.get("pen_used", 0) + a - b)
+        if len(need) >= 10:                      # 실거래 체결 비교가 10건 이상 쌓이면 보정
+            pen = max(0, min(5, round(sum(need) / len(need))))
+        self.calib_path.parent.mkdir(parents=True, exist_ok=True)
+        self.calib_path.write_text(json.dumps({"market": self.market, "penalty_ticks": pen, "history": hist},
+                                              ensure_ascii=False), encoding="utf-8")
+        rep["penalty_ticks"] = pen
+        return rep
 
     # ------------------------------------------------------------------ 실행
     async def _dataset(self, n_days: int):
@@ -82,7 +138,11 @@ class AutoTuner:
     async def run(self) -> dict:
         self.running = True
         try:
-            mat = self.load()
+            body = self._read()
+            pen = self.penalty_ticks()
+            mat, detail = body.get("matrix", {}), body.get("detail", {})
+            if body and body.get("penalty", 0) != pen:      # 체결 보정값이 바뀌면 성적표를 새로 계산
+                mat, detail = {}, {}
             cands = candidates(self.market)
             have = sorted({d for row in mat.values() for d in row})
             n = MIN_DAYS + 2 if len(have) < MIN_DAYS else 3
@@ -95,10 +155,16 @@ class AutoTuner:
                 if not todo:
                     continue
                 self.status = f"전략 비교 중 {i + 1}/{len(cands)} · {label(name)}"
-                per_day = await asyncio.to_thread(_replay_blocking, self.market, ov, ds, todo)
-                for d, ret in per_day.items():
-                    row[d] = ret
-                self.save(mat)
+                ov2 = {**ov, "risk.fill_penalty_ticks": pen} if pen else ov
+                per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, todo)
+                drow = detail.setdefault(name, {})
+                for d, v in per_day.items():
+                    if isinstance(v, dict):
+                        row[d] = v["ret"]
+                        drow[d] = {"trades": v.get("trades"), "slip": v.get("slip")}
+                    else:
+                        row[d] = v
+                self.save(mat, detail, pen)
             mat = {k: v for k, v in self.load().items() if k in cands}
             return self.decide(mat)
         finally:
@@ -138,5 +204,5 @@ def _replay_blocking(market: str, ov: dict, ds, days: list[date]) -> dict[str, f
 
     async def go():
         r = await run_replay(lambda: make_settings(market, ov), ds, days, progress=lambda *_: None)
-        return {x["day"]: x["net_pct"] for x in r["per_day"]}
+        return {x["day"]: {"ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip")} for x in r["per_day"]}
     return asyncio.run(go())

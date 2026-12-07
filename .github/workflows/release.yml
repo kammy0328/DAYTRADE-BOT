@@ -1,0 +1,54 @@
+name: release
+
+# GitHub 에서 릴리스를 발행하면 Windows 에서 테스트 → exe 빌드 → zip 을 릴리스에 첨부
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Test
+        run: python -m pytest -q
+      - name: Build exe
+        run: |
+          pyinstaller --noconfirm --clean --windowed --name DaytradeBot `
+            --add-data "ui\static;ui\static" `
+            --collect-submodules webview --collect-data tzdata `
+            --distpath dist --workpath build\out main.py
+          Copy-Item .env.example dist\DaytradeBot\.env.example
+          Copy-Item README.md dist\DaytradeBot\README.md
+          New-Item -ItemType Directory -Force dist\DaytradeBot\tools | Out-Null
+          Copy-Item tools\*.bat dist\DaytradeBot\tools\
+      - name: Zip
+        id: zip
+        run: |
+          $tag = if ("${{ github.event.release.tag_name }}") { "${{ github.event.release.tag_name }}" } else { "dev" }
+          $name = "DaytradeBot-$tag-windows.zip"
+          Compress-Archive -Path dist\DaytradeBot\* -DestinationPath $name
+          "name=$name" >> $env:GITHUB_OUTPUT
+      - name: Upload to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ steps.zip.outputs.name }}" --clobber
+      - name: Keep artifact (manual run)
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DaytradeBot-windows
+          path: ${{ steps.zip.outputs.name }}
