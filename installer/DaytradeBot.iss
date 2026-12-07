@@ -51,5 +51,5 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [Run]
-; 설치·업데이트가 끝나면 다시 켠다 (조용한 업데이트 설치에서도 실행됨)
-Filename: "{app}\{#MyAppExe}"; Description: "단타봇 실행"; Flags: nowait postinstall
+; 직접 설치할 때만 마지막 화면에서 실행. 앱 안 업데이트(조용한 설치)는 업데이트 배치가 다시 켠다 (두 번 켜지지 않게)
+Filename: "{app}\{#MyAppExe}"; Description: "단타봇 실행"; Flags: nowait postinstall skipifsilent

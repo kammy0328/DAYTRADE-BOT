@@ -203,6 +203,28 @@ async def check_public_ip(allowed: str) -> str:
 MODE_KO = {"demo": "데모", "paper": "페이퍼", "live": "실거래"}
 
 
+def already_running(port: int) -> bool:
+    """같은 포트에 단타봇이 이미 떠 있으면 True (두 번 실행 방지)."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def notify_already_running() -> None:
+    msg = "단타봇이 이미 실행 중입니다. 작업 표시줄에서 창을 찾아 주세요."
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, msg, "단타봇", 0x40)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    print(msg)
+
+
 def migrate_legacy_data() -> None:
     """예전 버전은 exe 옆 data 폴더와 .env 에 저장했다. 사용자 폴더에 키가 없으면 한 번 옮겨 온다."""
     if not getattr(sys, "frozen", False) or (DATA_DIR / "vault.bin").exists():
@@ -473,6 +495,16 @@ class Runner:
             self.loop.call_soon_threadsafe(self._stop_evt.set)
 
     def run(self) -> None:
+        if getattr(sys, "frozen", False):
+            # 업데이트 직후엔 이전 창이 완전히 닫힐 때까지 잠깐 기다렸다가 확인
+            import time as _t
+            for _ in range(10):
+                if not already_running(self.settings.ui_port):
+                    break
+                _t.sleep(1)
+            else:
+                notify_already_running()
+                return
         t = threading.Thread(target=self._thread, name="engine", daemon=True)
         t.start()
         self.ready.wait(30)

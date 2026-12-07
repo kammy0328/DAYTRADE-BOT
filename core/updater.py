@@ -110,12 +110,32 @@ class Updater:
         self.state, self.progress = "ready", 1.0
         return dest
 
+    def write_script(self, setup: Path, app_exe: Path) -> Path:
+        """업데이트용 배치 파일: 프로그램이 꺼질 때까지 잠깐 기다림 → 조용히 설치 → 설치가 끝나면 다시 실행."""
+        bat = setup.with_name("run_update.bat")
+        log_path = setup.with_suffix(".log")
+        bat.write_text("\r\n".join([
+            "@echo off",
+            "chcp 65001 >nul",
+            "ping -n 4 127.0.0.1 >nul",
+            f'"{setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{log_path}"',
+            "ping -n 2 127.0.0.1 >nul",
+            f'start "" "{app_exe}"',
+            "",
+        ]), encoding="utf-8")
+        return bat
+
     def launch(self, setup: Path) -> None:
-        """프로그램이 꺼질 시간을 3초 준 뒤 조용히 설치 → 설치가 끝나면 설치 파일이 프로그램을 다시 켠다."""
+        """배치 파일을 창 없이 따로 실행하고 (프로그램은 바로 종료), 설치가 끝나면 배치가 프로그램을 다시 켠다."""
         if not self.installable:
             raise RuntimeError("설치형(Windows exe)에서만 자동 설치할 수 있습니다")
-        cmd = (f'ping -n 4 127.0.0.1 >nul & "{setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART '
-               f'/CLOSEAPPLICATIONS /LOG="{setup.with_suffix(".log")}"')
-        flags = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
-        subprocess.Popen(["cmd", "/c", cmd], creationflags=flags, close_fds=True)
+        bat = self.write_script(setup, Path(sys.executable))
+        # 한 문자열 명령에 따옴표를 겹쳐 넣으면 cmd 가 해석을 못 해 설치가 안 되던 문제 → 배치 파일 경로만 넘긴다
+        flags = 0x00000200 | 0x08000000                 # NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        try:      # 작업 개체 안에서 실행 중이면 프로그램이 꺼질 때 같이 꺼지지 않게 빠져나온다
+            subprocess.Popen(["cmd.exe", "/c", str(bat)], creationflags=flags | 0x01000000, close_fds=True,
+                             cwd=str(bat.parent))
+        except OSError:
+            subprocess.Popen(["cmd.exe", "/c", str(bat)], creationflags=flags, close_fds=True,
+                             cwd=str(bat.parent))
         self.state = "installing"

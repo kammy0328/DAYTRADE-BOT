@@ -93,3 +93,15 @@ def test_engine_restores_logs_and_last_watch(settings):
         assert snap["watch_at"] and snap["watch"][0]["stale"]
     assert "history" in snap
     e2.db.close()
+
+
+def test_update_script_installs_silently_then_relaunches(tmp_path):
+    from pathlib import Path
+    setup = tmp_path / "DaytradeBot-Setup-1.1.18.exe"
+    setup.write_bytes(b"MZ")
+    bat = up.Updater().write_script(setup, Path(r"C:\Apps\DaytradeBot\DaytradeBot.exe"))
+    lines = bat.read_text(encoding="utf-8").splitlines()
+    i_setup = next(i for i, l in enumerate(lines) if "/VERYSILENT" in l)
+    i_start = next(i for i, l in enumerate(lines) if l.startswith('start ""'))
+    assert i_setup < i_start and '"' + str(setup) + '"' in lines[i_setup]
+    assert "\\\\" not in lines[i_setup]          # 따옴표를 이스케이프하지 않음 (cmd 해석 오류 원인)
