@@ -548,7 +548,62 @@
     ws.onclose = () => { setTimeout(connect, Math.min(5000, 500 * 2 ** retry++)); };
   }
 
+  // ------------------------------------------------------------ 시작 잠금
+  async function postJSON(url, body) {
+    const r = await fetch(`${url}?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return r.json();
+  }
+  async function unlockFlow() {
+    const st = await fetch(`/api/auth/status?t=${T}`).then((r) => r.json());
+    if (st.state === "unlocked") return;
+    const lock = $("#lock");
+    lock.hidden = false;
+    await new Promise((resolve) => {
+      if (st.state === "setup") {
+        const f = $("#setupForm"); f.hidden = false;
+        if (st.env_keys && st.env_keys.length) {
+          const n = $("#envNote"); n.hidden = false;
+          n.textContent = `.env 에 있는 키(${st.env_keys.join(", ")})를 암호화해 옮기고 .env 에서는 지웁니다. 아래 칸은 비워 둬도 됩니다.`;
+        }
+        if (st.mode === "demo") f.querySelector("[name=client_id]").placeholder = "데모 모드는 비워 둬도 됩니다";
+        f.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = Object.fromEntries(new FormData(f).entries());
+          const { password, password2, ...fields } = fd;
+          $("#setupBtn").disabled = true; $("#setupMsg").textContent = "암호화하는 중…";
+          const r = await postJSON("/api/auth/setup", { password, password2, fields });
+          $("#setupBtn").disabled = false;
+          if (r.ok) { f.hidden = true; resolve(); }
+          else { $("#setupMsg").textContent = r.msg; f.classList.remove("shake"); void f.offsetWidth; f.classList.add("shake"); }
+        });
+      } else {
+        const f = $("#unlockForm"); f.hidden = false;
+        if (st.lock_s > 0) $("#unlockMsg").textContent = `암호를 여러 번 틀려 잠겼습니다. ${st.lock_s}초 후 다시 시도하세요`;
+        setTimeout(() => $("#unlockPw").focus(), 50);
+        f.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          $("#unlockBtn").disabled = true; $("#unlockMsg").textContent = "";
+          const r = await postJSON("/api/auth/unlock", { password: $("#unlockPw").value });
+          $("#unlockBtn").disabled = false;
+          if (r.ok) { f.hidden = true; resolve(); return; }
+          $("#unlockPw").value = "";
+          $("#unlockMsg").textContent = r.msg + (r.fails && !r.lock_s ? ` (${r.fails}회 실패, 5회면 잠깁니다)` : "");
+          f.classList.remove("shake"); void f.offsetWidth; f.classList.add("shake");
+        });
+      }
+    });
+    $("#startingCard").hidden = false;
+    for (let i = 0; i < 120; i++) {
+      const m = await fetch(`/api/markets?t=${T}`).then((r) => (r.ok ? r.json() : []));
+      if (m.length) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    lock.classList.add("leaving");
+    setTimeout(() => { lock.hidden = true; }, 500);
+  }
+
   async function boot() {
+    await unlockFlow();
     initChart();
     S.markets = await fetch(`/api/markets?t=${T}`).then((r) => r.json());
     // 장이 열려 있는 시장을 먼저 보여준다

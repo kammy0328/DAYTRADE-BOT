@@ -26,17 +26,81 @@ def _dumps(o) -> str:
     return json.dumps(o, ensure_ascii=False, default=str)
 
 
+class Gate:
+    """시작 암호 잠금. 잠금 해제 전에는 엔진을 만들지 않고, API 는 423 을 돌려준다."""
+
+    def __init__(self, vault=None, env_path: Path | None = None, mode: str = "demo"):
+        self.vault = vault
+        self.env_path = env_path
+        self.mode = mode
+        self.secrets: dict | None = None if vault is not None else {}
+        self._evt = asyncio.Event()
+        if vault is None:
+            self._evt.set()
+
+    @property
+    def unlocked(self) -> bool:
+        return self.secrets is not None
+
+    def status(self) -> dict:
+        if self.unlocked:
+            return {"state": "unlocked"}
+        from core.vault import env_secrets
+        env = env_secrets(self.env_path) if self.env_path else {}
+        return {"state": "locked" if self.vault.exists() else "setup", "mode": self.mode,
+                "lock_s": round(self.vault.locked_for()), "fails": self.vault.failures(),
+                "env_keys": sorted(env)}
+
+    async def wait(self) -> dict:
+        await self._evt.wait()
+        return self.secrets or {}
+
+    async def setup(self, password: str, fields: dict) -> dict:
+        from core.vault import FIELDS, env_secrets, scrub_env
+        if self.vault.exists():
+            return {"ok": False, "msg": "이미 암호가 설정돼 있습니다"}
+        data = env_secrets(self.env_path) if self.env_path else {}
+        data.update({k: str(v).strip() for k, v in fields.items() if k in FIELDS and str(v or "").strip()})
+        if self.mode in ("paper", "live") and not (data.get("client_id") and data.get("client_secret")):
+            return {"ok": False, "msg": "토스 Client ID 와 Client Secret 을 입력하세요"}
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, self.vault.create, password, data)
+        except Exception as e:
+            return {"ok": False, "msg": str(e)}
+        scrubbed = scrub_env(self.env_path) if self.env_path else 0
+        self.secrets = data
+        self._evt.set()
+        return {"ok": True, "scrubbed": scrubbed}
+
+    async def unlock(self, password: str) -> dict:
+        from core.vault import VaultError, VaultLocked
+        try:
+            data = await asyncio.get_running_loop().run_in_executor(None, self.vault.unlock, password)
+        except VaultLocked as e:
+            return {"ok": False, "msg": f"암호를 여러 번 틀려 잠겼습니다. {int(e.seconds)}초 후 다시 시도하세요",
+                    "lock_s": int(e.seconds)}
+        except VaultError as e:
+            return {"ok": False, "msg": str(e), "fails": self.vault.failures(), "lock_s": round(self.vault.locked_for())}
+        self.secrets = data
+        self._evt.set()
+        return {"ok": True}
+
+
 class UIServer:
-    def __init__(self, engines, host: str = "127.0.0.1", port: int = 8765):
-        if not isinstance(engines, dict):
+    def __init__(self, engines=None, host: str = "127.0.0.1", port: int = 8765, gate: Gate | None = None):
+        if engines is not None and not isinstance(engines, dict):
             engines = {engines.market: engines}
-        self.engines: dict = engines
+        self.engines: dict = engines or {}
+        self.gate = gate or Gate()
         self.host = host
         self.port = port
         # 같은 PC의 다른 프로그램이 명령을 보내지 못하도록 세션 토큰 사용
         self.token = secrets.token_urlsafe(16)
-        self.app = web.Application()
+        self.app = web.Application(middlewares=[self._lock_mw])
         self.app.router.add_get("/", self.index)
+        self.app.router.add_get("/api/auth/status", self.auth_status)
+        self.app.router.add_post("/api/auth/setup", self.auth_setup)
+        self.app.router.add_post("/api/auth/unlock", self.auth_unlock)
         self.app.router.add_get("/api/markets", self.markets)
         self.app.router.add_get("/api/snapshot", self.snapshot)
         self.app.router.add_post("/api/cmd", self.cmd)
@@ -58,6 +122,41 @@ class UIServer:
     async def stop(self) -> None:
         if self.runner:
             await self.runner.cleanup()
+
+    def attach(self, engines: dict) -> None:
+        self.engines = engines
+
+    @web.middleware
+    async def _lock_mw(self, req: web.Request, handler):
+        p = req.path
+        if (p.startswith("/api/") and not p.startswith("/api/auth/")) or p == "/ws":
+            if not self._auth(req):
+                return web.Response(status=403)
+            if not self.gate.unlocked:
+                return web.json_response({"locked": True}, status=423)
+            if not self.engines and p != "/api/markets":
+                return web.json_response({"starting": True}, status=503)
+        return await handler(req)
+
+    async def auth_status(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        return web.json_response(self.gate.status())
+
+    async def auth_setup(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        body = await req.json()
+        pw, pw2 = str(body.get("password", "")), str(body.get("password2", ""))
+        if pw != pw2:
+            return web.json_response({"ok": False, "msg": "두 암호가 다릅니다"})
+        return web.json_response(await self.gate.setup(pw, body.get("fields") or {}))
+
+    async def auth_unlock(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        body = await req.json()
+        return web.json_response(await self.gate.unlock(str(body.get("password", ""))))
 
     def _auth(self, req: web.Request) -> bool:
         return req.query.get("t") == self.token or req.headers.get("X-UI-Token") == self.token

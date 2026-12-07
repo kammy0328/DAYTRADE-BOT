@@ -90,6 +90,8 @@ class RiskManager:
             return self.pause_reason
         if phase != Phase.TRADING:
             return f"진입 불가 시간 ({phase.label})"
+        if self.r.daily_profit_lock_pct > 0 and self.pf.daily_pnl() >= self.r.daily_profit_lock_pct * self.capital:
+            return "당일 목표 수익 달성 (신규 진입 중단)"
         if symbol in self.pf.positions:
             return "이미 보유"
         if has_active_order:

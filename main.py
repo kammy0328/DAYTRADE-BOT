@@ -30,9 +30,10 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from broker.toss_client import TossClient  # noqa: E402
-from config.settings import DATA_DIR, load_settings  # noqa: E402
+from config.settings import APP_DIR, DATA_DIR, load_settings  # noqa: E402
+from core.vault import Vault  # noqa: E402
 from engine import Engine  # noqa: E402
-from ui.server import UIServer  # noqa: E402
+from ui.server import Gate, UIServer  # noqa: E402
 
 
 class _Redact(logging.Filter):
@@ -42,6 +43,9 @@ class _Redact(logging.Filter):
         super().__init__()
         self.secrets = [s for s in secrets if s and len(s) >= 6]
 
+    def add(self, secrets) -> None:
+        self.secrets += [s for s in secrets if s and len(s) >= 6 and s not in self.secrets]
+
     def filter(self, record: logging.LogRecord) -> bool:
         msg = record.getMessage()
         for s in self.secrets:
@@ -49,6 +53,9 @@ class _Redact(logging.Filter):
                 msg = msg.replace(s, s[:3] + "***")
                 record.msg, record.args = msg, ()
         return True
+
+
+REDACT = _Redact([])
 
 
 def setup_logging(settings) -> None:
@@ -61,12 +68,31 @@ def setup_logging(settings) -> None:
     fh.setFormatter(fmt)
     sh = logging.StreamHandler()
     sh.setFormatter(fmt)
-    red = _Redact([settings.secrets.client_id, settings.secrets.client_secret,
-                   settings.secrets.telegram_bot_token])
+    red = REDACT
+    red.add([settings.secrets.client_id, settings.secrets.client_secret, settings.secrets.telegram_bot_token])
     for h in (fh, sh):
         h.addFilter(red)
         root.addHandler(h)
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+
+
+async def check_public_ip(allowed: str) -> str:
+    """토스에 등록한 허용 IP 와 지금 PC 의 공인 IP 비교. 다르면 경고 문구 반환 (신규 진입 일시정지)."""
+    if not allowed:
+        return ""
+    import aiohttp
+    for url in ("https://api.ipify.org", "https://checkip.amazonaws.com"):
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as s:
+                async with s.get(url) as r:
+                    ip = (await r.text()).strip()
+            if ip and ip != allowed.strip():
+                return (f"지금 공인 IP({ip})가 토스에 등록한 허용 IP와 다릅니다. "
+                        "WTS > 설정 > Open API > 허용 IP 를 바꾸거나 등록한 네트워크에서 실행하세요. 신규 진입을 멈췄습니다.")
+            return ""
+        except Exception:
+            continue
+    return ""
 
 
 class Runner:
@@ -89,6 +115,27 @@ class Runner:
 
     async def _main(self) -> None:
         mode = self.settings.mode
+        # 1) 잠금 화면부터 띄운다: 시작 암호를 맞혀야 키를 복호화하고 엔진을 만든다
+        gate = Gate(Vault(DATA_DIR), APP_DIR / ".env", mode)
+        self.ui = UIServer(None, port=self.settings.ui_port, gate=gate)
+        await self.ui.start()
+        self.ready.set()
+        self._stop_evt = asyncio.Event()
+        waiter = asyncio.create_task(gate.wait())
+        stopper = asyncio.create_task(self._stop_evt.wait())
+        await asyncio.wait({waiter, stopper}, return_when=asyncio.FIRST_COMPLETED)
+        if not waiter.done():
+            waiter.cancel()
+            await self.ui.stop()
+            return
+        secrets = waiter.result()
+        stopper.cancel()
+        REDACT.add(list(secrets.values()))
+        for s in self.settings_by_market.values():
+            for k in ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id"):
+                if secrets.get(k):
+                    setattr(s.secrets, k, secrets[k])
+        ip_note = await check_public_ip(secrets.get("allowed_ip", "")) if mode in ("paper", "live") else ""
         shared = None
         if mode in ("paper", "live"):
             # 국내·미국 엔진이 공유하는 토스 클라이언트 (실거래면 주문도 이 클라이언트로)
@@ -101,12 +148,16 @@ class Runner:
         if shared is not None:
             kr = self.engines.get("KR")
             shared.limiter._is_peak = kr._is_peak if kr else (lambda: False)
-        self.ui = UIServer(self.engines, port=self.settings.ui_port)
-        await self.ui.start()
+        if ip_note:
+            for e in self.engines.values():
+                e.status_msg = ip_note
+                e.risk.manual_pause = True
+            logging.getLogger("main").warning(ip_note)
+        self.ui.attach(self.engines)
         for e in self.engines.values():
             await e.start()
-        self.ready.set()
-        self._stop_evt = asyncio.Event()
+            if ip_note:
+                e.status_msg = ip_note
         await self._stop_evt.wait()
         for e in self.engines.values():
             await e.stop()

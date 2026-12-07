@@ -8,6 +8,33 @@
 <script>window.UI_TOKEN = "__UI_TOKEN__";</script>
 </head>
 <body class="booting">
+<div class="lock" id="lock" hidden>
+  <form class="lock-card" id="unlockForm" hidden autocomplete="off">
+    <h1>단타봇</h1>
+    <p class="muted">시작 암호를 입력하세요</p>
+    <input type="password" id="unlockPw" class="pin" inputmode="numeric" autocomplete="current-password" aria-label="시작 암호" autofocus>
+    <p class="lock-msg" id="unlockMsg" role="alert"></p>
+    <button class="btn arm wide" id="unlockBtn">잠금 해제</button>
+  </form>
+  <form class="lock-card setup" id="setupForm" hidden autocomplete="off">
+    <h1>처음 설정</h1>
+    <p class="muted">API 키는 이 암호로 암호화해 이 PC 에만 저장합니다. 화면이나 파일에 다시 평문으로 보이지 않습니다.</p>
+    <label>시작 암호<input type="password" name="password" autocomplete="new-password" required></label>
+    <label>암호 확인<input type="password" name="password2" autocomplete="new-password" required></label>
+    <div class="env-note" id="envNote" hidden></div>
+    <label>토스 Client ID<input name="client_id" autocomplete="off" spellcheck="false"></label>
+    <label>토스 Client Secret<input type="password" name="client_secret" autocomplete="off"></label>
+    <label>허용 IP <small>토스에 등록한 공인 IP. 실행 PC 의 IP 와 다르면 매매를 멈춥니다</small><input name="allowed_ip" placeholder="예: 123.45.67.89" autocomplete="off"></label>
+    <details><summary>선택 항목</summary>
+      <label>계좌 번호(accountSeq) <small>비우면 첫 종합매매 계좌</small><input name="account_seq" autocomplete="off"></label>
+      <label>텔레그램 봇 토큰<input type="password" name="telegram_bot_token" autocomplete="off"></label>
+      <label>텔레그램 chat id<input name="telegram_chat_id" autocomplete="off"></label>
+    </details>
+    <p class="lock-msg" id="setupMsg" role="alert"></p>
+    <button class="btn arm wide" id="setupBtn">암호 설정하고 시작</button>
+  </form>
+  <div class="lock-card" id="startingCard" hidden><h1>단타봇</h1><p class="muted">엔진을 시작하는 중입니다</p><div class="bar-loader"></div></div>
+</div>
 <header class="bar">
   <div class="bar-left">
     <span class="mode" id="mode">데모</span>
