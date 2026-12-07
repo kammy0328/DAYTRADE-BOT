@@ -85,7 +85,7 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
 .clock { font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
 .phase { color: var(--ink-2); }
 .chip { padding: 3px 10px; border-radius: 999px; background: var(--raise-2); color: var(--ink-2); font-size: 12px; transition: background .4s, color .4s; }
-.chip.lock { background: rgba(242, 179, 61, .14); color: var(--amber); }
+.chip.rlock { background: rgba(242, 179, 61, .14); color: var(--amber); }
 .conn { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-2); font-size: 12px; }
 .dot { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
 .conn.ok .dot { background: #e8e8e8; }
@@ -391,7 +391,6 @@ body.ready .lower { animation: boot .7s .22s var(--ease) both; }
 .chip.auto { color: var(--ink); }
 .chip.auto.busy { background: linear-gradient(90deg, var(--raise-2) 0%, #2a2a2a 50%, var(--raise-2) 100%); background-size: 200% 100%; animation: sweep 1.6s linear infinite; }
 @keyframes sweep { from { background-position: 200% 0; } to { background-position: 0 0; } }
-#btnHalt.on { background: var(--up); border-color: var(--up); color: #fff; }
 @media (prefers-reduced-motion: reduce) { .chip.auto.busy { animation: none; } }
 
 /* ---------- 모드 전환 ---------- */
@@ -460,3 +459,12 @@ body.windowed .bar { padding-right: 148px; }
 /* 상단 막대 글자는 더블클릭해도 선택되지 않게 */
 .bar, .bar * { -webkit-user-select: none; user-select: none; }
 .ver { white-space: nowrap; }
+
+/* 정지 / 시작 */
+#btnHalt.on { background: #e8e8e8; border-color: #e8e8e8; color: #000; font-weight: 700; }
+
+.keys { display: grid; gap: 6px; margin: 0 0 12px; }
+.keys div { display: grid; grid-template-columns: 110px 1fr; gap: 10px; font-size: 13px; }
+.keys dt { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.keys dd { margin: 0; color: var(--ink-2); }
+#watch .row.sel { outline: 1px solid var(--line-2); }

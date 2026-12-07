@@ -18,8 +18,8 @@ log = logging.getLogger("telegram.control")
 
 HELP = ("단타봇 원격 조작\n"
         "/status 오늘 손익·보유 종목·상태\n"
-        "/kill 킬스위치 켜기 (국내·미국 신규 매수 중단)\n"
-        "/unkill 킬스위치 해제\n"
+        "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
+        "/go 자동 매매 시작\n"
         "/close 보유 포지션 전부 시장가 종료 (60초 안에 /confirm 필요)")
 
 
@@ -116,12 +116,12 @@ class TelegramControl:
             return HELP
         if cmd == "/status":
             return self.status_text()
-        if cmd == "/kill":
+        if cmd in ("/kill", "/stop"):
             await self._all("halt")
-            return "킬스위치를 켰습니다. 국내·미국 신규 매수를 멈추고 미체결 매수를 취소했습니다. 해제: /unkill"
-        if cmd == "/unkill":
+            return "자동 매매를 정지했습니다. 국내·미국 신규 매수를 멈추고 미체결 매수를 취소했습니다. 다시 시작: /go"
+        if cmd in ("/unkill", "/start_trading", "/go"):
             await self._all("unhalt")
-            return "킬스위치를 해제했습니다. 자동 매매를 다시 시작합니다."
+            return "자동 매매를 다시 시작합니다."
         if cmd == "/close":
             n = sum(len(e.pf.positions) for e in self.engines.values())
             if n == 0:
@@ -133,7 +133,7 @@ class TelegramControl:
                 return "확인할 종료 요청이 없습니다. 먼저 /close 를 보내세요."
             self._close_until = 0.0
             await self._all("close_all")
-            return "포지션 종료 주문을 냈습니다. 자동 매매는 계속 돌아갑니다 (멈추려면 /kill)."
+            return "포지션 종료 주문을 냈습니다. 자동 매매는 계속 돌아갑니다 (멈추려면 /stop)."
         return "모르는 명령입니다.\n\n" + HELP
 
     def status_text(self) -> str:
@@ -141,7 +141,7 @@ class TelegramControl:
         lines = []
         for m, e in self.engines.items():
             r = e.risk
-            state = ("킬스위치 켜짐" if r.manual_pause else r.auto_hold or
+            state = ("정지됨" if r.manual_pause else r.auto_hold or
                      ("일일 손실 한도 도달" if r.kill.active else "자동 매매 중"))
             lines.append(f"[{e.prof.label}] {e.phase.label} · {state}")
             lines.append(f"  오늘 손익 {fmt_money(m, e.pf.daily_pnl(), signed=True)} · 전략 {e.auto_label()}")

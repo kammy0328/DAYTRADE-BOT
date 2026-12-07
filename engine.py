@@ -277,7 +277,7 @@ class Engine:
         if not self.s.wf_trade:
             self.log("warn", "자동 판단: 최근 성적이 기준 미달이라 오늘은 관망합니다")
         if self.risk.manual_pause:
-            self.log("warn", "킬스위치가 켜져 있습니다. 해제할 때까지 신규 진입을 하지 않습니다")
+            self.log("warn", "자동 매매가 정지 상태입니다. 시작을 누를 때까지 신규 진입을 하지 않습니다")
         self._restore_state()
         try:
             await self.md.start()
@@ -838,8 +838,8 @@ class Engine:
             self.risk.manual_pause = True
             self.db.kv_set("user_halt", True, shared=True)
             await self.om.cancel_all(Purpose.ENTRY, "킬스위치")
-            self.log("warn", "킬스위치 켬: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
-            self.notifier.fire("HALT", f"[{self.prof.label}] 킬스위치를 켰습니다", 0)
+            self.log("warn", "자동 매매 정지: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
+            self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 정지했습니다", 0)
         elif cmd == "set_capital":
             try:
                 return self.set_capital(float(arg))
@@ -848,8 +848,8 @@ class Engine:
         elif cmd in ("unhalt", "resume"):
             self.risk.manual_pause = False
             self.db.kv_set("user_halt", False, shared=True)
-            self.log("info", "킬스위치 해제: 자동 매매를 다시 시작합니다")
-            self.notifier.fire("HALT", f"[{self.prof.label}] 킬스위치를 해제했습니다", 0)
+            self.log("info", "자동 매매 시작")
+            self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 시작했습니다", 0)
         elif cmd == "close_all":
             await self.om.cancel_all(Purpose.ENTRY, "포지션 종료")
             n = 0

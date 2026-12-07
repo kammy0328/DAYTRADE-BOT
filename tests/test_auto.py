@@ -81,7 +81,7 @@ async def test_kill_switch_persists_and_close_all(settings, data_dir, tmp_path):
     settings.mode = "demo"
     e = Engine(settings)
     assert (await e.command("halt"))["ok"]
-    assert e.risk.entry_block("005930", None, False) == "킬스위치 (사용자)"
+    assert e.risk.entry_block("005930", None, False) == "정지됨 (사용자)"
     assert (await e.command("close_all"))["ok"]
     assert (await e.command("settings", {"risk.capital": 1}))["ok"] is False     # 설정 변경은 더 이상 없음
     e.db.close()

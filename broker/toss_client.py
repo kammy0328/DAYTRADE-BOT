@@ -136,8 +136,14 @@ class TossClient(MarketDataClient, TradingClient):
             timeout = aiohttp.ClientTimeout(total=self.api.http_timeout_s)
             self._session = aiohttp.ClientSession(timeout=timeout)
         await self.ensure_token()
-        if not self.account_seq and self.trading_enabled:
-            await self._resolve_account()
+        if not self.account_seq:
+            # 페이퍼(시세 전용)에서도 계좌 조회(주문가능금액·수수료율)는 하므로 계좌 번호를 미리 찾는다
+            try:
+                await self._resolve_account()
+            except BrokerError as e:
+                if self.trading_enabled:
+                    raise
+                log.warning("계좌 확인 실패(%s): 페이퍼는 계속 진행", e.code)
         if self._ws_task is None:
             self._ws_task = asyncio.create_task(self._ws_loop(), name="toss-ws")
 
@@ -219,6 +225,8 @@ class TossClient(MarketDataClient, TradingClient):
             await self.limiter.acquire(group, priority)
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             if account:
+                if not self.account_seq:
+                    await self._resolve_account()
                 headers["X-Tossinvest-Account"] = self.account_seq
             if body is not None:
                 headers["Content-Type"] = "application/json"

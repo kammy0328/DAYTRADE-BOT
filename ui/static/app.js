@@ -96,7 +96,7 @@
     S.mode = s.mode;
     const rg = $("#regime");
     if (!s.regime.enabled) { rg.textContent = "시장 필터 꺼짐"; rg.className = "chip"; }
-    else if (s.regime.locked) { rg.textContent = `신규 매수 잠금 · ${s.regime.reason}`; rg.className = "chip lock"; }
+    else if (s.regime.locked) { rg.textContent = `신규 매수 잠금 · ${s.regime.reason}`; rg.className = "chip rlock"; }
     else if (!s.regime.indices.some((i) => i.price > 0)) { rg.textContent = "지수 데이터 대기"; rg.className = "chip"; }
     else {
       const idx = s.regime.indices.map((i) => `${i.symbol === "KOSPI" ? "코스피" : i.symbol === "KOSDAQ" ? "코스닥" : i.symbol} ${pct(i.change)}`).join("  ");
@@ -115,7 +115,8 @@
     S.halted[s.market] = s.risk.manual_pause;
     const halted = anyHalted();
     const hb = $("#btnHalt");
-    hb.textContent = halted ? "킬스위치 해제" : "킬스위치";
+    hb.textContent = halted ? "▶ 시작" : "■ 정지";
+    hb.title = halted ? "자동 매매 다시 시작 (국내·미국)" : "자동 매매 정지: 신규 매수 중단, 보유 종목은 손절·익절대로 관리";
     hb.classList.toggle("on", halted);
     hb.setAttribute("aria-pressed", String(halted));
     const au = $("#auto");
@@ -126,7 +127,7 @@
     }
     const notes = [];
     if (s.status) notes.push(s.status);
-    if (halted) notes.push("킬스위치가 켜져 있습니다. 신규 매수를 하지 않습니다.");
+    if (halted) notes.push("자동 매매가 정지돼 있습니다. 신규 매수를 하지 않습니다. 다시 하려면 ▶ 시작을 누르세요.");
     if (s.risk.auto_hold) notes.push(s.risk.auto_hold);
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
@@ -502,7 +503,7 @@
     const toLive = S.mode !== "live";
     $("#modeTitle").textContent = toLive ? "실거래로 전환할까요?" : "페이퍼로 전환할까요?";
     $("#modeBody").textContent = toLive
-      ? "전환하는 즉시 봇이 실제 계좌로 주문을 냅니다. 페이퍼에서 들고 있던 가상 포지션은 가상으로 정리하고, 실거래에서는 새로 종목을 찾아 진입합니다. 멈추려면 킬스위치를 누르세요."
+      ? "전환하는 즉시 봇이 실제 계좌로 주문을 냅니다. 페이퍼에서 들고 있던 가상 포지션은 가상으로 정리하고, 실거래에서는 새로 종목을 찾아 진입합니다. 멈추려면 정지를 누르세요."
       : "실제 주문을 멈추고 가상 매매로 돌아갑니다. 실제로 보유 중인 종목이 있으면 먼저 포지션 종료를 해야 합니다.";
     $("#modeOk").textContent = toLive ? "실거래로 전환" : "페이퍼로 전환";
     $("#modeOk").className = "btn " + (toLive ? "danger" : "arm");
@@ -568,11 +569,46 @@
     if (!r.ok) { $("#updOk").hidden = true; checkUpdate(); }
   });
 
-  // ------------------------------------------------------------ 버튼 (사용자 조작은 킬스위치와 포지션 종료뿐)
+  // ------------------------------------------------------------ 키보드 단축키
+  // ↑↓ 감시 종목 이동 · Home/End 처음/끝 · ←→ 또는 1/2 국내/미국 · P 보유 종목 차례로 · ? 단축키 도움말
+  // (매매에 영향을 주는 정지·포지션 종료는 실수 방지를 위해 단축키를 두지 않음)
+  function moveSel(delta, toEnd) {
+    const rows = [...document.querySelectorAll("#watch .row")];
+    if (!rows.length) return;
+    let i = rows.findIndex((r) => r.dataset.sym === S.selected);
+    if (toEnd === "home") i = 0; else if (toEnd === "end") i = rows.length - 1;
+    else i = i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + delta));
+    select(rows[i].dataset.sym);
+    rows[i].scrollIntoView({ block: "nearest" });
+  }
+  function cycleHeld() {
+    const held = (S.snap?.positions || []).map((p) => p.symbol);
+    if (!held.length) return;
+    const i = held.indexOf(S.selected);
+    select(held[(i + 1) % held.length]);
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (document.querySelector("dialog[open]") || !$("#lock").hidden) return;
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.offsetParent !== null) return;
+    const k = e.key;
+    if (k === "ArrowDown" || k === "j") { e.preventDefault(); moveSel(1); }
+    else if (k === "ArrowUp" || k === "k") { e.preventDefault(); moveSel(-1); }
+    else if (k === "Home") { e.preventDefault(); moveSel(0, "home"); }
+    else if (k === "End") { e.preventDefault(); moveSel(0, "end"); }
+    else if (k === "ArrowLeft" || k === "1") { if (S.markets.some((m) => m.market === "KR")) switchMarket("KR"); }
+    else if (k === "ArrowRight" || k === "2") { if (S.markets.some((m) => m.market === "US")) switchMarket("US"); }
+    else if (k === "p" || k === "P") cycleHeld();
+    else if (k === "?") $("#keysDialog").showModal();
+  });
+
+  $("#keysBtn").addEventListener("click", () => $("#keysDialog").showModal());
+
+  // ------------------------------------------------------------ 버튼 (사용자 조작은 정지/시작과 포지션 종료)
   const anyHalted = () => Object.values(S.halted || {}).some(Boolean);
   $("#btnHalt").addEventListener("click", async () => {
-    if (anyHalted()) { await apiAll("unhalt"); return; }
-    $("#haltDialog").showModal();
+    await apiAll(anyHalted() ? "unhalt" : "halt");     // 정지·시작은 바로 (정지는 안전한 쪽이라 확인 없이)
   });
   $("#haltDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") apiAll("halt"); });
   $("#btnClose").addEventListener("click", () => $("#closeDialog").showModal());
@@ -741,6 +777,7 @@
       if (m.length) break;
       await new Promise((r) => setTimeout(r, 500));
     }
+    if (document.activeElement) document.activeElement.blur();   // 잠금 화면 입력칸에 포커스가 남아 단축키가 막히지 않게
     lock.classList.add("leaving");
     setTimeout(() => { lock.hidden = true; }, 500);
   }

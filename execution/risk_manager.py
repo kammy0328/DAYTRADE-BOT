@@ -84,7 +84,7 @@ class RiskManager:
         if self.kill.active:
             return "킬 스위치"
         if self.manual_pause:
-            return "킬스위치 (사용자)"
+            return "정지됨 (사용자)"
         if self.auto_hold:
             return self.auto_hold
         if self.safe_mode:
