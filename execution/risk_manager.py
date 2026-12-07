@@ -35,7 +35,8 @@ class RiskManager:
         self.paused_until: datetime | None = None
         self.pause_reason = ""
         self.safe_mode = ""          # 대사 불일치 등 → 신규 진입 차단
-        self.manual_pause = False    # UI 일시정지
+        self.manual_pause = False    # 사용자 킬스위치 (해제할 때까지 신규 진입 없음)
+        self.auto_hold = ""          # 자동 판단으로 오늘 관망 / 허용 IP 불일치 같은 자동 대기 사유
         self.armed = True            # live 는 UI 에서 '실거래 시작'을 눌러야 True
         self.capital_override: float | None = None
 
@@ -83,7 +84,9 @@ class RiskManager:
         if self.kill.active:
             return "킬 스위치"
         if self.manual_pause:
-            return "일시정지"
+            return "킬스위치 (사용자)"
+        if self.auto_hold:
+            return self.auto_hold
         if self.safe_mode:
             return f"안전 모드: {self.safe_mode}"
         if self.paused_until and now < self.paused_until:
@@ -266,7 +269,7 @@ class RiskManager:
             "pnl": pnl, "pnl_pct": pnl / self.capital if self.capital else 0,
             "realized": self.pf.realized_today, "unrealized": self.pf.unrealized_net(),
             "kill": self.kill.__dict__, "safe_mode": self.safe_mode, "manual_pause": self.manual_pause,
-            "armed": self.armed,
+            "auto_hold": self.auto_hold, "armed": self.armed,
             "paused": bool(self.paused_until and self.clock.now() < self.paused_until),
             "pause_reason": self.pause_reason,
             "positions": len(self.pf.positions), "max_positions": self.r.max_positions,

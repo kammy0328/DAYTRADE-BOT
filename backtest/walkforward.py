@@ -25,31 +25,33 @@ sys.path.insert(0, str(ROOT))
 
 from config.settings import DATA_DIR, Settings, load_settings  # noqa: E402
 
-# 후보 설정 (보강지시서 전략 + 변형 + 기존 모멘텀)
-_ORIG = {"strategy.name": "pullback", "risk.first_tp_r": 0.0, "risk.first_tp_sell_ratio": 0.5,
-         "risk.initial_time_cut_sec": 240.0}
+# 자동 판단 후보 (시장 기본값 위에 덮어쓰는 값). 매일 장 마감 뒤 최근 10거래일 성적으로 하나를 고른다
+_SCALP_TIGHT = {
+    "strategy.vol_mult": 2.0, "strategy.max_entries_per_symbol": 3, "strategy.min_atr_cost_mult": 2.0,
+    "risk.exit_mode": "classic", "risk.stop_mode": "fixed", "risk.stop_loss_pct": 0.004, "risk.min_stop_pct": 0.003,
+    "risk.min_stop_atr": 0.0, "risk.take_profit_pct": 0.006, "risk.partial_take_ratio": 1.0,
+    "risk.breakeven_after_pct": 0.004, "risk.trail_activate_pct": 0.005, "risk.trail_pct": 0.003,
+    "risk.time_cut_min": 3.0, "risk.time_cut_min_progress": 0.002,
+}
+_SCALP_WIDE = {**_SCALP_TIGHT, "risk.stop_loss_pct": 0.005, "risk.min_stop_pct": 0.004, "risk.take_profit_pct": 0.010,
+               "risk.breakeven_after_pct": 0.006, "risk.trail_activate_pct": 0.008, "risk.trail_pct": 0.004,
+               "risk.time_cut_min": 5.0}
 _BASE_CANDIDATES: dict[str, dict] = {
-    "pb_default": {"strategy.name": "pullback"},                 # 검증 반영 프리셋 (1.5R·30%·타임컷 없음)
-    "pb_spec_orig": _ORIG,                                        # 보강지시서 원안
-    "pb_notc": {**_ORIG, "risk.initial_time_cut_sec": 99999.0},
-    "pb_r15": {**_ORIG, "risk.first_tp_r": 1.5},
-    "pb_sell0": {"strategy.name": "pullback", "risk.first_tp_sell_ratio": 0.0},
-    "pb_ema9": {"strategy.name": "pullback", "risk.exit_on_ema9": True},
-    "mom_base": {},
-    "mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0},
-    # 예전 기본값 (재진입 2회, 비용 필터 없음, 일반 청산) — 비교용
-    "mom_classic": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0,
+    "mom_base": {},                                               # 시장 기본값 (국내: 재진입 금지+비용 필터, 미국: 단계별 청산)
+    "mom_classic": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0,     # 예전 기본값
                     "strategy.max_entries_per_symbol": 2, "strategy.min_atr_cost_mult": 0.0},
-    # 2026-12 개선 그리드에서 두 기간 모두 좋아진 변형
-    "mom_e1": {"strategy.max_entries_per_symbol": 1},
-    "mom_e1_cf2": {"strategy.max_entries_per_symbol": 1, "strategy.min_atr_cost_mult": 2.0},
-    "mom_staged_e1": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0, "strategy.max_entries_per_symbol": 1},
+    "pb_default": {"strategy.name": "pullback"},                 # 눌림 재돌파 (보강지시서, 검증 반영 프리셋)
+    "orb": {"strategy.name": "orb"},                             # 시초 구간 돌파, 장 마감까지 보유
+    "scalp_tight": _SCALP_TIGHT,                                 # 스캘핑: +0.6% 익절 / -0.4% 손절 / 3분
+    "scalp_wide": _SCALP_WIDE,                                   # 스캘핑: +1.0% 익절 / -0.5% 손절 / 5분
 }
 
 
 def candidates(market: str) -> dict[str, dict]:
     morning = [["09:05", "10:15"]] if market == "KR" else [["09:35", "10:45"]]
-    return {**_BASE_CANDIDATES,
+    extra = ({"mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0}} if market == "KR"
+             else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0}})
+    return {**_BASE_CANDIDATES, **extra,
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning}}
 
 

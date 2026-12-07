@@ -384,3 +384,10 @@ body.ready .lower { animation: boot .7s .22s var(--ease) both; }
 .bar-loader { height: 2px; background: var(--raise-2); overflow: hidden; border-radius: 2px; }
 .bar-loader::after { content: ""; display: block; height: 100%; width: 40%; background: #ececec; animation: load 1.1s ease-in-out infinite; }
 @keyframes load { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+
+/* ---------- 자동 판단 칩 · 킬스위치 ---------- */
+.chip.auto { color: var(--ink); }
+.chip.auto.busy { background: linear-gradient(90deg, var(--raise-2) 0%, #2a2a2a 50%, var(--raise-2) 100%); background-size: 200% 100%; animation: sweep 1.6s linear infinite; }
+@keyframes sweep { from { background-position: 200% 0; } to { background-position: 0 0; } }
+#btnHalt.on { background: var(--up); border-color: var(--up); color: #fff; }
+@media (prefers-reduced-motion: reduce) { .chip.auto.busy { animation: none; } }

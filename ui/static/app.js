@@ -22,6 +22,11 @@
               chart: null, candle: null, vwap: null, lines: [], lastBar: null, settings: {},
               market: null, markets: [], states: {}, logs: {}, cur: "KRW" };
 
+  async function apiAll(cmd) {
+    const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd, market: "all" }) });
+    return r.json();
+  }
   async function api(cmd, arg) {
     const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cmd, arg, market: S.market }) });
@@ -65,8 +70,8 @@
   // ------------------------------------------------------------ 상단
   function renderTop(s) {
     const m = $("#mode");
-    m.textContent = MODE[s.mode] + (s.mode === "live" && !s.risk.armed ? " 대기" : "");
-    m.className = "mode " + (s.mode === "live" ? "live" + (s.risk.armed ? "" : " idle") : "");
+    m.textContent = MODE[s.mode];
+    m.className = "mode " + (s.mode === "live" ? "live" : "");
     $("#clock").textContent = (s.now || "").slice(11, 19);
     $("#phase").textContent = s.phase_label;
     const rg = $("#regime");
@@ -81,17 +86,25 @@
     const ok = s.conn.connected && !s.conn.ip_blocked;
     c.className = "conn " + (ok ? "ok" : "bad");
     $("#connText").textContent = s.conn.ip_blocked ? "허용 IP 차단" : ok ? `실시간 ${s.conn.subscribed}종목` : "재연결 중";
-    const pause = $("#btnPause");
-    pause.textContent = s.risk.manual_pause ? "진입 재개" : "진입 일시정지";
-    pause.classList.toggle("on", s.risk.manual_pause);
-    const arm = $("#btnArm");
-    arm.hidden = s.mode !== "live";
-    arm.textContent = s.risk.armed ? "실거래 중지" : "실거래 시작";
+    S.halted = S.halted || {};
+    S.halted[s.market] = s.risk.manual_pause;
+    const halted = anyHalted();
+    const hb = $("#btnHalt");
+    hb.textContent = halted ? "킬스위치 해제" : "킬스위치";
+    hb.classList.toggle("on", halted);
+    hb.setAttribute("aria-pressed", String(halted));
+    const au = $("#auto");
+    if (s.auto) {
+      au.textContent = s.auto.tuning ? "자동 판단 중…" : (s.auto.trade ? `자동: ${s.auto.label}` : "자동: 오늘은 관망");
+      au.title = s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략";
+      au.classList.toggle("busy", !!s.auto.tuning);
+    }
     const notes = [];
     if (s.status) notes.push(s.status);
+    if (halted) notes.push("킬스위치가 켜져 있습니다. 신규 매수를 하지 않습니다.");
+    if (s.risk.auto_hold) notes.push(s.risk.auto_hold);
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
-    if (s.mode === "live" && !s.risk.armed) notes.push("실거래 대기 중입니다. 시세와 신호는 보이지만 주문은 나가지 않습니다.");
     const n = $("#notice");
     n.hidden = !notes.length; n.textContent = notes.join("  ·  ");
   }
@@ -370,89 +383,15 @@
   }
   $("#killDismiss").addEventListener("click", () => $("#kill").classList.add("dismissed"));
 
-  // ------------------------------------------------------------ 버튼
-  $("#btnPause").addEventListener("click", () => api(S.snap?.risk.manual_pause ? "resume" : "pause"));
-  $("#btnPanic").addEventListener("click", () => $("#panicDialog").showModal());
-  $("#panicDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") api("panic"); });
-  $("#btnArm").addEventListener("click", () => {
-    if (S.snap?.risk.armed) { api("disarm"); return; }
-    $("#armInput").value = ""; $("#armOk").disabled = true; $("#armDialog").showModal();
+  // ------------------------------------------------------------ 버튼 (사용자 조작은 킬스위치와 포지션 종료뿐)
+  const anyHalted = () => Object.values(S.halted || {}).some(Boolean);
+  $("#btnHalt").addEventListener("click", async () => {
+    if (anyHalted()) { await apiAll("unhalt"); return; }
+    $("#haltDialog").showModal();
   });
-  $("#armInput").addEventListener("input", (e) => { $("#armOk").disabled = e.target.value.trim() !== "시작"; });
-  $("#armDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") api("arm"); });
-
-  // ------------------------------------------------------------ 설정
-  const FIELDS = [
-    ["자금", [
-      ["risk.capital", "운용자금", "CUR", 1, "일일 손실 한도와 비중 계산 기준"],
-      ["risk.daily_loss_limit", "일일 손실 한도", "%", 100, "도달하면 킬 스위치"],
-      ["risk.max_positions", "최대 동시 보유", "종목", 1],
-      ["risk.max_weight", "종목당 최대 비중", "%", 100],
-      ["risk.max_order_krw", "종목당 최대 투입", "CUR", 1],
-    ]],
-    ["전략", [
-      ["strategy.name", "진입 전략", "select", 1, "ORB는 장 마감까지 보유하고 손절만 둡니다",
-        { momentum_breakout: "모멘텀 돌파", orb: "시초 구간 돌파 (ORB)" }],
-      ["strategy.entry_window_end", "신규 진입 마감", "text", 1, "현지 시각, 비우면 기본 마감까지"],
-      ["risk.orb_atr_frac", "ORB 손절 (일봉 ATR 배수)", "배", 1],
-      ["risk.risk_per_trade", "1회 최대 손실", "%", 100, "운용자금 대비"],
-    ]],
-    ["청산", [
-      ["risk.stop_loss_pct", "고정 손절", "%", 100],
-      ["risk.take_profit_pct", "목표 수익", "%", 100, "도달 시 부분 익절 후 트레일링"],
-      ["risk.trail_activate_pct", "트레일링 시작", "%", 100],
-      ["risk.trail_pct", "고점 대비 반락", "%", 100],
-      ["risk.time_cut_min", "타임컷", "분", 1],
-      ["risk.time_cut_min_progress", "타임컷 최소 수익", "%", 100],
-      ["risk.catastrophe_stop", "서버측 비상 손절", "bool", 1, "PC가 꺼져도 증권사에 손절 주문 유지"],
-    ]],
-    ["종목 선별", [
-      ["scanner.change_min", "등락률 하한", "%", 100],
-      ["scanner.change_max", "등락률 상한", "%", 100],
-      ["scanner.min_rvol", "최소 RVOL", "배", 1],
-      ["scanner.min_trading_amount", "최소 거래대금", "CUR", 1],
-      ["strategy.mode", "진입 방식", "select", 1, "", { breakout: "고점 돌파", vwap_reclaim: "VWAP 회복", both: "둘 다" }],
-      ["strategy.max_entries_per_symbol", "종목당 일일 진입", "회", 1],
-      ["regime.enabled", "시장 필터 사용", "bool", 1],
-    ]],
-  ];
-  function buildSettings(vals) {
-    const f = $("#settingsForm"); f.innerHTML = "";
-    for (const [title, rows] of FIELDS) {
-      const fs = document.createElement("fieldset");
-      fs.innerHTML = `<legend>${title}</legend>`;
-      for (let [key, label, unit, mul, help, opts] of rows) {
-        if (unit === "CUR") unit = isUSD() ? "달러" : "원";
-        const lab = document.createElement("label");
-        const v = vals[key];
-        let input;
-        if (unit === "bool") input = `<input type="checkbox" name="${key}" ${v ? "checked" : ""}>`;
-        else if (unit === "text") input = `<input name="${key}" value="${v ?? ""}" placeholder="예: 10:30" style="text-align:right">`;
-        else if (unit === "select") input = `<select name="${key}">${Object.entries(opts).map(([k, n]) => `<option value="${k}" ${k === v ? "selected" : ""}>${n}</option>`).join("")}</select>`;
-        else input = `<input name="${key}" inputmode="decimal" value="${mul === 100 ? +(v * 100).toFixed(3) : v}" data-mul="${mul}">`;
-        lab.innerHTML = `<span>${label}${!["bool", "select", "text"].includes(unit) ? ` (${unit})` : ""}${help ? `<small>${help}</small>` : ""}</span>${input}`;
-        fs.appendChild(lab);
-      }
-      f.appendChild(fs);
-    }
-  }
-  $("#btnSettings").addEventListener("click", async () => {
-    const r = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((x) => x.json());
-    buildSettings(r.settings || {}); $("#settingsMsg").textContent = `${r.market_label} 시장 설정`;
-    $("#drawer").hidden = false;
-  });
-  $("#drawerClose").addEventListener("click", () => { $("#drawer").hidden = true; });
-  $("#settingsSave").addEventListener("click", async () => {
-    const out = {};
-    $("#settingsForm").querySelectorAll("input, select").forEach((el) => {
-      if (el.type === "checkbox") out[el.name] = el.checked;
-      else if (el.tagName === "SELECT" || !el.dataset.mul) out[el.name] = el.value;
-      else out[el.name] = Number(el.value) / (Number(el.dataset.mul) === 100 ? 100 : 1);
-    });
-    const r = await api("settings", out);
-    $("#settingsMsg").textContent = r.ok ? `저장했습니다 (${r.applied.length}개 항목)` : "저장하지 못했습니다";
-  });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#drawer").hidden = true; });
+  $("#haltDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") apiAll("halt"); });
+  $("#btnClose").addEventListener("click", () => $("#closeDialog").showModal());
+  $("#closeDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") apiAll("close_all"); });
 
   // ------------------------------------------------------------ 상태 반영
   function renderTabs() {

@@ -26,6 +26,10 @@ def _dumps(o) -> str:
     return json.dumps(o, ensure_ascii=False, default=str)
 
 
+# 사용자가 할 수 있는 것: 킬스위치 켜기/끄기, 포지션 종료(전체/종목), 차트 종목 선택
+ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select"}
+
+
 class Gate:
     """시작 암호 잠금. 잠금 해제 전에는 엔진을 만들지 않고, API 는 423 을 돌려준다."""
 
@@ -189,7 +193,14 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         body = await req.json()
-        res = await self._engine(body.get("market")).command(body.get("cmd", ""), body.get("arg"))
+        cmd = body.get("cmd", "")
+        if cmd not in ALLOWED_CMDS:
+            return web.json_response({"ok": False, "msg": "지원하지 않는 명령"})
+        if body.get("market") == "all":      # 킬스위치·포지션 종료는 국내·미국 동시에
+            rs = [await e.command(cmd, body.get("arg")) for e in self.engines.values()]
+            res = {"ok": all(r.get("ok") for r in rs)}
+        else:
+            res = await self._engine(body.get("market")).command(cmd, body.get("arg"))
         return web.Response(text=_dumps(res), content_type="application/json")
 
     async def ws(self, req: web.Request) -> web.StreamResponse:

@@ -151,7 +151,7 @@ class Runner:
         if ip_note:
             for e in self.engines.values():
                 e.status_msg = ip_note
-                e.risk.manual_pause = True
+                e.risk.auto_hold = "허용 IP 불일치"
             logging.getLogger("main").warning(ip_note)
         self.ui.attach(self.engines)
         for e in self.engines.values():

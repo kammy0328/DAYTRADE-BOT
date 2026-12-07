@@ -318,29 +318,30 @@ def _apply_env_section(obj, prefix: str) -> None:
             setattr(obj, f.name, v)
 
 
-def _apply_active_params(s: "Settings") -> None:
+def _apply_active_params(s: "Settings") -> bool:
     """워크포워드 결과(data/active_params_{market}.json)를 적용. 4일 넘게 지난 파일은 무시."""
     from datetime import datetime as _dt
     path = DATA_DIR / f"active_params_{s.market.lower()}.json"
     if not path.exists():
-        return
+        return False
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
         age = (_dt.now() - _dt.fromisoformat(body["generated_at"])).total_seconds()
     except (ValueError, KeyError, OSError):
-        return
+        return False
     if age > 4 * 86400:
-        return
+        return False
     params = body.get("params") or {}
-    if "strategy.name" in params:
-        s.strategy.name = params["strategy.name"]
-        s.apply_strategy_preset()
+    # 백테스트(make_settings)와 똑같이: 기본 전략에서 출발 → 전략 프리셋 → 후보의 개별 값
+    s.strategy.name = params.get("strategy.name", "momentum_breakout")
+    s.apply_strategy_preset()
     for key, value in params.items():
         sec, attr = key.split(".")
         if hasattr(s, sec) and hasattr(getattr(s, sec), attr):
             setattr(getattr(s, sec), attr, value)
     s.wf_pick = body.get("pick") or ""
     s.wf_trade = bool(body.get("trade", True))
+    return True
 
 
 def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR") -> Settings:
@@ -371,13 +372,9 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
         s.scanner.exclude_symbols = [x.strip() for x in excl.split(",") if x.strip()]
     if s.market != "KR":
         s.db_path = str(DATA_DIR / f"daytrade_{s.market.lower()}.sqlite3")
-    _apply_active_params(s)
-    if s.user_settings_path.exists():
-        try:
-            s.apply_overrides(json.loads(s.user_settings_path.read_text(encoding="utf-8")))
-        except (ValueError, OSError):
-            pass
-    s.apply_strategy_preset()
+    # 전략·청산 값은 자동 판단(active_params)이 정한다. 예전 화면 설정(user_settings.json)은 더 이상 적용하지 않음
+    if not _apply_active_params(s):
+        s.apply_strategy_preset()
     if s.mode not in ("demo", "paper", "live"):
         raise ValueError(f"알 수 없는 모드: {s.mode}")
     return s

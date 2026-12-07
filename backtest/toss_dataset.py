@@ -18,9 +18,13 @@ from storage.logger_db import LoggerDB
 MARKETS_OF = {"KR": ("KOSPI", "KOSDAQ"), "US": ("NYSE", "NASDAQ", "AMEX")}
 
 
-async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print) -> ReplayDataset:
-    cli = TossClient(settings, trading_enabled=False)
-    await cli.start()
+async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print,
+                          cli: TossClient | None = None, include_today: bool = False) -> ReplayDataset:
+    """cli 를 넘기면 실행 중인 엔진의 클라이언트를 같이 쓴다 (토큰은 클라이언트당 1개만 유효하므로 새로 만들면 안 됨)."""
+    own = cli is None
+    if own:
+        cli = TossClient(settings, trading_enabled=False)
+        await cli.start()
     db = LoggerDB(settings.db_path.replace(".sqlite3", "_cache.sqlite3"), "cache")
     tz = settings.profile.tz
     try:
@@ -43,7 +47,8 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                     pass
         await asyncio.gather(*(fd(s) for s in syms))
         all_days = sorted({c["t"].date() for v in daily.values() for c in v})
-        days = [d for d in all_days if d < datetime.now(tz).date()][-n_days:]
+        today = datetime.now(tz).date()
+        days = [d for d in all_days if d < today or (include_today and d == today)][-n_days:]
         universe, prev_close = {}, {}
         for d in days:
             vals = []
@@ -100,4 +105,5 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         return ReplayDataset(bars, prev_close, names, universe, ib, ipc)
     finally:
         db.close()
-        await cli.close()
+        if own:
+            await cli.close()

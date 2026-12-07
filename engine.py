@@ -109,11 +109,16 @@ class Engine:
         self.om.on_alert = self._alert
         self.rec.on_alert = self._alert
 
-        if self.mode == "live":
-            self.risk.armed = False
-        if not settings.wf_trade:
-            # 워크포워드: 최근 성적이 기준 미달 → 오늘은 신규 진입 없이 관망 (UI 에서 재개 가능)
-            self.risk.manual_pause = True
+        # 사용자 킬스위치는 해제할 때까지 재시작·날짜가 바뀌어도 유지
+        self.risk.manual_pause = bool(self.db.kv_get("user_halt", False))
+        self.tuner = None
+        if self.mode in ("paper", "live") and isinstance(self.md, TossClient):
+            from backtest.auto_tune import AutoTuner
+            self.tuner = AutoTuner(settings, self.md)
+        self._tune_task: asyncio.Task | None = None
+        self._tuned_day: str | None = None
+        self._profile_dirty = False
+        self._apply_auto_hold()
 
         self.phase = Phase.CLOSED
         self.day: date = self.clock.now().date()
@@ -157,11 +162,56 @@ class Engine:
         self.notifier.fire(kind, msg, throttle_s=60)
 
     # ------------------------------------------------------------------ 시작/종료
-    async def start(self) -> None:
-        self.log("info", f"엔진 시작 · 모드 {self.mode} · 전략 {self.s.strategy.name}"
-                 + (f" · 워크포워드 선택 {self.s.wf_pick}" if self.s.wf_pick else ""))
+    def _apply_auto_hold(self) -> None:
         if not self.s.wf_trade:
-            self.log("warn", "워크포워드 판단: 최근 성적이 기준 미달이라 오늘은 관망합니다 (진입 일시정지)")
+            self.risk.auto_hold = "자동 판단: 최근 성적이 모든 전략에서 기준 미달이라 오늘은 관망"
+        elif self.risk.auto_hold.startswith("자동 판단"):
+            self.risk.auto_hold = ""
+
+    def auto_label(self) -> str:
+        from backtest.auto_tune import label
+        return label(self.s.wf_pick) if self.s.wf_pick or not self.s.wf_trade else "모멘텀 돌파 (기본)"
+
+    def reload_profile(self) -> None:
+        """자동 판단 결과(active_params)를 다시 읽어 전략·청산 설정을 통째로 교체. 포지션이 없을 때만."""
+        from config.settings import load_settings
+        fresh = load_settings(self.s.mode, market=self.market)
+        for sec in ("strategy", "risk", "scanner", "regime"):
+            getattr(self.s, sec).__dict__.update(vars(getattr(fresh, sec)))
+        self.s.wf_pick, self.s.wf_trade = fresh.wf_pick, fresh.wf_trade
+        self.strategy = make_strategy(self.s)
+        self._tick_strategy = getattr(self.strategy, "tick_driven", False)
+        self._apply_auto_hold()
+        self._profile_dirty = False
+        self.log("info", f"자동 판단 적용: {self.auto_label()}")
+
+    def _maybe_start_tune(self, reason: str) -> None:
+        if self.tuner is None or (self._tune_task and not self._tune_task.done()):
+            return
+        self._tuned_day = self.day.isoformat()
+
+        async def go():
+            self.log("info", f"자동 판단 시작 ({reason}): 후보 전략을 최근 거래일로 다시 비교합니다")
+            try:
+                res = await self.tuner.run()
+            except Exception as e:  # noqa: BLE001 — 실패해도 매매는 기존 설정으로 계속
+                self.tuner.status = f"자동 판단 실패: {e}. 기존 전략을 유지합니다"
+                self.log("warn", self.tuner.status)
+                return
+            self.log("info", self.tuner.status)
+            if res.get("ranking"):
+                self.log("info", "최근 성적: " + ", ".join(f"{n} {v:+.2f}%" for n, v in res["ranking"]))
+            self._profile_dirty = True
+            if not self.pf.positions and not self._is_market_hours():
+                self.reload_profile()
+        self._tune_task = asyncio.create_task(go())
+
+    async def start(self) -> None:
+        self.log("info", f"엔진 시작 · 모드 {self.mode} · 자동 판단 전략: {self.auto_label()}")
+        if not self.s.wf_trade:
+            self.log("warn", "자동 판단: 최근 성적이 기준 미달이라 오늘은 관망합니다")
+        if self.risk.manual_pause:
+            self.log("warn", "킬스위치가 켜져 있습니다. 해제할 때까지 신규 진입을 하지 않습니다")
         self._restore_state()
         try:
             await self.md.start()
@@ -176,6 +226,18 @@ class Engine:
         loops = [self._scheduler_loop(), self._scanner_loop(), self._regime_loop(), self._order_loop(),
                  self._reconcile_loop(), self._persist_loop(), self._ui_loop()]
         self._tasks = [asyncio.create_task(c) for c in loops]
+        if self.tuner is not None and not self._is_market_hours() and self._active_stale():
+            self._maybe_start_tune("시작")
+
+    def _active_stale(self) -> bool:
+        from config.settings import DATA_DIR
+        p = DATA_DIR / f"active_params_{self.market.lower()}.json"
+        try:
+            import json as _json
+            gen = datetime.fromisoformat(_json.loads(p.read_text(encoding="utf-8"))["generated_at"])
+        except (OSError, ValueError, KeyError):
+            return True
+        return (datetime.now() - gen).total_seconds() > 20 * 3600
 
     async def stop(self) -> None:
         if self._stopping:
@@ -531,6 +593,9 @@ class Engine:
             self.log("info", format_report(rep).replace("\n", " | "), "report")
             if self.s.notify.daily_report:
                 self.notifier.fire("REPORT", format_report(rep), throttle_s=0)
+        # 장 마감 뒤 자동 판단 (하루 한 번)
+        if self.phase == Phase.AFTER and self.tuner is not None and self._tuned_day != self.day.isoformat():
+            self._maybe_start_tune("장 마감")
 
     def _new_day(self, now: datetime) -> None:
         self._persist_state()
@@ -542,6 +607,8 @@ class Engine:
         self.risk.safe_mode = ""
         self._kill_handled = self._liq_started = self._deadline_forced = False
         self.log("info", f"새 거래일 {self.day.isoformat()}")
+        if self._profile_dirty and not self.pf.positions:
+            self.reload_profile()
 
     async def _start_liquidation(self) -> None:
         self._liq_started = True
@@ -632,12 +699,26 @@ class Engine:
 
     # ------------------------------------------------------------------ UI 명령
     async def command(self, cmd: str, arg=None) -> dict:
-        if cmd == "pause":
+        if cmd in ("halt", "pause"):
             self.risk.manual_pause = True
-            self.log("info", "신규 진입 일시정지")
-        elif cmd == "resume":
+            self.db.kv_set("user_halt", True)
+            await self.om.cancel_all(Purpose.ENTRY, "킬스위치")
+            self.log("warn", "킬스위치 켬: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
+            self.notifier.fire("HALT", f"[{self.prof.label}] 킬스위치를 켰습니다", 0)
+        elif cmd in ("unhalt", "resume"):
             self.risk.manual_pause = False
-            self.log("info", "신규 진입 재개")
+            self.db.kv_set("user_halt", False)
+            self.log("info", "킬스위치 해제: 자동 매매를 다시 시작합니다")
+            self.notifier.fire("HALT", f"[{self.prof.label}] 킬스위치를 해제했습니다", 0)
+        elif cmd == "close_all":
+            await self.om.cancel_all(Purpose.ENTRY, "포지션 종료")
+            n = 0
+            for sym, p in list(self.pf.positions.items()):
+                if not p.exiting:
+                    p.exiting = True
+                    n += 1
+                    asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.MANUAL, "포지션 종료"))
+            self.log("warn", f"포지션 종료: {n}종목 시장가 정리")
         elif cmd == "arm":
             if self.mode != "live":
                 return {"ok": False, "msg": "실거래 모드가 아닙니다"}
@@ -667,16 +748,6 @@ class Engine:
             self.selected = str(arg) if arg else None
             if self.selected:
                 return {"ok": True, "chart": self.candles.chart_payload(self.selected)}
-        elif cmd == "settings":
-            prev_strategy = self.s.strategy.name
-            applied = self.s.apply_overrides(arg or {})
-            self.s.apply_strategy_preset()
-            if self.s.strategy.name != prev_strategy:
-                self.strategy = make_strategy(self.s)
-                self._tick_strategy = getattr(self.strategy, "tick_driven", False)
-            self.s.save_user_overrides()
-            self.log("info", f"설정 변경: {', '.join(applied) or '없음'}")
-            return {"ok": True, "applied": applied, "settings": self.settings_view()}
         else:
             return {"ok": False, "msg": f"알 수 없는 명령 {cmd}"}
         self._persist_state()
@@ -718,6 +789,10 @@ class Engine:
                      "ip_blocked": getattr(self.md, "ip_blocked", False)},
             "selected": self.selected, "status": self.status_msg,
             "time_cut_min": self.s.risk.time_cut_min,
+            "auto": {"label": self.auto_label(), "trade": self.s.wf_trade,
+                     "tuning": bool(self._tune_task and not self._tune_task.done()),
+                     "status": self.tuner.status if self.tuner else "데모 모드는 기본 전략으로 움직입니다",
+                     "pending": self._profile_dirty},
             "trades_today": len(self.pf.trades),
         }
         if not light:
