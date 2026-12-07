@@ -2,8 +2,14 @@
   "use strict";
   const $ = (s, r = document) => r.querySelector(s);
   const T = window.UI_TOKEN;
-  const won = (v) => (v == null || isNaN(v) ? "-" : Math.round(v).toLocaleString("ko-KR"));
-  const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + won(Math.abs(v));
+  // 통화별 숫자 표기 (국내: 원 정수 / 미국: $ 소수 2자리)
+  const isUSD = () => S.cur === "USD";
+  const won = (v) => (v == null || isNaN(v) ? "-" : isUSD()
+    ? Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : Math.round(v).toLocaleString("ko-KR"));
+  const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + (isUSD() ? "$" : "") + won(Math.abs(v));
+  const money = (v) => (isUSD() ? "$" + won(v) : won(v) + "원");
+  const unit = () => (isUSD() ? "" : "원");
   const pct = (v, d = 2) => (v == null || isNaN(v) ? "-" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(d) + "%");
   const cls = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
   const REASON = {
@@ -13,11 +19,12 @@
   const MODE = { demo: "데모", paper: "페이퍼", live: "실거래" };
 
   const S = { snap: null, selected: null, rows: new Map(), cards: new Map(), lastExit: {}, logFilter: "all",
-              chart: null, candle: null, vwap: null, lines: [], lastBar: null, settings: {} };
+              chart: null, candle: null, vwap: null, lines: [], lastBar: null, settings: {},
+              market: null, markets: [], states: {}, logs: {}, cur: "KRW" };
 
   async function api(cmd, arg) {
     const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cmd, arg }) });
+      body: JSON.stringify({ cmd, arg, market: S.market }) });
     return r.json();
   }
 
@@ -30,7 +37,7 @@
     if (prev.length !== text.length || el.children.length !== chars.length + 1) {
       el.innerHTML = "";
       chars.forEach((c) => el.appendChild(makeChar(c)));
-      const u = document.createElement("span"); u.className = "unit"; u.textContent = "원"; el.appendChild(u);
+      const u = document.createElement("span"); u.className = "unit"; u.textContent = unit(); el.appendChild(u);
       requestAnimationFrame(() => chars.forEach((c, i) => setChar(el.children[i], c)));
       return;
     }
@@ -116,7 +123,7 @@
     $("#gainLabel").textContent = signed(right);
     const dist = pnl - lim;
     $("#trackNote").textContent = r.kill.active ? `킬 스위치 발동 · ${r.kill.reason}`
-      : `킬 스위치까지 ${won(dist)}원 남음 · 보유 ${r.positions}/${r.max_positions}종목`;
+      : `킬 스위치까지 ${money(dist)} 남음 · 보유 ${r.positions}/${r.max_positions}종목`;
   }
 
   // ------------------------------------------------------------ 감시 종목
@@ -189,7 +196,7 @@
       timeScale: { borderColor: "rgba(255,255,255,.08)", timeVisible: true, secondsVisible: false, rightOffset: 4, barSpacing: 7 },
       crosshair: { mode: 0, vertLine: { color: "rgba(255,255,255,.25)", labelBackgroundColor: "#1a1a1a" },
                    horzLine: { color: "rgba(255,255,255,.25)", labelBackgroundColor: "#1a1a1a" } },
-      localization: { priceFormatter: (p) => Math.round(p).toLocaleString("ko-KR") },
+      localization: { priceFormatter: (p) => won(p) },
     });
     S.candle = S.chart.addCandlestickSeries({
       upColor: "#ff5c5c", downColor: "#4f8cff", borderVisible: false, wickUpColor: "#ff5c5c", wickDownColor: "#4f8cff",
@@ -198,12 +205,12 @@
     S.vwap = S.chart.addLineSeries({ color: "rgba(214,214,214,.85)", lineWidth: 1, priceLineVisible: false,
                                      lastValueVisible: false, crosshairMarkerVisible: false });
   }
-  const KST = 9 * 3600;
+  const OFF = () => (S.snap && S.snap.utc_offset != null ? S.snap.utc_offset : 9 * 3600);  // 차트는 시장 현지 시각
   function setChart(p) {
     if (!S.candle || !p || p.symbol !== S.selected) return;
-    const bars = p.bars.map((b) => ({ time: b.t + KST, open: b.o, high: b.h, low: b.l, close: b.c }));
+    const bars = p.bars.map((b) => ({ time: b.t + OFF(), open: b.o, high: b.h, low: b.l, close: b.c }));
     S.candle.setData(bars);
-    S.vwap.setData(p.bars.map((b) => ({ time: b.t + KST, value: b.vw })));
+    S.vwap.setData(p.bars.map((b) => ({ time: b.t + OFF(), value: b.vw })));
     S.lastBar = bars.length ? { ...bars[bars.length - 1] } : null;
     if (S.fitFor !== p.symbol) {
       S.fitFor = p.symbol;
@@ -275,7 +282,7 @@
     c.querySelector(".nm small").textContent = `${p.qty.toLocaleString()}주 · 평균 ${won(p.avg_price)}${p.adopted ? " · 인수" : ""}`;
     const rb = c.querySelector(".ret b");
     rb.textContent = pct(p.pnl_pct); rb.className = cls(p.pnl_pct);
-    c.querySelector(".ret small").textContent = signed(p.unrealized + (p.realized || 0)) + "원";
+    c.querySelector(".ret small").textContent = signed(p.unrealized + (p.realized || 0)) + unit();
     const lo = Math.min(p.stop_price || p.avg_price * 0.985, p.last_price, p.avg_price) * 0.999;
     const hi = Math.max(p.peak_price, p.last_price, p.avg_price * 1.02) * 1.001;
     const x = (v) => Math.min(100, Math.max(0, ((v - lo) / (hi - lo)) * 100));
@@ -377,11 +384,18 @@
   // ------------------------------------------------------------ 설정
   const FIELDS = [
     ["자금", [
-      ["risk.capital", "운용자금", "원", 1, "일일 손실 한도와 비중 계산 기준"],
+      ["risk.capital", "운용자금", "CUR", 1, "일일 손실 한도와 비중 계산 기준"],
       ["risk.daily_loss_limit", "일일 손실 한도", "%", 100, "도달하면 킬 스위치"],
       ["risk.max_positions", "최대 동시 보유", "종목", 1],
       ["risk.max_weight", "종목당 최대 비중", "%", 100],
-      ["risk.max_order_krw", "종목당 최대 투입", "원", 1],
+      ["risk.max_order_krw", "종목당 최대 투입", "CUR", 1],
+    ]],
+    ["전략", [
+      ["strategy.name", "진입 전략", "select", 1, "ORB는 장 마감까지 보유하고 손절만 둡니다",
+        { momentum_breakout: "모멘텀 돌파", orb: "시초 구간 돌파 (ORB)" }],
+      ["strategy.entry_window_end", "신규 진입 마감", "text", 1, "현지 시각, 비우면 기본 마감까지"],
+      ["risk.orb_atr_frac", "ORB 손절 (일봉 ATR 배수)", "배", 1],
+      ["risk.risk_per_trade", "1회 최대 손실", "%", 100, "운용자금 대비"],
     ]],
     ["청산", [
       ["risk.stop_loss_pct", "고정 손절", "%", 100],
@@ -396,7 +410,7 @@
       ["scanner.change_min", "등락률 하한", "%", 100],
       ["scanner.change_max", "등락률 상한", "%", 100],
       ["scanner.min_rvol", "최소 RVOL", "배", 1],
-      ["scanner.min_trading_amount", "최소 거래대금", "원", 1],
+      ["scanner.min_trading_amount", "최소 거래대금", "CUR", 1],
       ["strategy.mode", "진입 방식", "select", 1, "", { breakout: "고점 돌파", vwap_reclaim: "VWAP 회복", both: "둘 다" }],
       ["strategy.max_entries_per_symbol", "종목당 일일 진입", "회", 1],
       ["regime.enabled", "시장 필터 사용", "bool", 1],
@@ -407,22 +421,24 @@
     for (const [title, rows] of FIELDS) {
       const fs = document.createElement("fieldset");
       fs.innerHTML = `<legend>${title}</legend>`;
-      for (const [key, label, unit, mul, help, opts] of rows) {
+      for (let [key, label, unit, mul, help, opts] of rows) {
+        if (unit === "CUR") unit = isUSD() ? "달러" : "원";
         const lab = document.createElement("label");
         const v = vals[key];
         let input;
         if (unit === "bool") input = `<input type="checkbox" name="${key}" ${v ? "checked" : ""}>`;
+        else if (unit === "text") input = `<input name="${key}" value="${v ?? ""}" placeholder="예: 10:30" style="text-align:right">`;
         else if (unit === "select") input = `<select name="${key}">${Object.entries(opts).map(([k, n]) => `<option value="${k}" ${k === v ? "selected" : ""}>${n}</option>`).join("")}</select>`;
         else input = `<input name="${key}" inputmode="decimal" value="${mul === 100 ? +(v * 100).toFixed(3) : v}" data-mul="${mul}">`;
-        lab.innerHTML = `<span>${label}${unit !== "bool" && unit !== "select" ? ` (${unit})` : ""}${help ? `<small>${help}</small>` : ""}</span>${input}`;
+        lab.innerHTML = `<span>${label}${!["bool", "select", "text"].includes(unit) ? ` (${unit})` : ""}${help ? `<small>${help}</small>` : ""}</span>${input}`;
         fs.appendChild(lab);
       }
       f.appendChild(fs);
     }
   }
   $("#btnSettings").addEventListener("click", async () => {
-    const r = await fetch(`/api/snapshot?t=${T}`).then((x) => x.json());
-    buildSettings(r.settings || {}); $("#settingsMsg").textContent = "";
+    const r = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((x) => x.json());
+    buildSettings(r.settings || {}); $("#settingsMsg").textContent = `${r.market_label} 시장 설정`;
     $("#drawer").hidden = false;
   });
   $("#drawerClose").addEventListener("click", () => { $("#drawer").hidden = true; });
@@ -430,7 +446,7 @@
     const out = {};
     $("#settingsForm").querySelectorAll("input, select").forEach((el) => {
       if (el.type === "checkbox") out[el.name] = el.checked;
-      else if (el.tagName === "SELECT") out[el.name] = el.value;
+      else if (el.tagName === "SELECT" || !el.dataset.mul) out[el.name] = el.value;
       else out[el.name] = Number(el.value) / (Number(el.dataset.mul) === 100 ? 100 : 1);
     });
     const r = await api("settings", out);
@@ -439,8 +455,58 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#drawer").hidden = true; });
 
   // ------------------------------------------------------------ 상태 반영
+  function renderTabs() {
+    const box = $("#mkt");
+    box.hidden = S.markets.length < 2;
+    for (const m of S.markets) {
+      let b = box.querySelector(`button[data-m="${m.market}"]`);
+      if (!b) {   // 버튼은 한 번만 만들고 이후엔 내용만 갱신 (클릭이 끊기지 않도록)
+        b = document.createElement("button");
+        b.dataset.m = m.market;
+        b.setAttribute("role", "tab");
+        b.innerHTML = `<i class="live"></i><span>${m.label}</span><small></small>`;
+        b.addEventListener("click", () => switchMarket(m.market));
+        box.appendChild(b);
+      }
+      const st = S.states[m.market];
+      const p = st ? st.risk.pnl_pct : 0;
+      const open = st ? ["OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION"].includes(st.phase) : m.open;
+      b.classList.toggle("on", m.market === S.market);
+      b.setAttribute("aria-selected", m.market === S.market);
+      b.querySelector(".live").classList.toggle("open", open);
+      const sm = b.querySelector("small");
+      sm.textContent = st ? pct(p) : ""; sm.className = cls(p);
+      b.title = open ? `${m.label} 장 진행 중` : `${m.label} 장 외 시간`;
+    }
+  }
+
+  async function switchMarket(m) {
+    if (m === S.market) return;
+    S.market = m;
+    S.selected = null; S.lastBar = null; S.fitFor = null; S.userPickAt = 0;
+    S.rows.forEach((r) => r.remove()); S.rows.clear();
+    S.cards.forEach((c) => c.remove()); S.cards.clear();
+    if (S.candle) { S.candle.setData([]); S.vwap.setData([]); }
+    $("#chartTitle").textContent = "감시 종목을 누르면 1분봉이 보입니다";
+    $("#pnlNum").dataset.text = ""; $("#pnlNum").innerHTML = "";
+    killShown = false;
+    await loadMarket();
+    renderTabs();
+  }
+
+  async function loadMarket() {
+    const s = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((r) => r.json());
+    S.cur = s.currency || "KRW";
+    if (S.chart) S.chart.applyOptions({ localization: { priceFormatter: (p) => won(p) } });
+    $("#log").innerHTML = "";
+    (s.logs || []).slice().reverse().forEach((l) => addLog(l, false));
+    renderReport(s.report);
+    applyState(s);
+  }
+
   function applyState(s) {
     S.snap = s;
+    S.cur = s.currency || S.cur;
     renderTop(s);
     renderRunway(s.risk);
     renderWatch(s.watch);
@@ -458,6 +524,12 @@
     ws.onopen = () => { retry = 0; };
     ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
+      if (m.kind === "state") { S.states[m.m] = m.data; }
+      if (m.m && m.m !== S.market) {
+        if (m.kind === "state" && Math.random() < 0.25) renderTabs();
+        return;
+      }
+      if (m.kind === "state" && Math.random() < 0.25) renderTabs();
       switch (m.kind) {
         case "state": applyState(m.data); break;
         case "ticks": onTicks(m.data); break;
@@ -478,15 +550,16 @@
 
   async function boot() {
     initChart();
-    const s = await fetch(`/api/snapshot?t=${T}`).then((r) => r.json());
-    (s.logs || []).slice().reverse().forEach((l) => addLog(l, false));
-    renderReport(s.report);
-    applyState(s);
+    S.markets = await fetch(`/api/markets?t=${T}`).then((r) => r.json());
+    // 장이 열려 있는 시장을 먼저 보여준다
+    S.market = (S.markets.find((m) => m.open) || S.markets[0]).market;
+    await loadMarket();
+    renderTabs();
     document.body.classList.remove("booting");
     document.body.classList.add("ready");
     connect();
     setInterval(async () => {
-      try { const f = await fetch(`/api/snapshot?t=${T}`).then((r) => r.json()); renderReport(f.report); } catch (e) {}
+      try { const f = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((r) => r.json()); renderReport(f.report); } catch (e) {}
     }, 5000);
   }
   boot();

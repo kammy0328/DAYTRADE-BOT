@@ -19,6 +19,7 @@ from typing import Callable
 from broker.base_client import BrokerError, TradingClient
 from core.models import (BROKER_STATUS_MAP, BrokerOrderUpdate, EntrySignal, ExitReason, Order, OrderState,
                          OrderType, Purpose, Side, new_client_id)
+from core.market import fmt_money, fmt_px, market_of
 from core.ticks import add_ticks
 from execution.portfolio import Portfolio
 from execution.risk_manager import RiskManager
@@ -176,7 +177,7 @@ class OrderManager:
         o.last_action_at = self.clock.now()
         self._persist(o, "ACCEPTED", {"broker_id": bid})
         kind = "매수" if o.side == Side.BUY else "매도"
-        px = "시장가" if o.order_type == OrderType.MARKET else f"{o.price:,.0f}"
+        px = "시장가" if o.order_type == OrderType.MARKET else fmt_px(o.symbol, o.price)
         why = "" if o.purpose == Purpose.ENTRY else f" · {o.exit_reason.value}"
         self._log("info", f"{self.name_of(o.symbol)} {kind} {o.remaining}주 {px}{why}")
 
@@ -327,13 +328,14 @@ class OrderManager:
             if sp and sig and first:
                 dist = sig - sp
                 pos.stop_price = pos.initial_stop = max(sp, pos.avg_price - dist) if dist > 0 else sp
-            self._log("info", f"{self.name_of(o.symbol)} 매수 체결 {dq}주 @ {price:,.0f}", "fill")
+            self._log("info", f"{self.name_of(o.symbol)} 매수 체결 {dq}주 @ {fmt_px(o.symbol, price)}", "fill")
             if self.on_entry_filled:
                 self.on_entry_filled(o.symbol, pos)
         else:
             net = self.pf.apply_exit_fill(o.client_id, o.symbol, dq, price, comm, tax,
                                           o.exit_reason or ExitReason.MANUAL, now)
-            self._log("info", f"{self.name_of(o.symbol)} 매도 체결 {dq}주 @ {price:,.0f} ({net:+,.0f}원)", "fill")
+            self._log("info", f"{self.name_of(o.symbol)} 매도 체결 {dq}주 @ {fmt_px(o.symbol, price)} "
+                                     f"({fmt_money(market_of(o.symbol), net, signed=True)})", "fill")
             if self.on_exit_filled:
                 self.on_exit_filled(o.symbol)
         if self.events:

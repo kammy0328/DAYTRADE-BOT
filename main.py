@@ -5,6 +5,11 @@
   python main.py --mode live     # 실거래 (UI 에서 '실거래 시작'을 눌러야 주문 시작)
   python main.py --browser       # 전용 창 대신 기본 브라우저로 열기
   python main.py --headless      # UI 창 없이 (서버만)
+  python main.py --market kr     # 국내만 (기본: both = 국내 + 미국)
+
+국내(09:00~15:30 KST)와 미국(현지 09:30~16:00 = KST 23:30~06:00, 서머타임 22:30~05:00)은 시간이 겹치지 않는다.
+두 시장 엔진이 토스 클라이언트 하나(토큰 1개·WebSocket 1개)를 공유한다 — 토스는 클라이언트당 유효 토큰이 1개뿐이라
+따로 만들면 서로의 토큰을 무효화한다.
 
 전용 창은 pywebview(Windows: Edge WebView2)를 사용한다. 비동기 엔진은 별도 스레드의 asyncio 루프에서 돈다.
 SIGINT/SIGTERM 또는 창 닫기 → 진입 주문 취소, 상태 저장, 연결 종료 (Graceful Shutdown).
@@ -24,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+from broker.toss_client import TossClient  # noqa: E402
 from config.settings import DATA_DIR, load_settings  # noqa: E402
 from engine import Engine  # noqa: E402
 from ui.server import UIServer  # noqa: E402
@@ -66,27 +72,46 @@ def setup_logging(settings) -> None:
 class Runner:
     def __init__(self, args):
         self.args = args
-        self.settings = load_settings(args.mode)
-        if args.port:
-            self.settings.ui_port = args.port
-        if args.speed:
-            self.settings.demo_speed = args.speed
+        markets = ["KR", "US"] if args.market == "both" else [args.market.upper()]
+        self.settings_by_market = {m: load_settings(args.mode, market=m) for m in markets}
+        self.settings = next(iter(self.settings_by_market.values()))
+        for s in self.settings_by_market.values():
+            if args.port:
+                s.ui_port = args.port
+            if args.speed:
+                s.demo_speed = args.speed
         setup_logging(self.settings)
         self.loop = asyncio.new_event_loop()
-        self.engine: Engine | None = None
+        self.engines: dict[str, Engine] = {}
         self.ui: UIServer | None = None
         self.ready = threading.Event()
         self.stopped = threading.Event()
 
     async def _main(self) -> None:
-        self.engine = Engine(self.settings)
-        self.ui = UIServer(self.engine, port=self.settings.ui_port)
+        mode = self.settings.mode
+        shared = None
+        if mode in ("paper", "live"):
+            # 국내·미국 엔진이 공유하는 토스 클라이언트 (실거래면 주문도 이 클라이언트로)
+            shared = TossClient(self.settings, trading_enabled=(mode == "live"))
+        for m, s in self.settings_by_market.items():
+            if shared is None:
+                self.engines[m] = Engine(s)
+            else:
+                self.engines[m] = Engine(s, md=shared, trading=shared if mode == "live" else None)
+        if shared is not None:
+            kr = self.engines.get("KR")
+            shared.limiter._is_peak = kr._is_peak if kr else (lambda: False)
+        self.ui = UIServer(self.engines, port=self.settings.ui_port)
         await self.ui.start()
-        await self.engine.start()
+        for e in self.engines.values():
+            await e.start()
         self.ready.set()
         self._stop_evt = asyncio.Event()
         await self._stop_evt.wait()
-        await self.engine.stop()
+        for e in self.engines.values():
+            await e.stop()
+        if shared is not None:
+            await shared.close()
         await self.ui.stop()
 
     def _thread(self) -> None:
@@ -149,6 +174,7 @@ class Runner:
 def main() -> None:
     ap = argparse.ArgumentParser(description="토스증권 단타 자동매매")
     ap.add_argument("--mode", choices=["demo", "paper", "live"], default=None)
+    ap.add_argument("--market", choices=["kr", "us", "both"], default="both", help="국내 / 미국 / 둘 다 (기본)")
     ap.add_argument("--browser", action="store_true", help="기본 브라우저로 UI 열기")
     ap.add_argument("--headless", action="store_true", help="UI 창 없이 실행")
     ap.add_argument("--port", type=int, default=None)

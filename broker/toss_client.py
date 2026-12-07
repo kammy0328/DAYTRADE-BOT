@@ -28,7 +28,9 @@ from broker.base_client import (BrokerError, ConnState, Holding, MarketDataClien
                                 TradingClient, Warning_)
 from broker.rate_limiter import RateLimiter
 from core.clock import kst_now
+from core.market import MARKETS, market_of, sec_of
 from core.models import BrokerOrderUpdate, OrderType, Side, Tick
+from core.ticks import fmt_price
 
 log = logging.getLogger("toss")
 
@@ -79,7 +81,7 @@ class TossClient(MarketDataClient, TradingClient):
         self.ip_blocked = False
         # websocket
         self.conn = ConnState()
-        self._desired_ticks: list[str] = []
+        self._desired: dict[str, list[str]] = {"KR": [], "US": []}   # 시장별 실시간 체결 구독
         self._declare_evt = asyncio.Event()
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._ws_task: asyncio.Task | None = None
@@ -92,6 +94,36 @@ class TossClient(MarketDataClient, TradingClient):
         self.on_conditional_update = None
         self.on_reconnected = None
         self.on_alert: Callable[[str, str], None] | None = None
+        self._handlers: dict[str, dict] = {}   # 시장별 콜백 (국내·미국 엔진이 클라이언트 하나를 공유)
+        self._market_hours_fns: list[Callable[[], bool]] = []
+
+    def register(self, market: str, *, on_tick=None, on_order_update=None, on_conditional_update=None,
+                 on_reconnected=None, on_alert=None, is_market_hours=None) -> None:
+        """국내·미국 엔진이 같은 클라이언트(토큰 1개·WS 1개)를 공유할 때 시장별 콜백 등록."""
+        self._handlers[market] = {"tick": on_tick, "order": on_order_update, "cond": on_conditional_update,
+                                  "reconn": on_reconnected, "alert": on_alert}
+        if is_market_hours:
+            self._market_hours_fns.append(is_market_hours)
+        if on_alert:
+            self.on_alert = self._fanout_alert
+
+    def _fanout_alert(self, kind: str, msg: str) -> None:
+        for h in self._handlers.values():
+            if h.get("alert"):
+                h["alert"](kind, msg)
+
+    def _h(self, market: str, key: str, fallback):
+        h = self._handlers.get(market)
+        return (h or {}).get(key) or fallback
+
+    def _any_market_hours(self) -> bool:
+        if not self._market_hours_fns:
+            return self._is_market_hours()
+        return any(f() for f in self._market_hours_fns)
+
+    @property
+    def _desired_ticks(self) -> list[str]:
+        return self._desired["KR"] + self._desired["US"]
 
     @property
     def is_live(self) -> bool:
@@ -237,17 +269,17 @@ class TossClient(MarketDataClient, TradingClient):
         if before:
             params["before"] = before.isoformat()
         res = await self._request("GET", "/api/v1/candles", "MARKET_DATA_CHART", params=params)
-        return _candles(res)
+        return _candles(res, MARKETS[market_of(symbol)].tz)
 
     async def get_daily_candles(self, symbol: str, count: int = 2) -> list[dict]:
         res = await self._request("GET", "/api/v1/candles", "MARKET_DATA_CHART",
                                   params={"symbol": symbol, "interval": "1d", "count": count})
-        return _candles(res)
+        return _candles(res, MARKETS[market_of(symbol)].tz)
 
     async def get_rankings(self, kind: str = "MARKET_TRADING_AMOUNT", count: int = 100,
-                           exclude_caution: bool = True) -> list[RankingItem]:
+                           exclude_caution: bool = True, market: str = "KR") -> list[RankingItem]:
         res = await self._request("GET", "/api/v1/rankings", "RANKING", params={
-            "type": kind, "marketCountry": "KR", "duration": "realtime",
+            "type": kind, "marketCountry": market, "duration": "realtime",
             "excludeInvestmentCaution": "true" if exclude_caution else "false", "count": count})
         out = []
         for it in (res or {}).get("rankings", []):
@@ -297,11 +329,13 @@ class TossClient(MarketDataClient, TradingClient):
         prev = [c for c in cs if c["t"].date() < today]
         return prev[-1]["c"] if prev else None
 
-    async def get_market_calendar(self) -> dict | None:
-        res = await self._request("GET", "/api/v1/market-calendar/KR", "MARKET_INFO")
+    async def get_market_calendar(self, market: str = "KR") -> dict | None:
+        res = await self._request("GET", f"/api/v1/market-calendar/{market}", "MARKET_INFO")
         today = (res or {}).get("today") or {}
-        integ = today.get("integrated")
-        return (integ or {}).get("regularMarket") if integ else None
+        if market == "KR":
+            integ = today.get("integrated")
+            return (integ or {}).get("regularMarket") if integ else None
+        return today.get("regularMarket")
 
     # ------------------------------------------------------------------ trading
     def _need_trading(self) -> None:
@@ -313,7 +347,7 @@ class TossClient(MarketDataClient, TradingClient):
         body = {"clientOrderId": client_id, "symbol": symbol, "side": side.value,
                 "orderType": order_type.value, "quantity": str(int(qty)), "timeInForce": "DAY"}
         if order_type == OrderType.LIMIT:
-            body["price"] = str(int(price))
+            body["price"] = fmt_price(price, sec_of(symbol))
         # clientOrderId 멱등키 덕분에 네트워크 오류 재시도가 안전하다
         res = await self._request("POST", "/api/v1/orders", "ORDER", body=body, account=True, priority=0,
                                   idempotent=True)
@@ -323,7 +357,7 @@ class TossClient(MarketDataClient, TradingClient):
         self._need_trading()
         body = {"orderType": order_type.value, "quantity": str(int(qty))}
         if order_type == OrderType.LIMIT:
-            body["price"] = str(int(price))
+            body["price"] = fmt_price(price, "US_STOCK" if isinstance(price, float) and price % 1 else "STOCK")
         res = await self._request("POST", f"/api/v1/orders/{broker_id}/modify", "ORDER", body=body,
                                   account=True, priority=0, idempotent=False)
         return res["orderId"]
@@ -342,25 +376,25 @@ class TossClient(MarketDataClient, TradingClient):
                                   account=True, priority=2)
         return [parse_order(o) for o in (res or {}).get("orders", [])]
 
-    async def get_holdings(self) -> list[Holding]:
+    async def get_holdings(self, market: str = "KR") -> list[Holding]:
         res = await self._request("GET", "/api/v1/holdings", "ASSET", account=True, priority=2)
         out = []
         for it in (res or {}).get("items", []):
-            if it.get("marketCountry") != "KR":
+            if it.get("marketCountry") != market:
                 continue
             out.append(Holding(symbol=it["symbol"], name=it.get("name", ""), qty=int(_f(it.get("quantity"))),
                                avg_price=_f(it.get("averagePurchasePrice")), last_price=_f(it.get("lastPrice"))))
         return out
 
-    async def get_buying_power(self) -> float:
-        res = await self._request("GET", "/api/v1/buying-power", "ORDER_INFO", params={"currency": "KRW"},
-                                  account=True, priority=3)
+    async def get_buying_power(self, market: str = "KR") -> float:
+        res = await self._request("GET", "/api/v1/buying-power", "ORDER_INFO",
+                                  params={"currency": MARKETS[market].currency}, account=True, priority=3)
         return _f(res.get("cashBuyingPower"))
 
-    async def get_commission_rate(self) -> float | None:
+    async def get_commission_rate(self, market: str = "KR") -> float | None:
         res = await self._request("GET", "/api/v1/commissions", "ORDER_INFO", account=True, priority=6)
         for r in res or []:
-            if r.get("marketCountry") == "KR":
+            if r.get("marketCountry") == market:
                 return _f(r.get("commissionRate"))
         return None
 
@@ -368,7 +402,7 @@ class TossClient(MarketDataClient, TradingClient):
         self._need_trading()
         body = {"symbol": symbol, "type": "SINGLE", "quantity": str(int(qty)), "orderType": "MARKET",
                 "clientOrderId": client_id, "expireDate": expire_date,
-                "first": {"orderSide": "SELL", "triggerPrice": str(int(trigger))}}
+                "first": {"orderSide": "SELL", "triggerPrice": fmt_price(trigger, sec_of(symbol))}}
         res = await self._request("POST", "/api/v1/conditional-orders", "CONDITIONAL_ORDER", body=body,
                                   account=True, priority=1, idempotent=True)
         return res["conditionalOrderId"]
@@ -384,10 +418,10 @@ class TossClient(MarketDataClient, TradingClient):
         return (res or {}).get("conditionalOrders", [])
 
     # ------------------------------------------------------------------ websocket
-    async def set_tick_subscriptions(self, symbols: list[str]) -> None:
+    async def set_tick_subscriptions(self, symbols: list[str], market: str = "KR") -> None:
         uniq = list(dict.fromkeys(symbols))
-        if uniq != self._desired_ticks:
-            self._desired_ticks = uniq
+        if uniq != self._desired.get(market):
+            self._desired[market] = uniq
             self._declare_evt.set()
 
     def force_reconnect(self, reason: str = "") -> None:
@@ -401,9 +435,12 @@ class TossClient(MarketDataClient, TradingClient):
         if self.trading_enabled and self.account_seq:
             acct = [self.account_seq]
             budget -= 2
-        ticks = self._desired_ticks[:budget]
-        if ticks:
-            decl.append({"type": "trade:kr", "codes": ticks})
+        kr = self._desired["KR"][:budget]
+        us = self._desired["US"][:max(0, budget - len(kr))]
+        if kr:
+            decl.append({"type": "trade:kr", "codes": kr})
+        if us:
+            decl.append({"type": "trade:us", "codes": us})
         if acct:
             decl.append({"type": "personal:order", "codes": acct})
             decl.append({"type": "personal:conditional-order", "codes": acct})
@@ -452,8 +489,11 @@ class TossClient(MarketDataClient, TradingClient):
             self._declare_evt.set()
             tasks = [asyncio.create_task(self._ws_pinger()), asyncio.create_task(self._ws_declarer()),
                      asyncio.create_task(self._ws_reader()), asyncio.create_task(self._ws_watchdog(token_v))]
-            if not first and self.on_reconnected:
-                asyncio.create_task(self.on_reconnected())
+            if not first:
+                cbs = [h["reconn"] for h in self._handlers.values() if h.get("reconn")] or \
+                    ([self.on_reconnected] if self.on_reconnected else [])
+                for cb in cbs:
+                    asyncio.create_task(cb())
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for t in pending:
                 t.cancel()
@@ -502,7 +542,7 @@ class TossClient(MarketDataClient, TradingClient):
             if self._token_version != token_v:
                 return  # 토큰이 바뀌면 이전 연결은 곧 auth-revoked → 선제 재연결
             idle = time.monotonic() - self.conn.last_msg_mono
-            if self._desired_ticks and self._is_market_hours() and idle > self.api.ws_stale_s:
+            if self._desired_ticks and self._any_market_hours() and idle > self.api.ws_stale_s:
                 self.conn.last_error = f"stale {idle:.0f}s"
                 return
 
@@ -531,19 +571,26 @@ class TossClient(MarketDataClient, TradingClient):
         if ftype == "message":
             topic: str = frame.get("topic", "")
             data = frame.get("data") or {}
-            if topic.startswith("trade:kr:"):
-                if self.on_tick:
-                    self.on_tick(Tick(topic[9:], _f(data.get("price")), _f(data.get("volume")),
-                                      _ts(data.get("timestamp")) or kst_now()))
-            elif topic.startswith("orderbook:kr:"):
+            if topic.startswith("trade:kr:") or topic.startswith("trade:us:"):
+                mk = "KR" if topic.startswith("trade:kr:") else "US"
+                cb = self._h(mk, "tick", self.on_tick)
+                if cb:
+                    ts = (_ts(data.get("timestamp")) or kst_now()).astimezone(MARKETS[mk].tz)
+                    cb(Tick(topic[9:], _f(data.get("price")), _f(data.get("volume")), ts))
+            elif topic.startswith("orderbook:"):
                 if self.on_orderbook:
-                    self.on_orderbook(topic[13:], data)
+                    self.on_orderbook(topic.split(":", 2)[2], data)
             elif topic.startswith("personal:order:"):
-                if self.on_order_update and data.get("order"):
-                    self.on_order_update(parse_order(data["order"], data.get("event", "")))
+                if data.get("order"):
+                    u = parse_order(data["order"], data.get("event", ""))
+                    cb = self._h(market_of(u.symbol), "order", self.on_order_update)
+                    if cb:
+                        cb(u)
             elif topic.startswith("personal:conditional-order:"):
-                if self.on_conditional_update:
-                    self.on_conditional_update(data)
+                sym = (data.get("conditionalOrder") or {}).get("symbol", "")
+                cb = self._h(market_of(sym) if sym else "KR", "cond", self.on_conditional_update)
+                if cb:
+                    cb(data)
         elif ftype == "subscriptions":
             self.conn.subscribed = frame.get("subscribed", [])
             rej = frame.get("rejected", [])
@@ -551,7 +598,8 @@ class TossClient(MarketDataClient, TradingClient):
             bad = {r.get("target", "").split(":")[-1] for r in rej
                    if r.get("code") in ("stock-not-found", "symbol-market-mismatch")}
             if bad:
-                self._desired_ticks = [s for s in self._desired_ticks if s not in bad]
+                for mk in self._desired:
+                    self._desired[mk] = [s for s in self._desired[mk] if s not in bad]
         elif ftype == "error":
             code = (frame.get("error") or {}).get("code")
             self.conn.last_error = code or "error"
@@ -560,12 +608,14 @@ class TossClient(MarketDataClient, TradingClient):
                 loop.call_later(1.1, self._declare_evt.set)
 
 
-def _candles(res) -> list[dict]:
+def _candles(res, tz=None) -> list[dict]:
     cs = []
     for c in (res or {}).get("candles", []):
         t = _ts(c.get("timestamp"))
         if t is None:
             continue
+        if tz is not None:
+            t = t.astimezone(tz)
         cs.append({"t": t, "o": _f(c.get("openPrice")), "h": _f(c.get("highPrice")), "l": _f(c.get("lowPrice")),
                    "c": _f(c.get("closePrice")), "v": _f(c.get("volume"))})
     cs.sort(key=lambda x: x["t"])

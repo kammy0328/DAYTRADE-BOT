@@ -188,7 +188,9 @@ def build_report(trades: list[dict], capital: float, day: str = "") -> dict:
     }
 
 
-def format_report(r: dict) -> str:
+def format_report(r: dict, market: str | None = None) -> str:
+    from core.market import fmt_money
+    mk = market or r.get("market", "KR")
     reason_ko = {e.value: n for e, n in [
         (ExitReason.STOP_LOSS, "손절"), (ExitReason.TRAILING_STOP, "트레일링"), (ExitReason.TAKE_PROFIT, "익절"),
         (ExitReason.TIME_CUT, "타임컷"), (ExitReason.MARKET_CLOSE, "장마감"), (ExitReason.KILL_SWITCH, "킬스위치"),
@@ -196,10 +198,10 @@ def format_report(r: dict) -> str:
     payoff = f"{r['payoff']:.2f}" if r["payoff"] is not None else "-"
     lines = [
         f"[리포트 {r['day']}]",
-        f"순손익 {r['net']:+,.0f}원 ({r['net_pct']*100:+.2f}%)",
+        f"순손익 {fmt_money(mk, r['net'], signed=True)} ({r['net_pct']*100:+.2f}%)",
         f"거래 {r['trades']}회 · 승률 {r['win_rate']*100:.0f}% · 손익비 {payoff}",
-        f"최대 낙폭 {r['mdd_pct']*100:.2f}% · 비용 {r['costs']:,.0f}원",
+        f"최대 낙폭 {r['mdd_pct']*100:.2f}% · 비용 {fmt_money(mk, r['costs'])}",
     ]
     for k, v in r["by_reason"].items():
-        lines.append(f"  {reason_ko.get(k, k)} {v['count']}회 {v['net']:+,.0f}원")
+        lines.append(f"  {reason_ko.get(k, k)} {v['count']}회 {fmt_money(mk, v['net'], signed=True)}")
     return "\n".join(lines)

@@ -16,8 +16,13 @@ def kst_now() -> datetime:
 
 
 class Clock:
+    """실시간 시계. tz 를 주면 그 시장 현지 시각으로 now() 를 돌려준다."""
+
+    def __init__(self, tz=None):
+        self.tz = tz or KST
+
     def now(self) -> datetime:
-        return kst_now()
+        return datetime.now(self.tz)
 
     def monotonic(self) -> float:
         return _time.monotonic()
@@ -31,6 +36,7 @@ class SimClock(Clock):
     """시작 시각부터 speed 배속으로 흐르는 시계. manual=True면 advance()로만 진행."""
 
     def __init__(self, start: datetime, speed: float = 1.0, manual: bool = False):
+        self.tz = start.tzinfo or KST
         self._start = start
         self._speed = speed
         self._manual = manual
@@ -80,33 +86,44 @@ class Phase(str, enum.Enum):
 
 
 class MarketSchedule:
+    """시장 현지 시각 기준 장 단계. now 는 어떤 시간대로 와도 현지 시각으로 바꿔 판단한다."""
+
     def __init__(self, settings, holiday: bool = False):
         self.s = settings
         self.holiday = holiday
+        prof = getattr(settings, "profile", None)
+        self.tz = prof.tz if prof else KST
+        h, m = (prof.open_hm if prof else "09:00").split(":")
+        self.base_open = time(int(h), int(m))
         # 토스 장 운영 캘린더로 덮어쓸 수 있는 값
         self.open_t: time = settings.t("market_open")
         self.auction_t: time = settings.t("closing_auction")
         self.close_t: time = settings.t("market_close")
 
     def apply_calendar(self, regular: dict | None) -> None:
-        """market-calendar/KR 의 today.integrated.regularMarket 를 반영 (조기 개장/지연 대응)."""
+        """토스 장 운영 캘린더의 정규장(regularMarket, KST 표기)을 현지 시각으로 반영 (조기 개장·조기 폐장 대응)."""
         if not regular:
             self.holiday = True
             return
         self.holiday = False
+
+        def local(key):
+            return datetime.fromisoformat(regular[key]).astimezone(self.tz).time().replace(tzinfo=None)
         try:
-            self.open_t = datetime.fromisoformat(regular["startTime"]).timetz().replace(tzinfo=None)
-            self.auction_t = datetime.fromisoformat(regular["singlePriceAuctionStartTime"]).timetz().replace(tzinfo=None)
-            self.close_t = datetime.fromisoformat(regular["endTime"]).timetz().replace(tzinfo=None)
+            self.open_t = local("startTime")
+            self.close_t = local("endTime")
+            self.auction_t = local("singlePriceAuctionStartTime") if regular.get("singlePriceAuctionStartTime") \
+                else self.close_t
         except (KeyError, ValueError, TypeError):
             pass
 
     def _shift(self, base: time) -> time:
-        """설정 시각은 09:00 개장 기준. 개장 시각이 바뀌면 같은 만큼 민다."""
-        delta = (datetime.combine(date.today(), self.open_t) - datetime.combine(date.today(), time(9, 0)))
+        """설정 시각은 기본 개장 시각 기준. 개장 시각이 바뀌면 같은 만큼 민다."""
+        delta = (datetime.combine(date.today(), self.open_t) - datetime.combine(date.today(), self.base_open))
         return (datetime.combine(date.today(), base) + delta).time()
 
     def phase(self, now: datetime) -> Phase:
+        now = now.astimezone(self.tz)
         if self.holiday or now.weekday() >= 5:
             return Phase.CLOSED
         t = now.time().replace(tzinfo=None)
@@ -128,8 +145,10 @@ class MarketSchedule:
         return Phase.AFTER
 
     def is_peak(self, now: datetime) -> bool:
-        t = now.time().replace(tzinfo=None)
+        """토스 ORDER_INFO 피크 한도(09:00~09:10 KST) 구간 여부."""
+        t = now.astimezone(KST).time().replace(tzinfo=None)
         return time(9, 0) <= t < time(9, 10)
 
     def at(self, now: datetime, key: str) -> datetime:
-        return datetime.combine(now.date(), self._shift(self.s.t(key)), tzinfo=KST)
+        now = now.astimezone(self.tz)
+        return datetime.combine(now.date(), self._shift(self.s.t(key)), tzinfo=self.tz)

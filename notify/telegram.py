@@ -16,7 +16,8 @@ log = logging.getLogger("telegram")
 
 
 class Notifier:
-    def __init__(self, settings, mode: str):
+    def __init__(self, settings, mode: str, market_label: str = ""):
+        self.market_label = market_label
         self.token = settings.secrets.telegram_bot_token
         self.chat_id = settings.secrets.telegram_chat_id
         self.enabled = bool(settings.notify.telegram_enabled and self.token and self.chat_id)
@@ -35,7 +36,7 @@ class Notifier:
             return False
         self._last[kind] = now
         tag = {"live": "실거래", "paper": "페이퍼", "demo": "데모"}.get(self.mode, self.mode)
-        msg = f"[단타봇 {tag}] {text}"
+        msg = f"[단타봇 {self.market_label + ' ' if self.market_label else ''}{tag}] {text}"
         self.sent.append(msg)
         self.sent = self.sent[-50:]
         if not self.enabled:

@@ -18,6 +18,7 @@ from broker.toss_client import TossClient
 from config.settings import Settings
 from core.clock import Clock, MarketSchedule, Phase, SimClock
 from core.events import EventBus
+from core.market import fmt_px
 from core.models import Candle, EntrySignal, ExitReason, Position, Purpose, Tick, new_client_id
 from core.ticks import round_to_tick
 from core.timesync import ntp_offset
@@ -39,23 +40,30 @@ class Engine:
     def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None):
         self.s = settings
         self.mode = settings.mode
+        self.market = settings.market
+        self.prof = settings.profile
+        self.tz = self.prof.tz
         if clock is None:
-            clock = SimClock(demo_start_time(), settings.demo_speed) if self.mode == "demo" else Clock()
+            clock = SimClock(demo_start_time(market=self.market), settings.demo_speed) if self.mode == "demo" \
+                else Clock(self.tz)
         self.clock = clock
         self.db = LoggerDB(settings.db_path, self.mode)
         self.events = EventBus()
         self.schedule = MarketSchedule(settings)
-        self.notifier = Notifier(settings, self.mode)
+        self.notifier = Notifier(settings, self.mode, self.prof.label)
 
+        self._owns_clients = md is None
         if md is not None:
-            # 외부 주입 (시장 리플레이 등)
+            # 외부 주입 (시장 리플레이, 국내·미국 공유 토스 클라이언트)
             self.md = md
             self.trading = trading or PaperBroker(settings, clock)
         elif self.mode == "demo":
             # 데모는 화면·흐름 시연용: 신호가 자주 나오도록 거래량 조건만 완화 (실전 설정에는 영향 없음)
             settings.strategy.vol_mult = min(settings.strategy.vol_mult, 1.6)
             settings.scanner.min_rvol = min(settings.scanner.min_rvol, 2.0)
-            self.md = DemoMarket(clock)
+            if self.market == "US":
+                settings.scanner.min_trading_amount = min(settings.scanner.min_trading_amount, 2_000_000)
+            self.md = DemoMarket(clock, market=self.market)
             self.trading = PaperBroker(settings, clock)
             self.md.paper = self.trading
         elif self.mode == "paper":
@@ -72,6 +80,7 @@ class Engine:
         self.scanner = Scanner(settings, self.md, self.candles, clock, self.db, self.events)
         self.regime = RegimeFilter(settings, self.md, self.candles, clock)
         self.strategy = make_strategy(settings)
+        self._tick_strategy = getattr(self.strategy, "tick_driven", False)
         self.pf = Portfolio(settings)
         self.risk = RiskManager(settings, self.pf, clock)
         self.om = OrderManager(settings, self.trading, self.pf, self.risk, clock, self.db, self.events,
@@ -80,13 +89,18 @@ class Engine:
         self.rec = Reconciler(settings, self.trading, self.pf, self.om, self.risk, clock, self.db, self.events,
                               name_of=self.scanner.name)
 
-        # 배선
-        self.md.on_tick = self._on_tick
-        self.md.on_reconnected = self._on_ws_reconnected
-        self.trading.on_order_update = self.om.on_broker_update
-        self.trading.on_conditional_update = self._on_conditional
+        # 배선 (토스 클라이언트를 국내·미국 엔진이 공유하면 시장별로 등록)
         if isinstance(self.md, TossClient):
-            self.md.on_alert = self._alert
+            self.md.register(self.market, on_tick=self._on_tick, on_reconnected=self._on_ws_reconnected,
+                             on_alert=self._alert, is_market_hours=self._is_market_hours,
+                             **({"on_order_update": self.om.on_broker_update,
+                                 "on_conditional_update": self._on_conditional} if self.trading is self.md else {}))
+        else:
+            self.md.on_tick = self._on_tick
+            self.md.on_reconnected = self._on_ws_reconnected
+        if self.trading is not self.md:
+            self.trading.on_order_update = self.om.on_broker_update
+            self.trading.on_conditional_update = self._on_conditional
         self.candles.on_close.append(self._on_bar_close)
         self.scanner.on_watch_changed = self._on_watch_changed
         self.om.on_entry_filled = lambda sym, pos: self._schedule_cat_sync(sym)
@@ -173,7 +187,9 @@ class Engine:
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
-        for c in {id(self.md): self.md, id(self.trading): self.trading}.values():
+        clients = {id(self.md): self.md, id(self.trading): self.trading} if self._owns_clients else \
+            ({id(self.trading): self.trading} if self.trading is not self.md else {})
+        for c in clients.values():
             try:
                 await c.close()
             except Exception:
@@ -236,7 +252,7 @@ class Engine:
                 self._alert("TOKEN", f"토큰 갱신 실패: {e.code}")
         # 장 운영 시간 (조기개장·지연 대응)
         try:
-            self.schedule.apply_calendar(await self.md.get_market_calendar())
+            self.schedule.apply_calendar(await self.md.get_market_calendar(market=self.market))
             if self.schedule.holiday:
                 self.log("info", "오늘은 휴장일입니다")
         except BrokerError as e:
@@ -251,7 +267,7 @@ class Engine:
                 self._alert("CLOCK", f"PC 시계가 {off:+.1f}초 어긋나 있습니다. Windows 시간 동기화를 실행하세요.")
         # 수수료율
         try:
-            rate = await self.trading.get_commission_rate()
+            rate = await self.trading.get_commission_rate(market=self.market)
             if rate:
                 self.s.risk.commission_rate = rate
         except BrokerError:
@@ -275,6 +291,8 @@ class Engine:
 
     # ------------------------------------------------------------------ 이벤트 핸들러
     def _on_tick(self, t: Tick) -> None:
+        if t.ts.tzinfo is not self.tz:
+            t.ts = t.ts.astimezone(self.tz)
         if self.paper is not None:
             self.paper.on_market_tick(t)
         self.candles.on_tick(t, self.clock.monotonic())
@@ -286,6 +304,12 @@ class Engine:
             if sig is not None:
                 p.exiting = True
                 asyncio.ensure_future(self._exit(sig.symbol, sig.qty, sig.reason, sig.note))
+        elif self._tick_strategy and self.phase == Phase.TRADING and t.symbol in self.scanner.watch:
+            ser = self.candles.series.get(t.symbol)
+            if ser is not None and ser.seeded and not self._past_entry_window():
+                es = self.strategy.on_tick(t.symbol, t.price, ser, self.clock.now())
+                if es is not None:
+                    asyncio.ensure_future(self._try_entry(es))
 
     async def _exit(self, symbol: str, qty: int, reason: ExitReason, note: str = "") -> None:
         if note:
@@ -301,12 +325,22 @@ class Engine:
             self.events.publish("chart", self.candles.chart_payload(symbol))
         if self.phase != Phase.TRADING or symbol not in self.scanner.watch:
             return
+        if self._past_entry_window():
+            return
         ser = self.candles.series.get(symbol)
         if not ser or not ser.seeded:
             return
         sig = self.strategy.on_bar_close(symbol, bar, ser, self.clock.now())
         if sig is not None:
             asyncio.ensure_future(self._try_entry(sig))
+
+    def _past_entry_window(self) -> bool:
+        wend = self.s.strategy.entry_window_end
+        if not wend:
+            return False
+        h, m = (int(x) for x in wend.split(":"))
+        now = self.clock.now().astimezone(self.tz)
+        return now.hour * 60 + now.minute >= h * 60 + m
 
     async def _try_entry(self, sig: EntrySignal) -> None:
         sym = sig.symbol
@@ -327,7 +361,7 @@ class Engine:
             self.log("info", f"{name} 진입 신호 보류 — {block}", "signal")
             return
         try:
-            bp = await self.trading.get_buying_power()
+            bp = await self.trading.get_buying_power(market=self.market)
         except BrokerError as e:
             self.log("warn", f"매수가능금액 조회 실패: {e.code}")
             return
@@ -337,7 +371,7 @@ class Engine:
         if qty < 1:
             self.log("info", f"{name} 진입 수량 0 (자금/리스크 한도)", "signal")
             return
-        self.log("info", f"{name} 진입 신호 — {sig.reason}, {qty}주, 손절 {stop:,.0f}", "signal")
+        self.log("info", f"{name} 진입 신호 — {sig.reason}, {qty}주, 손절 {fmt_px(sym, stop)}", "signal")
         await self.om.submit_entry(sig, qty, stop)
 
     def _on_conditional(self, data: dict) -> None:
@@ -361,7 +395,7 @@ class Engine:
         await self.rec.run()
 
     async def _on_watch_changed(self, subs: list[str]) -> None:
-        await self.md.set_tick_subscriptions(subs)
+        await self.md.set_tick_subscriptions(subs, market=self.market)
 
     def _on_position_closed(self, symbol: str) -> None:
         self._schedule_cat_sync(symbol)
@@ -406,7 +440,7 @@ class Engine:
                     (self.clock.now().date() + timedelta(days=1)).isoformat())
                 self._cat_ids[symbol] = (cid, want_qty, trigger)
                 p.catastrophe_id = cid
-                self.log("info", f"{p.name} 서버측 비상 손절 등록 {trigger:,.0f} ({want_qty}주)")
+                self.log("info", f"{p.name} 서버측 비상 손절 등록 {fmt_px(symbol, trigger)} ({want_qty}주)")
             except BrokerError as e:
                 self.log("warn", f"{p.name} 비상 손절 등록 실패: {e.code}")
 
@@ -466,6 +500,7 @@ class Engine:
         if self.phase == Phase.AFTER and self._report_sent_day != self.day.isoformat():
             self._report_sent_day = self.day.isoformat()
             rep = self.db.daily_report(self.day.isoformat(), self.risk.capital)
+            rep["market"] = self.market
             self.events.publish("report", rep)
             self.log("info", format_report(rep).replace("\n", " | "), "report")
             if self.s.notify.daily_report:
@@ -521,7 +556,7 @@ class Engine:
                     log.exception("scan: %r", e)
             elif self.pf.positions:
                 self.scanner.held = set(self.pf.positions)
-                await self.md.set_tick_subscriptions(self.scanner.subscriptions())
+                await self.md.set_tick_subscriptions(self.scanner.subscriptions(), market=self.market)
             await asyncio.sleep(self._real(self.s.scanner.interval_s))
 
     async def _regime_loop(self) -> None:
@@ -607,7 +642,12 @@ class Engine:
             if self.selected:
                 return {"ok": True, "chart": self.candles.chart_payload(self.selected)}
         elif cmd == "settings":
+            prev_strategy = self.s.strategy.name
             applied = self.s.apply_overrides(arg or {})
+            self.s.apply_strategy_preset()
+            if self.s.strategy.name != prev_strategy:
+                self.strategy = make_strategy(self.s)
+                self._tick_strategy = getattr(self.strategy, "tick_driven", False)
             self.s.save_user_overrides()
             self.log("info", f"설정 변경: {', '.join(applied) or '없음'}")
             return {"ok": True, "applied": applied, "settings": self.settings_view()}
@@ -639,7 +679,10 @@ class Engine:
             watch.append(d)
         conn = self.md.conn
         snap = {
-            "mode": self.mode, "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
+            "mode": self.mode, "market": self.market, "market_label": self.prof.label,
+            "currency": self.prof.currency, "decimals": self.prof.decimals,
+            "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,
+            "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
             "risk": self.risk.to_dict(), "regime": self.regime.to_dict(),
             "positions": [p.to_dict(now) for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],

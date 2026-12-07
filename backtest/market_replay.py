@@ -30,7 +30,7 @@ from pathlib import Path
 from broker.base_client import ConnState, MarketDataClient, RankingItem, StockInfo
 from broker.paper_broker import PaperBroker
 from config.settings import Settings
-from core.clock import KST, SimClock
+from core.clock import SimClock
 from core.models import Tick
 from engine import Engine
 from storage.logger_db import build_report
@@ -63,6 +63,16 @@ class _Series:
             acc += b["c"] * b["v"]
             self.cum_amt.append(acc)
         self.by_time = {b["t"]: b for b in bars}
+        self.day_close: dict = {}
+        self.day_ohlc: dict = {}
+        for b in bars:
+            d = b["t"].date()
+            self.day_close[d] = b["c"]
+            x = self.day_ohlc.get(d)
+            if x is None:
+                self.day_ohlc[d] = [b["o"], b["h"], b["l"], b["c"]]
+            else:
+                x[1] = max(x[1], b["h"]); x[2] = min(x[2], b["l"]); x[3] = b["c"]
 
     def last_idx_before(self, t: datetime) -> int:
         return bisect.bisect_left(self.ts, t) - 1
@@ -72,6 +82,7 @@ class ReplayMarket(MarketDataClient):
     def __init__(self, ds: ReplayDataset, clock):
         self.ds = ds
         self.clock = clock
+        self.tz = clock.tz
         self.conn = ConnState(connected=True)
         self.on_tick = None
         self.on_orderbook = None
@@ -87,11 +98,11 @@ class ReplayMarket(MarketDataClient):
     async def start(self) -> None: ...
     async def close(self) -> None: ...
 
-    async def set_tick_subscriptions(self, symbols):
+    async def set_tick_subscriptions(self, symbols, market="KR"):
         self.subs = list(dict.fromkeys(symbols))
         self.conn.subscribed = [f"trade:kr:{s}" for s in self.subs]
 
-    async def get_rankings(self, kind="MARKET_TRADING_AMOUNT", count=100, exclude_caution=True):
+    async def get_rankings(self, kind="MARKET_TRADING_AMOUNT", count=100, exclude_caution=True, market="KR"):
         cut = self._cut()
         out = []
         for sym in self.ds.universe.get(self.day, []):
@@ -111,7 +122,8 @@ class ReplayMarket(MarketDataClient):
                 for i, (s, last, pc, amt) in enumerate(out[:count])]
 
     async def get_stocks(self, symbols):
-        return {s: StockInfo(s, self.ds.names.get(s, s), "", "STOCK", s.endswith("0")) for s in symbols}
+        return {s: StockInfo(s, self.ds.names.get(s, s), "", "STOCK", s.endswith("0") if s[:1].isdigit() else True)
+                for s in symbols}
 
     async def get_warnings(self, symbol):
         return []
@@ -134,9 +146,13 @@ class ReplayMarket(MarketDataClient):
         ser = self.series.get(symbol)
         if not ser:
             return []
-        days = sorted({t.date() for t in ser.ts if t.date() <= self.day})[-count:]
-        return [{"t": datetime.combine(d, datetime.min.time(), tzinfo=KST), "o": 0, "h": 0, "l": 0, "c": 0, "v": 0}
-                for d in days]
+        days = sorted(d for d in ser.day_close if d <= self.day)[-count:]
+        out = []
+        for d in days:
+            o, h, l, c = ser.day_ohlc[d] if d < self.day else (0, 0, 0, 0)
+            out.append({"t": datetime.combine(d, datetime.min.time(), tzinfo=self.tz), "o": o, "h": h, "l": l,
+                        "c": c, "v": 0})
+        return out
 
     async def get_index_prices(self, symbols):
         out = {}
@@ -159,20 +175,27 @@ class ReplayMarket(MarketDataClient):
     async def get_index_prev_close(self, symbol):
         return self.ds.index_prev_close.get((symbol, self.day))
 
-    async def get_market_calendar(self):
-        d = self.day.isoformat()
-        return {"startTime": f"{d}T09:00:00+09:00", "singlePriceAuctionStartTime": f"{d}T15:20:00+09:00",
-                "endTime": f"{d}T15:30:00+09:00"}
+    async def get_market_calendar(self, market="KR"):
+        d = self.day
+        if self.tz.key == "Asia/Seoul":
+            s = d.isoformat()
+            return {"startTime": f"{s}T09:00:00+09:00", "singlePriceAuctionStartTime": f"{s}T15:20:00+09:00",
+                    "endTime": f"{s}T15:30:00+09:00"}
+        o = datetime.combine(d, datetime.min.time(), tzinfo=self.tz).replace(hour=9, minute=30)
+        return {"startTime": o.isoformat(), "endTime": o.replace(hour=16, minute=0).isoformat()}
 
 
-async def _drain(n: int = 12) -> None:
+async def _drain(n: int = 4) -> None:
     for _ in range(n):
         await asyncio.sleep(0)
 
 
 async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: str,
                      until: datetime | None = None, log=None) -> dict:
-    start = datetime.combine(day, datetime.min.time(), tzinfo=KST).replace(hour=8, minute=58)
+    tz = settings.profile.tz
+    oh, om = (int(x) for x in settings.profile.open_hm.split(":"))
+    open_dt = datetime.combine(day, datetime.min.time(), tzinfo=tz).replace(hour=oh, minute=om)
+    start = open_dt - timedelta(minutes=2)
     clock = SimClock(start, manual=True)
     md = ReplayMarket(ds, clock)
     md.day = day
@@ -181,7 +204,7 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
     eng = Engine(settings, clock, md=md, trading=paper)
     eng.trading.on_order_update = eng.om.on_broker_update
     eng.schedule.apply_calendar(await md.get_market_calendar())
-    end = until or start.replace(hour=15, minute=31)
+    end = until or open_dt + timedelta(minutes=391)
     m = start
     while m <= end:
         clock.set(m)

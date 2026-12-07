@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 
 from broker.base_client import ConnState, MarketDataClient, RankingItem, StockInfo, Warning_
 from core.clock import KST
+from core.market import MARKETS
 from core.models import Tick
 from core.ticks import add_ticks, round_to_tick
 
@@ -28,6 +29,15 @@ _NAMES = [
     ("D00250", "나래방산"), ("D00260", "소담뷰티"), ("D00270", "한결물산"), ("D00280", "슬기클라우드"),
     ("D00290", "꽃담의료기"), ("D00300", "새벽수소"),
     ("D00310", "데모스팩7호"), ("D00320", "한빛반도체우"), ("D00330", "데모 레버리지 ETF"),
+]
+_US_NAMES = [
+    ("DMRB", "Demo Robotics"), ("DMQB", "Demo Quantum Bits"), ("DMSL", "Demo Solar Labs"), ("DMBX", "Demo Biotherapeutics"),
+    ("DMCH", "Demo Chips"), ("DMNV", "Demo Nuclear Ventures"), ("DMAI", "Demo AI Systems"), ("DMSP", "Demo Space Lines"),
+    ("DMCR", "Demo Crypto Miners"), ("DMEV", "Demo Electric Motors"), ("DMCL", "Demo Cloud Logic"), ("DMGN", "Demo Genomics"),
+    ("DMDR", "Demo Drones"), ("DMFS", "Demo Fintech Stack"), ("DMBT", "Demo Battery Tech"), ("DMHL", "Demo Health Labs"),
+    ("DMSC", "Demo Semi Capital"), ("DMGM", "Demo Gaming"), ("DMDF", "Demo Defense"), ("DMRT", "Demo Retail Tech"),
+    ("DMQC", "Demo Quantum Cloud"), ("DMLX", "Demo Lidar X"), ("DMHY", "Demo Hydrogen"), ("DMCY", "Demo Cyber Shield"),
+    ("DMAC", "Demo Acquisition Corp"),
 ]
 
 
@@ -72,7 +82,12 @@ def _u_profile(minute_idx: int) -> float:
 
 
 class DemoMarket(MarketDataClient):
-    def __init__(self, clock, seed: int | None = 7):
+    def __init__(self, clock, seed: int | None = 7, market: str = "KR"):
+        self.market = market
+        self.prof = MARKETS[market]
+        self.sec = "STOCK" if market == "KR" else "US_STOCK"
+        oh, om = self.prof.open_hm.split(":")
+        self.open_hm = (int(oh), int(om))
         self.clock = clock
         self.rng = random.Random(seed)
         random.seed(seed)
@@ -84,14 +99,28 @@ class DemoMarket(MarketDataClient):
         self._subs: list[str] = []
         self._task: asyncio.Task | None = None
         self.syms: dict[str, _Sym] = {}
-        self.index = {"KOSPI": [2650.0, 2650.0, 0.00004], "KOSDAQ": [860.0, 860.0, 0.00006]}
-        self.index_bars: dict[str, dict] = {"KOSPI": {}, "KOSDAQ": {}}
+        if market == "KR":
+            self.index = {"KOSPI": [2650.0, 2650.0, 0.00004], "KOSDAQ": [860.0, 860.0, 0.00006]}
+        else:
+            self.index = {"SPY": [612.0, 612.0, 0.00004], "QQQ": [538.0, 538.0, 0.00006]}
+        self.index_bars: dict[str, dict] = {k: {} for k in self.index}
         self._index_drift = 0.0
         self._last_t: datetime | None = None
         self._build_universe()
 
     def _build_universe(self) -> None:
         r = self.rng
+        if self.market == "US":
+            for sym, name in _US_NAMES:
+                base = round(r.choice([4.6, 11.8, 23.5, 47.0, 96.0, 182.0, 344.0]) * r.uniform(0.85, 1.15), 2)
+                gap = r.uniform(-0.03, 0.09)
+                s = _Sym(sym, name, prev_close=base, price=round(base * (1 + gap), 2), sigma=r.uniform(0.6, 1.6),
+                         lam=r.uniform(1.5, 4.0), vol_unit=r.uniform(60, 400) * (40 / base) ** 0.7,
+                         security_type="US_STOCK")
+                s.target = s.price
+                s.hist_scale = r.uniform(0.2, 0.8)
+                self.syms[sym] = s
+            return
         for sym, name in _NAMES:
             base = r.choice([3_200, 6_800, 12_400, 18_900, 27_500, 43_000, 68_000, 121_000])
             base = round_to_tick(base * r.uniform(0.8, 1.2))
@@ -122,7 +151,12 @@ class DemoMarket(MarketDataClient):
                 pass
 
     def _open_dt(self, now: datetime) -> datetime:
-        return now.replace(hour=9, minute=0, second=0, microsecond=0)
+        return now.replace(hour=self.open_hm[0], minute=self.open_hm[1], second=0, microsecond=0)
+
+    def _in_session(self, now: datetime) -> bool:
+        o = self._open_dt(now)
+        close = o + timedelta(minutes=390)
+        return o <= now < close
 
     def _warmup(self, now: datetime) -> None:
         """09:00 부터 현재까지 분봉을 빠르게 생성 (VWAP/RVOL 이 장중 시작해도 맞도록)."""
@@ -137,7 +171,7 @@ class DemoMarket(MarketDataClient):
             now = self.clock.now()
             dt = (now - self._last_t).total_seconds() if self._last_t else 0.25
             self._last_t = now
-            if 9 <= now.hour < 15 or (now.hour == 15 and now.minute < 30):
+            if self._in_session(now):
                 self._advance(now, min(dt, 5.0), emit=True)
 
     # ------------------------------------------------------------------ simulation
@@ -160,7 +194,7 @@ class DemoMarket(MarketDataClient):
                 s.vi_until = None
                 if self.paper:
                     self.paper.halted.discard(s.symbol)
-                s.price = add_ticks(s.price, r.choice([-3, 2, 4, 6]), s.security_type)
+                s.price = add_ticks(s.price, r.choice([-3, 2, 4, 6]), self._sec(s))
             if s.burst_left <= 0 and r.random() < 0.003 * dt:
                 s.burst_left = r.uniform(60, 240)
                 s.burst_dir = 1 if r.random() < 0.72 else -1
@@ -176,9 +210,9 @@ class DemoMarket(MarketDataClient):
                     step = 0
                 if r.random() < 0.05 * s.sigma:
                     step *= 2
-                newp = add_ticks(s.price, step, s.security_type) if step else s.price
-                upper = round_to_tick(s.prev_close * 1.3, "down")
-                lower = round_to_tick(s.prev_close * 0.7, "up")
+                newp = add_ticks(s.price, step * (3 if self.market == "US" else 1), self._sec(s)) if step else s.price
+                upper = round_to_tick(s.prev_close * 1.3, "down", self._sec(s))
+                lower = round_to_tick(s.prev_close * 0.7, "up", self._sec(s))
                 newp = min(max(newp, lower), upper)
                 vol = max(1.0, r.lognormvariate(math.log(s.vol_unit * (2.6 if s.burst_left > 0 else 1.0)), 0.9))
                 s.price = newp
@@ -187,9 +221,9 @@ class DemoMarket(MarketDataClient):
                 self._bar(s.bars, now, newp, vol)
                 if emit and s.symbol in subs and self.on_tick:
                     self.on_tick(Tick(s.symbol, newp, vol, now))
-                # 정적 VI 흉내: 기준가 대비 ±10%
+                # 정적 VI 흉내: 기준가 대비 ±10% (국내만)
                 ref = s.vi_ref or s.prev_close
-                if abs(newp / ref - 1) >= 0.10:
+                if self.market == "KR" and abs(newp / ref - 1) >= 0.10:
                     s.vi_until = now + timedelta(minutes=2)
                     s.vi_ref = newp
                     if self.paper and emit:
@@ -209,13 +243,18 @@ class DemoMarket(MarketDataClient):
             b[3] = price
             b[4] += vol
 
+    def _sec(self, s: _Sym) -> str:
+        return s.security_type if self.market == "KR" or s.security_type.startswith("US") else "US_STOCK"
+
     # ------------------------------------------------------------------ MarketDataClient
-    async def set_tick_subscriptions(self, symbols: list[str]) -> None:
+    async def set_tick_subscriptions(self, symbols: list[str], market: str = "KR") -> None:
         self._subs = list(dict.fromkeys(symbols))
         self.conn.subscribed = [f"trade:kr:{s}" for s in self._subs]
         self.conn.last_msg_mono = asyncio.get_event_loop().time()
 
     async def get_candles_1m(self, symbol, count=200, before=None):
+        if symbol in self.index:
+            return await self.get_index_candles_1m(symbol, count)
         s = self.syms.get(symbol)
         if not s:
             return []
@@ -225,7 +264,7 @@ class DemoMarket(MarketDataClient):
         today_open = self._open_dt(now)
         if end <= today_open:
             # 과거 일자 분봉: U자 프로필 기반 합성 (RVOL 기준선)
-            day_open = end.replace(hour=9, minute=0, second=0, microsecond=0)
+            day_open = self._open_dt(end)
             mins = int((end - day_open).total_seconds() // 60)
             base_rate = s.lam * s.vol_unit * 60 * s.hist_scale
             for i in range(max(0, mins - count + 1), mins + 1):
@@ -240,13 +279,20 @@ class DemoMarket(MarketDataClient):
         return out[-count:]
 
     async def get_daily_candles(self, symbol, count=2):
+        d = self.clock.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        if symbol in self.index:
+            pc = self.index[symbol][1]
+            return [{"t": d, "o": pc, "h": pc, "l": pc, "c": pc, "v": 0}]
         s = self.syms.get(symbol)
         if not s:
             return []
-        d = self.clock.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
-        return [{"t": d, "o": s.prev_close, "h": s.prev_close, "l": s.prev_close, "c": s.prev_close, "v": 0}]
+        pc = s.prev_close
+        out = []
+        for i in range(min(count, 15), 0, -1):
+            out.append({"t": d - timedelta(days=i - 1), "o": pc, "h": pc * 1.03, "l": pc * 0.97, "c": pc, "v": 0})
+        return out
 
-    async def get_rankings(self, kind="MARKET_TRADING_AMOUNT", count=100, exclude_caution=True):
+    async def get_rankings(self, kind="MARKET_TRADING_AMOUNT", count=100, exclude_caution=True, market="KR"):
         items = sorted(self.syms.values(), key=lambda s: s.cum_amt, reverse=True)
         return [RankingItem(i + 1, s.symbol, s.price, s.prev_close, s.price / s.prev_close - 1, s.cum_vol, s.cum_amt)
                 for i, s in enumerate(items[:count])]
@@ -256,7 +302,8 @@ class DemoMarket(MarketDataClient):
         for sym in symbols:
             s = self.syms.get(sym)
             if s:
-                out[sym] = StockInfo(sym, s.name, "KOSDAQ", s.security_type, s.is_common)
+                out[sym] = StockInfo(sym, s.name, "KOSDAQ" if self.market == "KR" else "NASDAQ",
+                                     "STOCK" if self.market == "US" else s.security_type, s.is_common)
         return out
 
     async def get_warnings(self, symbol):
@@ -267,6 +314,8 @@ class DemoMarket(MarketDataClient):
 
     async def get_price_limits(self, symbol):
         s = self.syms[symbol]
+        if self.market == "US":
+            return None, None
         return round_to_tick(s.prev_close * 1.3, "down"), round_to_tick(s.prev_close * 0.7, "up")
 
     async def get_index_prices(self, symbols):
@@ -280,20 +329,24 @@ class DemoMarket(MarketDataClient):
     async def get_index_prev_close(self, symbol):
         return self.index[symbol][1] if symbol in self.index else None
 
-    async def get_market_calendar(self):
-        d = self.clock.now().date().isoformat()
-        return {"startTime": f"{d}T09:00:00+09:00", "singlePriceAuctionStartTime": f"{d}T15:20:00+09:00",
-                "endTime": f"{d}T15:30:00+09:00"}
+    async def get_market_calendar(self, market="KR"):
+        o = self._open_dt(self.clock.now())
+        cal = {"startTime": o.isoformat(), "endTime": (o + timedelta(minutes=390)).isoformat()}
+        if self.market == "KR":
+            cal["singlePriceAuctionStartTime"] = (o + timedelta(minutes=380)).isoformat()
+        return cal
 
     def last_price(self, symbol: str) -> float | None:
         s = self.syms.get(symbol)
         return s.price if s else None
 
 
-def demo_start_time(now: datetime | None = None) -> datetime:
-    """가장 최근 평일 09:01:30 (KST)."""
-    now = now or datetime.now(KST)
+def demo_start_time(now: datetime | None = None, market: str = "KR") -> datetime:
+    """가장 최근 평일, 개장 1분 30초 뒤 (시장 현지 시각)."""
+    prof = MARKETS[market]
+    now = (now or datetime.now(KST)).astimezone(prof.tz)
     d = now
     while d.weekday() >= 5:
         d -= timedelta(days=1)
-    return d.replace(hour=9, minute=1, second=30, microsecond=0)
+    h, m = (int(x) for x in prof.open_hm.split(":"))
+    return d.replace(hour=h, minute=m, second=0, microsecond=0) + timedelta(seconds=90)

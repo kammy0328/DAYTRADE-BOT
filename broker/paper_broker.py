@@ -19,6 +19,7 @@ from datetime import datetime
 
 from broker.base_client import BrokerError, Holding, TradingClient
 from core.models import BrokerOrderUpdate, OrderType, Side, Tick
+from core.market import sec_of
 from core.ticks import add_ticks
 
 
@@ -103,7 +104,7 @@ class PaperBroker(TradingClient):
             px = None
             q = 0
             if po.order_type == OrderType.MARKET:
-                px = add_ticks(t.price, self.slip if po.side == Side.BUY else -self.slip)
+                px = add_ticks(t.price, self.slip if po.side == Side.BUY else -self.slip, sec_of(t.symbol))
                 q = po.remaining
             else:
                 lim = po.price or 0
@@ -236,15 +237,15 @@ class PaperBroker(TradingClient):
     async def get_open_orders(self) -> list[BrokerOrderUpdate]:
         return [self._snapshot(p) for p in self.orders.values() if p.open]
 
-    async def get_holdings(self) -> list[Holding]:
+    async def get_holdings(self, market: str = "KR") -> list[Holding]:
         return [Holding(s, h.name, h.qty, h.avg, self.last.get(s, h.avg)) for s, h in self.holdings.items() if h.qty > 0]
 
-    async def get_buying_power(self) -> float:
+    async def get_buying_power(self, market: str = "KR") -> float:
         reserved = sum((p.price or self.last.get(p.symbol, 0)) * p.remaining for p in self.orders.values()
                        if p.open and p.side == Side.BUY)
         return max(0.0, self.cash - reserved)
 
-    async def get_commission_rate(self) -> float | None:
+    async def get_commission_rate(self, market: str = "KR") -> float | None:
         return self.commission_rate
 
     async def place_stop_conditional(self, client_id, symbol, qty, trigger, expire_date) -> str:

@@ -67,6 +67,19 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
 }
 .mode.live { color: #000; background: var(--up); border-color: transparent; }
 .mode.live.idle { background: transparent; color: var(--up); border-color: var(--up); }
+.mkt { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--raise-2); gap: 2px; }
+.mkt[hidden] { display: none; }
+.mkt button {
+  border: 0; background: transparent; color: var(--ink-3); height: 26px; padding: 0 10px; border-radius: 7px;
+  cursor: pointer; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;
+  transition: background .25s, color .25s;
+}
+.mkt button.on { background: #ececec; color: #000; }
+.mkt button small { font-weight: 500; font-variant-numeric: tabular-nums; opacity: .85; }
+.mkt button .live { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0; }
+.mkt button .live.open { opacity: 1; animation: breathe 1.8s ease-in-out infinite; }
+.mkt button.on small.up { color: #c62828; } .mkt button.on small.down { color: #1f5fd6; }
+.mkt button:not(.on) small.up { color: var(--up); } .mkt button:not(.on) small.down { color: var(--down); }
 .clock { font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
 .phase { color: var(--ink-2); }
 .chip { padding: 3px 10px; border-radius: 999px; background: var(--raise-2); color: var(--ink-2); font-size: 12px; transition: background .4s, color .4s; }

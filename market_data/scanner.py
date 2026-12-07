@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from broker.base_client import BrokerError, MarketDataClient, StockInfo
+from core.market import market_of, sec_of
 from market_data.candle_builder import CandleBuilder
 
 log = logging.getLogger("scanner")
@@ -57,7 +58,8 @@ def static_reject(info: StockInfo | None, price: float, amount: float, sc) -> st
         return "거래정지"
     if info.liquidation:
         return "정리매매"
-    if "스팩" in info.name or "SPAC" in info.name.upper():
+    if "스팩" in info.name or "SPAC" in info.name.upper() or \
+            (market_of(info.symbol) == "US" and "ACQUISITION" in info.name.upper()):
         return "스팩"
     if info.security_type in ("ETF", "ETN"):
         if not sc.allow_etf:
@@ -75,6 +77,18 @@ def static_reject(info: StockInfo | None, price: float, amount: float, sc) -> st
     return ""
 
 
+def daily_atr(daily: list[dict], n: int = 14) -> float | None:
+    """일봉 ATR(n). 과거 일봉(오늘 제외)이 3개 미만이면 None."""
+    rows = [d for d in daily if d.get("h") and d.get("l")]
+    if len(rows) < 3:
+        return None
+    trs = []
+    for prev, d in zip(rows, rows[1:]):
+        trs.append(max(d["h"] - d["l"], abs(d["h"] - prev["c"]), abs(d["l"] - prev["c"])))
+    trs = trs[-n:]
+    return sum(trs) / len(trs) if trs else None
+
+
 class Scanner:
     def __init__(self, settings, md: MarketDataClient, candles: CandleBuilder, clock, db=None, events=None):
         self.s = settings
@@ -89,6 +103,8 @@ class Scanner:
         self.held: set[str] = set()
         self.warn: dict[str, _WarnCache] = {}
         self._prep_tasks: dict[str, asyncio.Task] = {}
+        self._hist: dict[str, tuple] = {}      # symbol -> (date, 분별 평균 누적거래량) — 재편입 시 재조회 방지
+        self._dropped_at: dict[str, datetime] = {}
         self._prep_sem = asyncio.Semaphore(3)
         self.last_scan: datetime | None = None
         self.on_watch_changed = None  # async callback(list[str])
@@ -100,7 +116,7 @@ class Scanner:
 
     def security_type(self, symbol: str) -> str:
         i = self.info.get(symbol)
-        return i.security_type if i else "STOCK"
+        return sec_of(symbol, i.security_type if i else "STOCK")
 
     def subscriptions(self) -> list[str]:
         return list(dict.fromkeys(list(self.held) + list(self.watch.keys())))
@@ -142,7 +158,7 @@ class Scanner:
     async def scan(self) -> list[WatchItem]:
         now = self.clock.now()
         try:
-            ranks = await self.md.get_rankings("MARKET_TRADING_AMOUNT", 100, True)
+            ranks = await self.md.get_rankings("MARKET_TRADING_AMOUNT", 100, True, market=self.s.market)
         except BrokerError as e:
             log.warning("랭킹 조회 실패: %s", e)
             return list(self.watch.values())
@@ -190,8 +206,8 @@ class Scanner:
                 WatchItem(sym, self.name(sym), 0, 0, 0, 0)
             w.held = True
             chosen[sym] = w
-        # 기존 멤버 유지(히스테리시스): 상위 slots+5 안에 있으면 유지
-        top_keep = {c.symbol for c in cands[:slots + 5]}
+        # 기존 멤버 유지(히스테리시스): 상위 slots×2 안에 있으면 유지 → 구독 교체·재조회 최소화
+        top_keep = {c.symbol for c in cands[:slots * 2]}
         for sym in list(self.watch):
             if len(chosen) >= slots + len(self.held):
                 break
@@ -212,7 +228,8 @@ class Scanner:
         self.watch = chosen
         self.last_scan = now
         for s in removed:
-            self.candles.drop(s)
+            # 봉 데이터는 바로 지우지 않는다. 곧 재편입되면 그대로 이어 쓰고, 오래 빠져 있었으면 prepare 에서 다시 시드
+            self._dropped_at[s] = now
             if self.db:
                 self.db.log_scanner(now, s, "OUT", 0.0)
         for s in added:
@@ -262,10 +279,18 @@ class Scanner:
     async def prepare(self, symbol: str) -> None:
         async with self._prep_sem:
             now = self.clock.now()
+            ser = self.candles.series.get(symbol)
+            dropped = self._dropped_at.pop(symbol, None)
+            if ser is not None and ser.seeded and dropped and now - dropped < timedelta(minutes=2):
+                return                      # 잠깐 빠졌다 돌아온 종목: 기존 봉 그대로 사용
+            if ser is not None:
+                self.candles.drop(symbol)   # 공백이 생겼으면 오늘 봉을 다시 시드
             try:
                 # 오늘 분봉 (최대 390개 → 2페이지)
                 bars = await self.md.get_candles_1m(symbol, 200)
-                if bars and bars[0]["t"].date() == now.date() and bars[0]["t"].hour * 60 + bars[0]["t"].minute > 540:
+                oh, om = (int(x) for x in self.s.profile.open_hm.split(":"))
+                if bars and bars[0]["t"].date() == now.date() and \
+                        bars[0]["t"].hour * 60 + bars[0]["t"].minute > oh * 60 + om:
                     more = await self.md.get_candles_1m(symbol, 200, before=bars[0]["t"] - timedelta(minutes=1))
                     bars = more + bars
                 self.candles.seed_today(symbol, bars, now)
@@ -275,16 +300,23 @@ class Scanner:
                 self.candles.get(symbol).seeded = True  # 실시간 틱만으로 진행
 
     async def _load_history(self, symbol: str, now: datetime) -> None:
+        cached = self._hist.get(symbol)
+        if cached and cached[0] == now.date():
+            ser = self.candles.get(symbol)
+            ser.hist_cum, ser.daily_atr = cached[1], cached[2]
+            return
         days = self.sc.rvol_lookback_days
         try:
-            daily = await self.md.get_daily_candles(symbol, days + 2)
+            daily = await self.md.get_daily_candles(symbol, max(days + 2, 16))
         except BrokerError:
             daily = []
+        self.candles.get(symbol).daily_atr = daily_atr([d for d in daily if d["t"].date() < now.date()])
         past_days = [d["t"].date() for d in daily if d["t"].date() < now.date()][-days:]
         result = []
         for d in past_days:
-            start = datetime.combine(d, datetime.min.time(), tzinfo=now.tzinfo).replace(hour=9)
-            end = start.replace(hour=15, minute=31)
+            oh, om = (int(x) for x in self.s.profile.open_hm.split(":"))
+            start = datetime.combine(d, datetime.min.time(), tzinfo=now.tzinfo).replace(hour=oh, minute=om)
+            end = start + timedelta(minutes=391)
             cached = self.db.cached_candles(symbol, "1m", start.isoformat(), end.isoformat()) if self.db else []
             if len(cached) >= 350:
                 result.append([{"t": datetime.fromisoformat(c["ts"]), "v": c["v"]} for c in cached])
@@ -306,7 +338,9 @@ class Scanner:
                 result.append(bars)
         if not result and hasattr(self.md, "syms"):
             # demo: 합성 과거 분봉
-            prev = now.replace(hour=15, minute=30) - timedelta(days=1)
+            prev = now.replace(hour=16, minute=0) - timedelta(days=1)
             result = [await self.md.get_candles_1m(symbol, 390, before=prev)]
         if result:
             self.candles.set_history_profile(symbol, result)
+        ser = self.candles.get(symbol)
+        self._hist[symbol] = (now.date(), ser.hist_cum, ser.daily_atr)

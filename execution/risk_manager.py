@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 from core.clock import Phase
 from core.models import EntrySignal, ExitReason, ExitSignal, Position
+from core.market import fmt_money, fmt_px
 from core.ticks import round_to_tick, tick_size
 from execution.portfolio import Portfolio
 
@@ -53,7 +54,7 @@ class RiskManager:
             return False
         pnl = self.pf.daily_pnl()
         if pnl <= self.loss_limit_krw():
-            self.trigger_kill(f"일일 손실 한도 도달 ({pnl:,.0f}원)", pnl)
+            self.trigger_kill(f"일일 손실 한도 도달 ({fmt_money(self.s.market, pnl)})", pnl)
             return True
         return False
 
@@ -109,6 +110,13 @@ class RiskManager:
             stop = min(sig.stop_hint - tick_size(sig.stop_hint, sec_type), min_dist)
         elif r.stop_mode == "atr" and sig.atr:
             stop = min(entry - r.atr_mult * sig.atr, min_dist)
+        elif r.stop_mode == "orb":
+            # ORB: 진입가 - 일봉 ATR × k (논문 기본 0.1). ATR 이 없으면 시초 구간 저가
+            if sig.atr:
+                stop = entry - r.orb_atr_frac * sig.atr
+            else:
+                stop = sig.stop_hint or fixed
+            stop = min(stop, min_dist)
         else:  # fixed_or_swing: 둘 중 더 타이트한 쪽, 단 최소 손절폭 확보
             stop = fixed
             if sig.stop_hint:
@@ -159,7 +167,7 @@ class RiskManager:
         if p.stop_price and price <= p.stop_price:
             reason = ExitReason.TRAILING_STOP if (p.trail_active or p.breakeven_set) and \
                 p.stop_price > p.initial_stop else ExitReason.STOP_LOSS
-            return ExitSignal(p.symbol, reason, p.qty, f"{price:,.0f} ≤ 스톱 {p.stop_price:,.0f}")
+            return ExitSignal(p.symbol, reason, p.qty, f"{fmt_px(p.symbol, price)} ≤ 스톱 {fmt_px(p.symbol, p.stop_price)}")
 
         # 목표 수익 도달
         if pnl >= r.take_profit_pct and not p.partial_taken:

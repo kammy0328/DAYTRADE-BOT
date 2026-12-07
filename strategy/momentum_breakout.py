@@ -31,6 +31,12 @@ class MomentumBreakout(BaseStrategy):
         avg_vol = sum(b.volume for b in prior) / n if prior else 0
         swing_low = min(b.low for b in bars[-n:])
         atr = series.atr(14)
+        # 비용 대비 변동성: 1분 평균 변동폭이 왕복 비용의 k배도 안 되면 수익 낼 여지가 없다
+        if p.min_atr_cost_mult > 0:
+            r = self.s.risk
+            rt_cost = r.commission_rate * 2 + r.sell_tax_rate
+            if not atr or atr / bar.close < rt_cost * p.min_atr_cost_mult:
+                return None
         extension = bar.close / vwap - 1.0
         if extension > p.max_vwap_extension:
             return None
@@ -55,4 +61,7 @@ def make_strategy(settings) -> BaseStrategy:
     name = settings.strategy.name
     if name == "momentum_breakout":
         return MomentumBreakout(settings)
+    if name == "orb":
+        from strategy.orb import OpeningRangeBreakout
+        return OpeningRangeBreakout(settings)
     raise ValueError(f"알 수 없는 전략: {name}")

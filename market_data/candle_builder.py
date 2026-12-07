@@ -38,6 +38,10 @@ class SymbolSeries:
         self.recent: deque[tuple[datetime, float]] = deque(maxlen=600)  # 급락 감지용
         self.hist_cum: dict[int, float] = {}  # minute_of_day -> 과거 평균 누적 거래량
         self.seeded = False
+        self.daily_atr: float | None = None   # 일봉 ATR(14) — ORB 손절폭 기준
+        self.or_high: float | None = None     # 시초 구간(Opening Range) 고가/저가
+        self.or_low: float | None = None
+        self.or_state = ""                    # "" 미판정 | armed | skip | done
 
     @property
     def vwap(self) -> float:

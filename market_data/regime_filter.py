@@ -43,11 +43,29 @@ class RegimeFilter:
     def locked(self) -> bool:
         return self.r.enabled and bool(self.lock_reason)
 
+    @property
+    def proxy(self) -> bool:
+        """미국은 토스 지수 API 가 없어 SPY·QQQ 같은 ETF 를 지수 대용으로 쓴다."""
+        return self.s.market != "KR"
+
+    async def _proxy_prices(self, syms: list[str]) -> dict[str, float]:
+        out = {}
+        for sym in syms:
+            bars = await self.md.get_candles_1m(sym, 1)
+            if bars:
+                out[sym] = bars[-1]["c"]
+        return out
+
+    async def _proxy_prev_close(self, sym: str, now: datetime) -> float | None:
+        cs = await self.md.get_daily_candles(sym, 3)
+        prev = [c for c in cs if c["t"].astimezone(now.tzinfo).date() < now.date()]
+        return prev[-1]["c"] if prev else None
+
     async def update(self) -> None:
         now = self.clock.now()
         syms = list(self.indices)
         try:
-            prices = await self.md.get_index_prices(syms)
+            prices = await (self._proxy_prices(syms) if self.proxy else self.md.get_index_prices(syms))
         except BrokerError as e:
             log.warning("지수 조회 실패: %s", e)
             return
@@ -57,14 +75,16 @@ class RegimeFilter:
                 st.price = prices[sym]
             if st.prev_close is None:
                 try:
-                    st.prev_close = await self.md.get_index_prev_close(sym)
+                    st.prev_close = await (self._proxy_prev_close(sym, now) if self.proxy
+                                           else self.md.get_index_prev_close(sym))
                 except BrokerError:
                     pass
             if st.prev_close:
                 st.change = st.price / st.prev_close - 1.0
             if need_candles:
                 try:
-                    bars = await self.md.get_index_candles_1m(sym, 200)
+                    bars = await (self.md.get_candles_1m(sym, 200) if self.proxy
+                                  else self.md.get_index_candles_1m(sym, 200))
                     self._rebuild_5m(st, bars, now)
                 except BrokerError as e:
                     log.warning("지수 분봉 실패 %s: %s", sym, e)

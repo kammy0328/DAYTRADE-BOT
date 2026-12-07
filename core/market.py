@@ -1,0 +1,73 @@
+"""시장별 프로필 (국내 KR / 미국 US).
+
+시간표는 '그 시장의 현지 시각' 기준이다. 엔진의 시계도 시장 현지 시간대로 돈다.
+- KR: Asia/Seoul, 09:00~15:30, 종가 단일가 15:20
+- US: America/New_York, 09:30~16:00 (서머타임은 zoneinfo 가 자동 처리 → KST 22:30/23:30 개장)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo
+
+
+@dataclass(frozen=True)
+class MarketProfile:
+    code: str
+    label: str
+    tz: ZoneInfo
+    currency: str
+    decimals: int
+    ws_topic: str
+    open_hm: str
+    defaults: dict = field(default_factory=dict)  # "section.key" -> value (설정 기본값 덮어쓰기)
+
+
+KR = MarketProfile(
+    code="KR", label="국내", tz=ZoneInfo("Asia/Seoul"), currency="KRW", decimals=0, ws_topic="trade:kr",
+    open_hm="09:00",
+    defaults={},  # Settings 기본값이 국내 기준
+)
+
+US = MarketProfile(
+    code="US", label="미국", tz=ZoneInfo("America/New_York"), currency="USD", decimals=2, ws_topic="trade:us",
+    open_hm="09:30",
+    defaults={
+        "schedule.preopen": "09:10", "schedule.market_open": "09:30", "schedule.no_entry_until": "09:35",
+        "schedule.entry_cutoff": "15:40", "schedule.liquidation_start": "15:45",
+        "schedule.liquidation_deadline": "15:55", "schedule.closing_auction": "16:00",
+        "schedule.market_close": "16:00", "schedule.report_at": "16:05",
+        "risk.capital": 7000, "risk.max_order_krw": 3500,
+        "risk.commission_rate": 0.001, "risk.sell_tax_rate": 0.0000206,   # 토스 0.1% + SEC fee
+        "scanner.min_price": 3, "scanner.min_trading_amount": 30_000_000, "scanner.overheat_block": 0.30,
+        "regime.indices": ["SPY", "QQQ"],
+    },
+)
+
+MARKETS = {"KR": KR, "US": US}
+
+
+def fmt_px(symbol: str, v: float) -> str:
+    """로그·알림용 가격 표기: 국내 12,340 / 미국 $123.45"""
+    return f"{v:,.0f}" if is_kr_symbol(symbol) else f"${v:,.2f}"
+
+
+def fmt_money(market: str, v: float, signed: bool = False) -> str:
+    sign = "+" if signed and v > 0 else ("-" if v < 0 else "")
+    a = abs(v)
+    return f"{sign}{a:,.0f}원" if market == "KR" else f"{sign}${a:,.2f}"
+
+
+def is_kr_symbol(symbol: str) -> bool:
+    """KRX 종목코드는 숫자로 시작하는 6자리 (예: 005930, 0101N0). 그 외는 미국 티커."""
+    return len(symbol) == 6 and symbol[0].isdigit()
+
+
+def market_of(symbol: str) -> str:
+    return "KR" if is_kr_symbol(symbol) else "US"
+
+
+def sec_of(symbol: str, security_type: str = "STOCK") -> str:
+    """호가단위 계산용 증권 유형. 미국 종목은 'US_' 접두."""
+    if market_of(symbol) == "US":
+        return security_type if security_type.startswith("US_") else f"US_{security_type}"
+    return security_type

@@ -121,7 +121,8 @@ class RegimeSettings:
 
 @dataclass
 class StrategySettings:
-    name: str = "momentum_breakout"
+    name: str = "momentum_breakout"   # momentum_breakout | orb
+    orb_minutes: int = 5              # ORB 시초 구간 길이(분)
     mode: str = "breakout"            # breakout | vwap_reclaim | both
     breakout_lookback: int = 5        # 직전 N개 1분봉 고점 돌파
     vol_mult: float = 3.0             # 신호봉 거래량 >= 직전 N봉 평균 * k (리플레이 결과 반영)
@@ -129,6 +130,8 @@ class StrategySettings:
     min_body_ratio: float = 0.5       # 양봉 몸통 비율
     max_entries_per_symbol: int = 2
     entry_offset_ticks: int = 1       # 지정가 = 현재가 + N틱
+    entry_window_end: str = ""        # 이 시각(현지) 이후 신규 진입 안 함. 빈 값이면 schedule.entry_cutoff 까지
+    min_atr_cost_mult: float = 0.0    # 1분봉 ATR/가격 ≥ 왕복비용 × k 인 종목만 (0이면 미사용)
 
 
 @dataclass
@@ -144,6 +147,7 @@ class RiskSettings:
     stop_loss_pct: float = 0.012
     min_stop_pct: float = 0.006       # 스윙저점이 너무 가까울 때 최소 손절폭
     atr_mult: float = 1.5
+    orb_atr_frac: float = 0.1         # ORB 손절: 진입가 - 일봉 ATR × k
     take_profit_pct: float = 0.02     # 목표 수익 도달 시
     partial_take_ratio: float = 0.5   # 목표 도달 시 부분 익절 비율 (0이면 부분익절 없음)
     trail_activate_pct: float = 0.01  # +1% 이상에서 트레일링 활성
@@ -182,6 +186,7 @@ class NotifySettings:
 @dataclass
 class Settings:
     mode: str = "demo"               # demo | paper | live
+    market: str = "KR"               # KR | US
     secrets: Secrets = field(default_factory=Secrets)
     api: ApiSettings = field(default_factory=ApiSettings)
     schedule: ScheduleSettings = field(default_factory=ScheduleSettings)
@@ -199,6 +204,28 @@ class Settings:
     def t(self, key: str) -> time:
         return _t(getattr(self.schedule, key))
 
+    @property
+    def profile(self):
+        from core.market import MARKETS
+        return MARKETS[self.market]
+
+    def apply_strategy_preset(self) -> None:
+        """ORB 는 '장 마감까지 보유 + ATR 손절' 청산 규칙과 한 세트로 동작한다."""
+        if self.strategy.name == "orb":
+            from strategy.orb import ORB_RISK_PRESET
+            for key, value in ORB_RISK_PRESET.items():
+                sec, attr = key.split(".")
+                setattr(getattr(self, sec), attr, value)
+
+    def apply_market_defaults(self) -> None:
+        for key, value in self.profile.defaults.items():
+            sec, attr = key.split(".")
+            setattr(getattr(self, sec), attr, list(value) if isinstance(value, list) else value)
+
+    @property
+    def user_settings_path(self) -> Path:
+        return USER_SETTINGS_PATH if self.market == "KR" else DATA_DIR / f"user_settings_{self.market.lower()}.json"
+
     # UI 에서 편집 가능한 항목 (섹션.키)
     EDITABLE = (
         "risk.capital", "risk.daily_loss_limit", "risk.max_positions", "risk.max_weight", "risk.max_order_krw",
@@ -206,6 +233,8 @@ class Settings:
         "risk.time_cut_min", "risk.time_cut_min_progress", "risk.catastrophe_stop",
         "scanner.change_min", "scanner.change_max", "scanner.min_rvol", "scanner.min_trading_amount",
         "strategy.mode", "strategy.max_entries_per_symbol", "regime.enabled",
+        "strategy.name", "strategy.entry_window_end", "strategy.min_atr_cost_mult", "risk.orb_atr_frac",
+        "risk.risk_per_trade",
     )
 
     def public_dict(self) -> dict:
@@ -243,7 +272,7 @@ class Settings:
         for key in self.EDITABLE:
             sec, attr = key.split(".")
             out[key] = getattr(getattr(self, sec), attr)
-        USER_SETTINGS_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.user_settings_path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _apply_env_section(obj, prefix: str) -> None:
@@ -258,10 +287,13 @@ def _apply_env_section(obj, prefix: str) -> None:
             setattr(obj, f.name, v)
 
 
-def load_settings(mode: str | None = None, env_file: str | Path | None = None) -> Settings:
+def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR") -> Settings:
+    """market='US' 면 미국 기본값을 깔고, 환경변수는 US_ 접두(예: US_RISK_CAPITAL)를 우선 적용한다."""
     if load_dotenv is not None:
         load_dotenv(env_file or APP_DIR / ".env", override=False)
     s = Settings()
+    s.market = market.upper()
+    s.apply_market_defaults()
     s.secrets = Secrets(
         client_id=_env("TOSS_CLIENT_ID", ""),
         client_secret=_env("TOSS_CLIENT_SECRET", ""),
@@ -270,17 +302,25 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None) -
         telegram_chat_id=_env("TELEGRAM_CHAT_ID", ""),
     )
     for sec in ("api", "schedule", "scanner", "regime", "strategy", "risk", "execution", "notify"):
-        _apply_env_section(getattr(s, sec), sec)
+        if s.market == "KR":
+            _apply_env_section(getattr(s, sec), sec)
+        else:
+            if sec in ("api", "notify"):
+                _apply_env_section(getattr(s, sec), sec)
+            _apply_env_section(getattr(s, sec), f"{s.market}_{sec}")
     s.mode = mode or _env("BOT_MODE", s.mode)
     s.ui_port = _env("UI_PORT", s.ui_port, int)
-    excl = _env("SCANNER_EXCLUDE_SYMBOLS", "")
+    excl = _env("SCANNER_EXCLUDE_SYMBOLS" if s.market == "KR" else f"{s.market}_SCANNER_EXCLUDE_SYMBOLS", "")
     if excl:
         s.scanner.exclude_symbols = [x.strip() for x in excl.split(",") if x.strip()]
-    if USER_SETTINGS_PATH.exists():
+    if s.market != "KR":
+        s.db_path = str(DATA_DIR / f"daytrade_{s.market.lower()}.sqlite3")
+    if s.user_settings_path.exists():
         try:
-            s.apply_overrides(json.loads(USER_SETTINGS_PATH.read_text(encoding="utf-8")))
+            s.apply_overrides(json.loads(s.user_settings_path.read_text(encoding="utf-8")))
         except (ValueError, OSError):
             pass
+    s.apply_strategy_preset()
     if s.mode not in ("demo", "paper", "live"):
         raise ValueError(f"알 수 없는 모드: {s.mode}")
     return s

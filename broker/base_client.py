@@ -106,7 +106,7 @@ class MarketDataClient(abc.ABC):
 
     @abc.abstractmethod
     async def get_rankings(self, kind: str = "MARKET_TRADING_AMOUNT", count: int = 100,
-                           exclude_caution: bool = True) -> list[RankingItem]: ...
+                           exclude_caution: bool = True, market: str = "KR") -> list[RankingItem]: ...
 
     @abc.abstractmethod
     async def get_stocks(self, symbols: list[str]) -> dict[str, StockInfo]: ...
@@ -127,12 +127,12 @@ class MarketDataClient(abc.ABC):
     async def get_index_prev_close(self, symbol: str) -> float | None: ...
 
     @abc.abstractmethod
-    async def get_market_calendar(self) -> dict | None:
-        """today.integrated.regularMarket dict, 휴장이면 None"""
+    async def get_market_calendar(self, market: str = "KR") -> dict | None:
+        """오늘 정규장 {startTime, endTime, [singlePriceAuctionStartTime]} (KST 표기), 휴장이면 None"""
 
     @abc.abstractmethod
-    async def set_tick_subscriptions(self, symbols: list[str]) -> None:
-        """실시간 체결 구독 목록 전체 교체 (선언형)."""
+    async def set_tick_subscriptions(self, symbols: list[str], market: str = "KR") -> None:
+        """시장별 실시간 체결 구독 목록 전체 교체 (선언형)."""
 
 
 class TradingClient(abc.ABC):
@@ -163,13 +163,13 @@ class TradingClient(abc.ABC):
     async def get_open_orders(self) -> list[BrokerOrderUpdate]: ...
 
     @abc.abstractmethod
-    async def get_holdings(self) -> list[Holding]: ...
+    async def get_holdings(self, market: str = "KR") -> list[Holding]: ...
 
     @abc.abstractmethod
-    async def get_buying_power(self) -> float: ...
+    async def get_buying_power(self, market: str = "KR") -> float: ...
 
     @abc.abstractmethod
-    async def get_commission_rate(self) -> float | None: ...
+    async def get_commission_rate(self, market: str = "KR") -> float | None: ...
 
     @abc.abstractmethod
     async def place_stop_conditional(self, client_id: str, symbol: str, qty: int, trigger: float,

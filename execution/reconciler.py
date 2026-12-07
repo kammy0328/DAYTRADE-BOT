@@ -47,7 +47,7 @@ class Reconciler:
 
     async def snapshot_baseline(self) -> dict[str, int]:
         """장 시작 전(또는 봇 최초 실행 시) 보유 수량을 베이스라인으로 저장."""
-        holds = await self.broker.get_holdings()
+        holds = await self.broker.get_holdings(market=self.s.market)
         base = {h.symbol: h.qty for h in holds}
         # 봇이 이미 보유 중인 포지션 수량은 베이스라인에서 제외
         for sym, p in self.pf.positions.items():
@@ -59,8 +59,9 @@ class Reconciler:
         now = self.clock.now()
         self.last_run = now
         try:
-            holds = await self.broker.get_holdings()
-            open_orders = await self.broker.get_open_orders()
+            holds = await self.broker.get_holdings(market=self.s.market)
+            open_orders = [o for o in await self.broker.get_open_orders()
+                           if (o.symbol[:1].isdigit() and len(o.symbol) == 6) == (self.s.market == "KR")]
         except BrokerError as e:
             self._log("warn", f"대사 조회 실패: {e.code}")
             return {"ok": False, "error": e.code}
