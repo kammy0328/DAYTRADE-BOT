@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import logging
 import logging.handlers
+import os
 import signal
 import sys
 import threading
@@ -139,6 +140,28 @@ async def check_public_ip(allowed: str) -> str:
     return ""
 
 
+MODE_KO = {"demo": "데모", "paper": "페이퍼", "live": "실거래"}
+
+
+def set_env_value(path: Path, key: str, value: str) -> None:
+    """.env 의 한 줄만 바꾼다 (없으면 추가). 주석·다른 값은 그대로."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for i, ln in enumerate(lines):
+        if ln.strip().startswith(f"{key}="):
+            lines[i] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    try:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    os.environ[key] = value
+
+
 def ensure_env_file() -> None:
     """exe 하나만 받아 실행해도 되게: 옆에 .env 가 없으면 페이퍼 모드 기본 설정을 만들어 둔다."""
     if not getattr(sys, "frozen", False):
@@ -199,11 +222,25 @@ class Runner:
             for k in ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id"):
                 if secrets.get(k):
                     setattr(s.secrets, k, secrets[k])
+        self._secrets = secrets
+        self._gate = gate
+        while True:
+            switched = await self._session(mode, secrets)
+            if not switched:
+                break
+            mode = switched
+        await self.ui.stop()
+
+    async def _session(self, mode: str, secrets: dict) -> str | None:
+        """한 모드로 엔진을 띄우고 종료/모드 전환을 기다린다. 전환이면 새 모드를 돌려준다."""
+        self._switch_to = None
+        self._switch_evt = asyncio.Event()
         ip_note = await check_public_ip(secrets.get("allowed_ip", "")) if mode in ("paper", "live") else ""
         shared = None
         if mode in ("paper", "live"):
             # 국내·미국 엔진이 공유하는 토스 클라이언트 (실거래면 주문도 이 클라이언트로)
             shared = TossClient(self.settings, trading_enabled=(mode == "live"))
+        self.engines = {}
         for m, s in self.settings_by_market.items():
             if shared is None:
                 self.engines[m] = Engine(s)
@@ -217,6 +254,7 @@ class Runner:
                 e.status_msg = ip_note
                 e.risk.auto_hold = "허용 IP 불일치"
             logging.getLogger("main").warning(ip_note)
+        self.ui.on_mode = self.request_mode
         self.ui.attach(self.engines)
         for e in self.engines.values():
             await e.start()
@@ -227,19 +265,60 @@ class Runner:
         tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
         if tg.enabled and mode in ("paper", "live"):
             tg.start()
-            await tg.reply("단타봇이 시작됐습니다. /help 로 원격 명령을 볼 수 있습니다.\n" + tg.status_text())
+            await tg.reply(f"단타봇이 {MODE_KO[mode]} 모드로 시작됐습니다. /help 로 원격 명령을 볼 수 있습니다.\n"
+                           + tg.status_text())
         keep = KeepAwake()
         keep.on()
         wake = asyncio.create_task(watch_sleep_resume(self.engines, shared))
-        await self._stop_evt.wait()
+        stop_t = asyncio.create_task(self._stop_evt.wait())
+        sw_t = asyncio.create_task(self._switch_evt.wait())
+        await asyncio.wait({stop_t, sw_t}, return_when=asyncio.FIRST_COMPLETED)
+        stop_t.cancel()
+        sw_t.cancel()
         wake.cancel()
         keep.off()
         await tg.stop()
+        self.ui.attach({})
         for e in self.engines.values():
             await e.stop()
         if shared is not None:
             await shared.close()
-        await self.ui.stop()
+        if self._stop_evt.is_set() or not self._switch_to:
+            return None
+        new = self._switch_to
+        self.settings_by_market = {m: load_settings(new, market=m) for m in self.settings_by_market}
+        self.settings = next(iter(self.settings_by_market.values()))
+        for s in self.settings_by_market.values():
+            for k in ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id"):
+                if secrets.get(k):
+                    setattr(s.secrets, k, secrets[k])
+        logging.getLogger("main").warning("모드 전환: %s → %s", mode, new)
+        return new
+
+    async def request_mode(self, new: str, password: str = "") -> dict:
+        """UI 의 모드 전환 버튼. 실거래로 갈 때는 시작 암호를 다시 확인한다."""
+        cur = self.settings.mode
+        if new not in ("paper", "live"):
+            return {"ok": False, "msg": "페이퍼 또는 실거래만 고를 수 있습니다"}
+        if new == cur:
+            return {"ok": True, "msg": "이미 그 모드입니다"}
+        if not (self._secrets.get("client_id") and self._secrets.get("client_secret")):
+            return {"ok": False, "msg": "토스 API 키가 없습니다. 처음 설정에서 키를 넣어야 합니다"}
+        held = sum(len(e.pf.positions) for e in self.engines.values())
+        if held:
+            return {"ok": False, "msg": f"보유 포지션 {held}종목이 있습니다. 포지션 종료 후 전환하세요"}
+        if new == "live":
+            from core.vault import VaultError, VaultLocked
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self._gate.vault.unlock, password)
+            except VaultLocked as e:
+                return {"ok": False, "msg": f"암호를 여러 번 틀려 잠겼습니다. {int(e.seconds)}초 후 다시 시도하세요"}
+            except VaultError:
+                return {"ok": False, "msg": "시작 암호가 틀렸습니다"}
+        set_env_value(APP_DIR / ".env", "BOT_MODE", new)
+        self._switch_to = new
+        self._switch_evt.set()
+        return {"ok": True, "msg": f"{MODE_KO[new]} 모드로 전환합니다"}
 
     def _thread(self) -> None:
         asyncio.set_event_loop(self.loop)

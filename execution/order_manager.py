@@ -64,6 +64,7 @@ class OrderManager:
         self._exit_ref: dict[str, float] = {}       # 청산 결정 순간 가격 (슬리피지 측정용)
         self.on_slippage = None                     # (purpose, ticks, bps) → 엔진이 하루 통계로 모음
         self.get_book = None                        # async (symbol) -> {"ask","bid"} | None (실시간 모드만)
+        self.journal = None                         # 연구 일지 (storage/journal.py)
         self.spread_skips = 0
         self.on_position_closed = None              # callback(symbol)
         self.on_entry_filled = None                 # callback(symbol, position)
@@ -109,10 +110,12 @@ class OrderManager:
                 mid = (ask + bid) / 2
                 if mid > 0 and (ask - bid) / mid > self.ex.max_spread_pct:
                     self.spread_skips += 1
+                    self._j("skip", s=sym, why="spread", ask=ask, bid=bid, sig=sig.price, last=last)
                     self._log("info", f"{self.name_of(sym)} 호가 차이 {(ask - bid) / mid * 100:.2f}% 로 넓어 진입 안 함")
                     return None
                 cap = sig.price * (1 + self.s.strategy.max_vwap_extension / 3)
                 if ask > cap:
+                    self._j("skip", s=sym, why="ask_above_cap", ask=ask, bid=bid, sig=sig.price, cap=cap)
                     self._log("info", f"{self.name_of(sym)} 매도호가 {fmt_px(sym, ask)} 가 신호가보다 너무 높아 진입 안 함")
                     return None
                 price = ask                             # 최우선 매도호가 지정가 (바로 체결, 추가 틱 안 냄)
@@ -121,6 +124,8 @@ class OrderManager:
             self._register(o)
             self._stop_for[o.client_id] = stop
             self._signal_px[o.client_id] = sig.price
+            self._j("entry", s=sym, cid=o.client_id, px=o.price, sig=sig.price, last=last, qty=qty, stop=stop,
+                    ask=book["ask"] if book else None, bid=book["bid"] if book else None, why=sig.reason)
             await self._place(o)
             return o
 
@@ -157,6 +162,9 @@ class OrderManager:
             o = Order(new_client_id("ex"), symbol, Side.SELL, qty, otype, price, Purpose.EXIT, self.clock.now(),
                       exit_reason=reason)
             self._exit_ref[o.client_id] = float(self.last_price(symbol) or pos.last_price or pos.avg_price)
+            self._j("exit", s=symbol, cid=o.client_id, reason=reason.value, qty=qty, otype=otype.value, px=price,
+                    ref=self._exit_ref[o.client_id], avg=pos.avg_price, peak=pos.peak_price, low=pos.low_price,
+                    stop=pos.stop_price, stage=pos.stage, held_s=(self.clock.now() - pos.entry_time).total_seconds())
             pos.exiting = True
             self._register(o)
             await self._place(o)
@@ -369,6 +377,17 @@ class OrderManager:
             t = self.pf.finalize_exit(o.client_id, now)
             if t and self.db:
                 self.db.insert_trade(t)
+            if t:
+                ex = getattr(t, "extra", {}) or {}
+                risk = (t.entry_price - ex.get("initial_stop", 0)) if ex.get("initial_stop") else 0
+                self._j("trade", s=t.symbol, name=t.name, entry_t=t.entry_time, exit_t=t.exit_time,
+                        hold_s=(t.exit_time - t.entry_time).total_seconds(), qty=t.qty,
+                        entry=t.entry_price, exit=t.exit_price, net=t.net_pnl, gross=t.gross_pnl, costs=t.costs,
+                        reason=t.reason, peak=ex.get("peak"), low=ex.get("low"),
+                        mfe_pct=(ex["peak"] / t.entry_price - 1) if ex.get("peak") else None,
+                        mae_pct=(ex["low"] / t.entry_price - 1) if ex.get("low") else None,
+                        r_mult=((t.exit_price - t.entry_price) / risk) if risk > 0 else None,
+                        initial_stop=ex.get("initial_stop"), stage=ex.get("stage"), entry_meta=ex.get("meta"))
             pos = self.pf.positions.get(o.symbol)
             if pos:
                 pos.exiting = False  # 잔량이 남았으면 다음 틱에서 다시 평가
@@ -418,6 +437,10 @@ class OrderManager:
         self._handle_foreign(u, force=True)
 
     # ------------------------------------------------------------------ 주기 관리
+    def _j(self, kind: str, **data) -> None:
+        if self.journal is not None:
+            self.journal.write(self.clock.now(), kind, **data)
+
     async def _book(self, sym: str) -> dict | None:
         if not (self.get_book and self.ex.use_orderbook):
             return None
@@ -429,13 +452,17 @@ class OrderManager:
 
     def _measure_slippage(self, o: Order, dq: int, price: float) -> None:
         """체결가가 판단 순간 가격보다 얼마나 불리했는지 (틱, bp). 양수 = 불리."""
-        if not self.on_slippage:
+        if not self.on_slippage and self.journal is None:
             return
         ref = self._signal_px.get(o.client_id) if o.purpose == Purpose.ENTRY else self._exit_ref.get(o.client_id)
         if not ref:
             return
         diff = (price - ref) if o.purpose == Purpose.ENTRY else (ref - price)
         t = tick_size(ref, self.sec_type(o.symbol)) or 1
+        self._j("fill", s=o.symbol, purpose=o.purpose.value, px=price, ref=ref, qty=dq, ticks=diff / t,
+                bps=diff / ref * 1e4, otype=o.order_type.value, reason=o.exit_reason.value if o.exit_reason else None)
+        if not self.on_slippage:
+            return
         try:
             self.on_slippage(o.purpose.value, diff / t, diff / ref * 1e4, dq)
         except Exception:  # noqa: BLE001

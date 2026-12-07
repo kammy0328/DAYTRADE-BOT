@@ -64,6 +64,8 @@ class Portfolio:
                                                     "gross": 0.0, "costs": 0.0, "net": 0.0,
                                                     "entry_price": p.avg_price, "entry_time": p.entry_time,
                                                     "reason": reason})
+        acc["extra"] = {"peak": max(p.peak_price, price), "low": min(p.low_price or price, price),
+                        "initial_stop": p.initial_stop, "stage": p.stage, "meta": p.entry_meta}
         acc["qty"] += qty
         acc["amt"] += price * qty
         acc["gross"] += gross
@@ -81,6 +83,7 @@ class Portfolio:
         t = Trade(symbol=acc["symbol"], name=acc["name"], entry_time=acc["entry_time"], exit_time=now,
                   qty=acc["qty"], entry_price=acc["entry_price"], exit_price=acc["amt"] / acc["qty"],
                   gross_pnl=acc["gross"], costs=acc["costs"], net_pnl=acc["net"], reason=acc["reason"])
+        t.extra = acc.get("extra", {})
         self.trades.append(t)
         if self.on_trade:
             self.on_trade(t)
@@ -91,6 +94,7 @@ class Portfolio:
         p = self.positions.get(symbol)
         if p:
             p.last_price = price
+            p.low_price = min(p.low_price or price, price)
 
     def unrealized_net(self) -> float:
         total = 0.0

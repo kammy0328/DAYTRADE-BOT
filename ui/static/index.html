@@ -37,7 +37,7 @@
 </div>
 <header class="bar">
   <div class="bar-left">
-    <span class="mode" id="mode">데모</span>
+    <button class="mode" id="mode" type="button" title="실행 모드 바꾸기">데모</button>
     <div class="mkt" id="mkt" role="tablist" aria-label="시장 선택"></div>
     <time class="clock" id="clock">--:--:--</time>
     <span class="phase" id="phase">연결 중</span>
@@ -131,6 +131,20 @@
     <button class="btn ghost" id="killDismiss">화면 확인</button>
   </div>
 </div>
+
+<dialog class="modal" id="modeDialog">
+  <form id="modeForm">
+    <h3>실행 모드</h3>
+    <div class="mode-pick" role="radiogroup" aria-label="실행 모드">
+      <label><input type="radio" name="mode" value="paper"><span><b>페이퍼</b><small>토스 실시간 시세로 가상 매매. 실제 주문 없음</small></span></label>
+      <label><input type="radio" name="mode" value="live"><span><b>실거래</b><small>실제 계좌로 주문. 손실이 날 수 있습니다</small></span></label>
+    </div>
+    <label class="mode-pw" id="modePwWrap" hidden>시작 암호를 한 번 더 입력하세요
+      <input type="password" id="modePw" autocomplete="current-password"></label>
+    <p class="lock-msg" id="modeMsg" role="alert"></p>
+    <menu><button type="button" value="cancel" class="btn ghost" id="modeCancel">취소</button><button type="submit" class="btn danger" id="modeOk">전환</button></menu>
+  </form>
+</dialog>
 
 <dialog class="modal" id="haltDialog">
   <form method="dialog">

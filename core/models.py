@@ -195,6 +195,8 @@ class Position:
     adopted: bool = False            # 재시작/대사로 인수한 포지션
     exiting: bool = False
     stage: str = "INITIAL"           # 단계별 청산: INITIAL → TRAILING (1차 익절·본절 고정 후)
+    low_price: float = 0.0           # 보유 중 최저가 (MAE 기록용)
+    entry_meta: dict = field(default_factory=dict)   # 진입 순간 특징값 (연구 일지용)
 
     def unrealized(self, price: float | None = None) -> float:
         p = price if price is not None else (self.last_price or self.avg_price)
@@ -249,6 +251,7 @@ class Trade:
     costs: float
     net_pnl: float
     reason: ExitReason
+    extra: dict = field(default_factory=dict, compare=False, repr=False)   # 연구 일지용 (고점·저점·진입 특징값)
 
     @property
     def ret(self) -> float:

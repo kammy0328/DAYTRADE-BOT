@@ -103,11 +103,18 @@ class Engine:
             self.trading.on_conditional_update = self._on_conditional
         self.candles.on_close.append(self._on_bar_close)
         self.scanner.on_watch_changed = self._on_watch_changed
-        self.om.on_entry_filled = lambda sym, pos: self._schedule_cat_sync(sym)
+        self.om.on_entry_filled = self._entry_filled
         self.om.on_exit_filled = lambda sym: self._schedule_cat_sync(sym)
         self.om.on_position_closed = self._on_position_closed
         self.om.on_alert = self._alert
         self.om.on_slippage = self._on_slippage
+        from storage.journal import Journal
+        from config.settings import DATA_DIR as _DD
+        self.journal = Journal(_DD / "journal", self.market, self.mode, self.tz,
+                               enabled=self.mode in ("paper", "live") and isinstance(self.md, TossClient))
+        self.om.journal = self.journal
+        self._entry_meta: dict[str, dict] = {}
+        self._jmin = ""
         if isinstance(self.md, TossClient):
             self.om.get_book = self.md.get_orderbook
         self._slip: dict[str, list[float]] = {}
@@ -201,6 +208,7 @@ class Engine:
                f"차이 {rep['gap'] * 100:+.2f}%p\n체결 불리함: 실제 {sl(rep['live_slip'])}, 리플레이 {sl(rep['replay_slip'])}"
                + (f"\n리플레이 체결 보정 {rep['penalty_ticks']}틱 적용 중" if rep.get("penalty_ticks") else ""))
         self.last_compare = txt
+        self.journal.write(self.clock.now(), "compare", **rep)
         self.log("info", "실제 vs 리플레이: " + txt.replace("\n", " · "))
         self.notifier.fire("COMPARE", "실제 vs 리플레이\n" + txt, 0)
 
@@ -247,6 +255,7 @@ class Engine:
                 self.log("warn", self.tuner.status)
                 return
             self.log("info", self.tuner.status)
+            self.journal.write(self.clock.now(), "auto", **res)
             if res.get("ranking"):
                 self.log("info", "최근 성적: " + ", ".join(f"{n} {v:+.2f}%" for n, v in res["ranking"]))
             if traded_day:
@@ -290,6 +299,7 @@ class Engine:
         return (datetime.now() - gen).total_seconds() > 20 * 3600
 
     async def stop(self) -> None:
+        self.journal.close()
         if self._stopping:
             return
         self._stopping = True
@@ -442,9 +452,57 @@ class Engine:
         if o is None and p is not None and not self.om.active_order(symbol):
             p.exiting = False
 
+    def _entry_filled(self, sym: str, pos) -> None:
+        if not pos.entry_meta and sym in self._entry_meta:
+            pos.entry_meta = self._entry_meta.pop(sym)
+        self._schedule_cat_sync(sym)
+
+    def _features(self, sym: str) -> dict:
+        """그 순간 종목 상태 (연구 일지·신호 기록용)."""
+        ser = self.candles.series.get(sym)
+        w = self.scanner.watch.get(sym)
+        now = self.clock.now()
+        f = {"strategy": self.s.strategy.name, "pick": self.s.wf_pick or "mom_base", "phase": self.phase.value,
+             "regime": self.regime.lock_reason or ""}
+        if w:
+            f.update(rank=w.rank, change=w.change, amount=w.amount, score=w.score)
+        if ser:
+            last = ser.last_price
+            vw = ser.vwap()
+            atr = ser.atr()
+            f.update(last=last, vwap=vw, ema9=ser.ema9, ema20=ser.ema20, atr=atr, rvol=ser.rvol(now),
+                     day_high=ser.day_high, day_low=ser.day_low,
+                     vwap_dist=(last / vw - 1) if vw and last else None,
+                     atr_pct=(atr / last) if atr and last else None)
+        return f
+
+    def _journal_minute(self) -> None:
+        """1분마다 감시 종목표와 시장 필터 상태 기록."""
+        if not self.journal.enabled or self.phase in (Phase.CLOSED, Phase.AFTER):
+            return
+        now = self.clock.now()
+        key = now.strftime("%H%M")
+        if key == self._jmin:
+            return
+        self._jmin = key
+        self.journal.write(now, "watch", items=[w.to_dict() for w in self.scanner.watch.values()],
+                           held=list(self.pf.positions))
+        try:
+            reg = self.regime.to_dict()
+        except Exception:  # noqa: BLE001
+            reg = {"lock": self.regime.lock_reason}
+        self.journal.write(now, "regime", **reg)
+
     def _on_bar_close(self, symbol: str, bar: Candle) -> None:
         if self.selected == symbol:
             self.events.publish("chart", self.candles.chart_payload(symbol))
+        if self.journal.enabled and (symbol in self.scanner.watch or symbol in self.pf.positions):
+            ser = self.candles.series.get(symbol)
+            self.journal.write(self.clock.now(), "bar", s=symbol, ts=bar.start, o=bar.open, h=bar.high, l=bar.low,
+                               c=bar.close, v=bar.volume, amt=bar.amount, strength=bar.strength,
+                               vwap=ser.vwap() if ser else None, ema9=ser.ema9 if ser else None,
+                               ema20=ser.ema20 if ser else None, atr=ser.atr() if ser else None,
+                               rvol=ser.rvol(self.clock.now()) if ser else None)
         pos = self.pf.positions.get(symbol)
         if pos is not None and self.s.risk.exit_on_ema9 and pos.stage == "TRAILING" and not pos.exiting:
             ser = self.candles.series.get(symbol)
@@ -493,6 +551,9 @@ class Engine:
             block = self.scanner.entry_block_reason(sym, self.clock.now())
         payload = {"ts": now.isoformat(), "symbol": sym, "name": name, "price": sig.price, "reason": sig.reason,
                    "blocked": block}
+        feats = self._features(sym)
+        self.journal.write(now, "signal", s=sym, name=name, px=sig.price, why=sig.reason, block=block,
+                           stop_hint=sig.stop_hint, f=feats)
         self.events.publish("signal", payload)
         self.db.log_signal(now, sym, "ENTRY_SIGNAL", sig.price, payload)
         if block:
@@ -509,6 +570,7 @@ class Engine:
         if qty < 1:
             self.log("info", f"{name} 진입 수량 0 (자금/리스크 한도)", "signal")
             return
+        self._entry_meta[sym] = {**feats, "sig_px": sig.price, "why": sig.reason, "stop": stop, "qty": qty}
         self.log("info", f"{name} 진입 신호 — {sig.reason}, {qty}주, 손절 {fmt_px(sym, stop)}", "signal")
         await self.om.submit_entry(sig, qty, stop)
 
@@ -596,7 +658,9 @@ class Engine:
         if now.date() != self.day:
             self._new_day(now)
         ph = self.schedule.phase(now)
+        self._journal_minute()
         if ph != self.phase:
+            self.journal.write(now, "phase", frm=self.phase.value, to=ph.value)
             prev, self.phase = self.phase, ph
             self.log("info", f"장 상태: {ph.label}", "schedule")
             self.events.publish("phase", {"phase": ph.value, "label": ph.label})
@@ -832,6 +896,7 @@ class Engine:
             "currency": self.prof.currency, "decimals": self.prof.decimals,
             "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
+            "next_open": self.schedule.next_open(now).isoformat(),
             "risk": self.risk.to_dict(), "regime": self.regime.to_dict(),
             "positions": [p.to_dict(now) for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],

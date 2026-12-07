@@ -1,0 +1,70 @@
+"""연구 일지, 다음 개장 시각, 모드 전환용 .env 수정."""
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from core.models import ExitReason
+from storage.journal import Journal
+from tests.test_order_manager import Rig, drain
+
+KST = ZoneInfo("Asia/Seoul")
+
+
+def test_journal_lines_and_daily_files(tmp_path):
+    j = Journal(tmp_path, "US", "paper", ZoneInfo("America/New_York"))
+    j.write(datetime(2026, 12, 7, 23, 40, tzinfo=KST), "signal", s="NVDA", f={"rvol": 2.512345678})
+    j.write(datetime(2026, 12, 8, 14, 10, tzinfo=KST), "phase", frm="AFTER", to="CLOSED")   # 뉴욕은 다음 날
+    j.close()
+    files = sorted(p.name for p in tmp_path.iterdir())
+    assert files == ["us_paper_2026-12-07.jsonl", "us_paper_2026-12-08.jsonl"]
+    row = json.loads((tmp_path / files[0]).read_text(encoding="utf-8").splitlines()[0])
+    assert row["k"] == "signal" and row["f"]["rvol"] == 2.512346
+
+
+def test_disabled_journal_writes_nothing(tmp_path):
+    j = Journal(tmp_path, "KR", "paper", KST, enabled=False)
+    j.write(datetime(2026, 12, 7, 10, tzinfo=KST), "bar")
+    assert not any(tmp_path.iterdir())
+
+
+async def test_trade_record_has_mfe_mae_and_entry_features(settings, clock):
+    r = Rig(settings, clock)
+    got = []
+
+    class J:
+        def write(self, now, kind, **d):
+            got.append((kind, d))
+    r.om.journal = J()
+    await r.open("005930", 10, 10_000)
+    pos = r.pf.positions["005930"]
+    pos.entry_meta = {"rvol": 3.0}
+    for px in (10_300, 9_900, 10_100):
+        r.pf.mark("005930", px)
+        r.pf.positions["005930"].peak_price = max(pos.peak_price, px)
+    await r.om.submit_exit("005930", 10, ExitReason.TAKE_PROFIT)
+    await drain()
+    r.tick("005930", 10_100, 10_000)
+    await drain()
+    kinds = [k for k, _ in got]
+    assert "entry" in kinds and "exit" in kinds and "fill" in kinds and "trade" in kinds
+    t = next(d for k, d in got if k == "trade")
+    assert t["mfe_pct"] > 0.02 and t["mae_pct"] < 0 and t["entry_meta"] == {"rvol": 3.0}
+
+
+def test_next_open(settings):
+    from core.clock import MarketSchedule
+    kr = MarketSchedule(settings)
+    mon_night = datetime(2026, 12, 7, 22, 28, tzinfo=KST)
+    assert kr.next_open(mon_night) == datetime(2026, 12, 8, 9, 0, tzinfo=KST)
+    fri_night = datetime(2026, 12, 11, 22, 0, tzinfo=KST)
+    assert kr.next_open(fri_night).date().isoformat() == "2026-12-14"
+
+
+def test_set_env_value(tmp_path):
+    from main import set_env_value
+    p = tmp_path / ".env"
+    p.write_text("# 모드\nBOT_MODE=paper\nRISK_CAPITAL=1000\n", encoding="utf-8")
+    set_env_value(p, "BOT_MODE", "live")
+    assert p.read_text(encoding="utf-8") == "# 모드\nBOT_MODE=live\nRISK_CAPITAL=1000\n"
+    set_env_value(p, "UI_PORT", "9000")
+    assert p.read_text(encoding="utf-8").endswith("UI_PORT=9000\n")

@@ -62,9 +62,11 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
 .bar-left, .bar-mid, .bar-right { display: flex; align-items: center; gap: 12px; }
 .bar-right { justify-content: flex-end; gap: 8px; }
 .mode {
-  font-weight: 700; font-size: 12px; padding: 3px 9px; border-radius: 999px;
-  border: 1px solid var(--line-2); color: var(--ink-2);
+  font: inherit; font-weight: 700; font-size: 12px; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--line-2); color: var(--ink-2); background: transparent; cursor: pointer;
+  transition: border-color .2s, color .2s;
 }
+.mode:hover { border-color: var(--ink-3); color: var(--ink); }
 .mode.live { color: #000; background: var(--up); border-color: transparent; }
 .mode.live.idle { background: transparent; color: var(--up); border-color: var(--up); }
 .mkt { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--raise-2); gap: 2px; }
@@ -391,3 +393,17 @@ body.ready .lower { animation: boot .7s .22s var(--ease) both; }
 @keyframes sweep { from { background-position: 200% 0; } to { background-position: 0 0; } }
 #btnHalt.on { background: var(--up); border-color: var(--up); color: #fff; }
 @media (prefers-reduced-motion: reduce) { .chip.auto.busy { animation: none; } }
+
+/* ---------- 모드 전환 ---------- */
+.mode-pick { display: grid; gap: 8px; margin: 4px 0 14px; }
+.mode-pick label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line-2); cursor: pointer; transition: border-color .2s, background .2s; }
+.mode-pick label:has(input:checked) { border-color: #ececec; background: var(--raise-2); }
+.mode-pick input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; padding: 0; accent-color: #ececec; }
+.mode-pick span { flex: 1; text-align: left; }
+.mode-pick b { display: block; font-size: 14px; }
+.mode-pick small { color: var(--ink-3); font-size: 12px; }
+.mode-pw { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 8px; }
+.mode-pw input { height: 36px; border-radius: 9px; border: 1px solid var(--line-2); background: #0a0a0a; color: var(--ink);
+  padding: 0 12px; font: inherit; }
+.phase .countdown { color: var(--ink); font-variant-numeric: tabular-nums; margin-left: 6px; }

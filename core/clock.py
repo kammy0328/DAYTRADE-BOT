@@ -149,6 +149,16 @@ class MarketSchedule:
         t = now.astimezone(KST).time().replace(tzinfo=None)
         return time(9, 0) <= t < time(9, 10)
 
+    def next_open(self, now: datetime) -> datetime:
+        """다음 정규장 개장 시각 (오늘 장 전이면 오늘, 아니면 다음 평일. 공휴일은 그날 캘린더를 받아야 알 수 있음)."""
+        loc = now.astimezone(self.tz)
+        if not self.holiday and loc.weekday() < 5 and loc.time().replace(tzinfo=None) < self.open_t:
+            return datetime.combine(loc.date(), self.open_t, tzinfo=self.tz)
+        d = loc.date() + timedelta(days=1)
+        while d.weekday() >= 5:
+            d += timedelta(days=1)
+        return datetime.combine(d, self.base_open, tzinfo=self.tz)
+
     def at(self, now: datetime, key: str) -> datetime:
         now = now.astimezone(self.tz)
         return datetime.combine(now.date(), self._shift(self.s.t(key)), tzinfo=self.tz)

@@ -73,7 +73,20 @@
     m.textContent = MODE[s.mode];
     m.className = "mode " + (s.mode === "live" ? "live" : "");
     $("#clock").textContent = (s.now || "").slice(11, 19);
-    $("#phase").textContent = s.phase_label;
+    const ph = $("#phase");
+    const waiting = ["CLOSED", "AFTER", "PREOPEN"].includes(s.phase) && s.next_open && s.now;
+    if (waiting) {
+      const sec = Math.max(0, Math.round((Date.parse(s.next_open) - Date.parse(s.now)) / 1000));
+      const h = Math.floor(sec / 3600), mm = Math.floor((sec % 3600) / 60), ss = sec % 60;
+      const left = h ? `${h}시간 ${String(mm).padStart(2, "0")}분` : `${mm}분 ${String(ss).padStart(2, "0")}초`;
+      ph.innerHTML = "";
+      ph.append(document.createTextNode(s.phase_label));
+      const c = document.createElement("span"); c.className = "countdown"; c.textContent = `개장까지 ${left}`;
+      ph.append(c);
+    } else {
+      ph.textContent = s.phase_label;
+    }
+    S.mode = s.mode;
     const rg = $("#regime");
     if (!s.regime.enabled) { rg.textContent = "시장 필터 꺼짐"; rg.className = "chip"; }
     else if (s.regime.locked) { rg.textContent = `신규 매수 잠금 · ${s.regime.reason}`; rg.className = "chip lock"; }
@@ -383,6 +396,40 @@
   }
   $("#killDismiss").addEventListener("click", () => $("#kill").classList.add("dismissed"));
 
+  // ------------------------------------------------------------ 실행 모드 전환 (페이퍼 ↔ 실거래)
+  const modeDlg = $("#modeDialog");
+  const syncModeForm = () => {
+    const v = (modeDlg.querySelector("input[name=mode]:checked") || {}).value;
+    $("#modePwWrap").hidden = !(v === "live" && S.mode !== "live");
+    $("#modeOk").textContent = v === "live" ? "실거래로 전환" : "페이퍼로 전환";
+  };
+  $("#mode").addEventListener("click", () => {
+    modeDlg.querySelectorAll("input[name=mode]").forEach((r) => { r.checked = r.value === (S.mode === "live" ? "live" : "paper"); });
+    $("#modePw").value = ""; $("#modeMsg").textContent = "";
+    syncModeForm();
+    modeDlg.showModal();
+  });
+  modeDlg.addEventListener("change", syncModeForm);
+  $("#modeCancel").addEventListener("click", () => modeDlg.close());
+  $("#modeForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mode = modeDlg.querySelector("input[name=mode]:checked").value;
+    if (mode === S.mode) { modeDlg.close(); return; }
+    $("#modeOk").disabled = true; $("#modeMsg").textContent = "확인하는 중…";
+    const r = await fetch(`/api/mode?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, password: $("#modePw").value }) }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    $("#modeOk").disabled = false;
+    if (!r.ok) { $("#modeMsg").textContent = r.msg; return; }
+    $("#modeMsg").textContent = `${r.msg}. 엔진을 다시 시작하는 중…`;
+    await new Promise((res) => setTimeout(res, 1500));
+    for (let i = 0; i < 120; i++) {
+      const m = await fetch(`/api/markets?t=${T}`).then((x) => (x.ok ? x.json() : [])).catch(() => []);
+      if (Array.isArray(m) && m.length) break;
+      await new Promise((res) => setTimeout(res, 500));
+    }
+    location.reload();
+  });
+
   // ------------------------------------------------------------ 버튼 (사용자 조작은 킬스위치와 포지션 종료뿐)
   const anyHalted = () => Object.values(S.halted || {}).some(Boolean);
   $("#btnHalt").addEventListener("click", async () => {
@@ -494,7 +541,14 @@
   }
   async function unlockFlow() {
     const st = await fetch(`/api/auth/status?t=${T}`).then((r) => r.json());
-    if (st.state === "unlocked") return;
+    if (st.state === "unlocked") {
+      for (let i = 0; i < 120; i++) {            // 모드 전환 직후: 엔진이 다시 뜰 때까지
+        const m = await fetch(`/api/markets?t=${T}`).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+        if (Array.isArray(m) && m.length) return;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return;
+    }
     const lock = $("#lock");
     lock.hidden = false;
     await new Promise((resolve) => {

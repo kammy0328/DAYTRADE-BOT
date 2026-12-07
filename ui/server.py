@@ -96,6 +96,7 @@ class UIServer:
             engines = {engines.market: engines}
         self.engines: dict = engines or {}
         self.gate = gate or Gate()
+        self.on_mode = None          # async (mode, password) -> {"ok", "msg"} (Runner 가 설정)
         self.host = host
         self.port = port
         # 같은 PC의 다른 프로그램이 명령을 보내지 못하도록 세션 토큰 사용
@@ -105,6 +106,7 @@ class UIServer:
         self.app.router.add_get("/api/auth/status", self.auth_status)
         self.app.router.add_post("/api/auth/setup", self.auth_setup)
         self.app.router.add_post("/api/auth/unlock", self.auth_unlock)
+        self.app.router.add_post("/api/mode", self.set_mode)
         self.app.router.add_get("/api/markets", self.markets)
         self.app.router.add_get("/api/snapshot", self.snapshot)
         self.app.router.add_post("/api/cmd", self.cmd)
@@ -141,6 +143,12 @@ class UIServer:
             if not self.engines and p != "/api/markets":
                 return web.json_response({"starting": True}, status=503)
         return await handler(req)
+
+    async def set_mode(self, req: web.Request) -> web.Response:
+        if self.on_mode is None:
+            return web.json_response({"ok": False, "msg": "모드 전환을 지원하지 않는 실행입니다"})
+        body = await req.json()
+        return web.json_response(await self.on_mode(str(body.get("mode", "")), str(body.get("password", ""))))
 
     async def auth_status(self, req: web.Request) -> web.Response:
         if not self._auth(req):
