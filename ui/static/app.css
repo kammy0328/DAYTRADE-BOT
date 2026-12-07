@@ -521,3 +521,5 @@ body.windowed .bar { padding-right: 148px; }
 .report-bar span { display: flex; gap: 8px; }
 .report-dlg iframe { flex: 1; border: 0; background: #000; width: 100%; }
 .ctl button, .ctl-txt b, .ctl-txt small { white-space: nowrap; }
+
+.ctl-run:disabled { cursor: progress; opacity: .85; }

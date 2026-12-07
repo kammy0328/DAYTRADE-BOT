@@ -112,7 +112,7 @@
     c.title = `토스 Open API: ${t.label}` + (s.conn.last_error ? `\n최근 오류: ${s.conn.last_error}` : "");
     if (s.fx_krw) S.fx = s.fx_krw;
     S.halted = S.halted || {};
-    S.halted[s.market] = s.risk.manual_pause;
+    if (!(S.pendingRunUntil > Date.now())) S.halted[s.market] = s.risk.manual_pause;
     const halted = anyHalted();
     const hb = $("#btnHalt");
     hb.classList.toggle("running", !halted);
@@ -658,7 +658,17 @@
   // ------------------------------------------------------------ 버튼 (사용자 조작은 정지/시작과 포지션 종료)
   const anyHalted = () => Object.values(S.halted || {}).some(Boolean);
   $("#btnHalt").addEventListener("click", async () => {
-    await apiAll(anyHalted() ? "unhalt" : "halt");     // 정지·시작은 바로 (정지는 안전한 쪽이라 확인 없이)
+    const b = $("#btnHalt");
+    if (b.disabled) return;
+    const start = anyHalted();
+    b.disabled = true;                                   // 두 번 눌림 방지
+    // 누르는 즉시 화면에 반영하고, 서버 응답·상태가 따라올 때까지 잠깐 화면 값을 유지
+    S.halted = Object.fromEntries((S.markets || []).map((m) => [m.market, !start]));
+    S.pendingRunUntil = Date.now() + 2500;
+    if (S.snap) renderTop(S.snap);
+    try { await apiAll(start ? "unhalt" : "halt"); } finally {
+      setTimeout(() => { b.disabled = false; }, 800);
+    }
   });
   $("#haltDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") apiAll("halt"); });
   $("#btnClose").addEventListener("click", () => $("#closeDialog").showModal());
@@ -747,7 +757,11 @@
     ws.onopen = () => { retry = 0; };
     ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
-      if (m.kind === "state") { S.states[m.m] = m.data; }
+      if (m.kind === "state") {
+        S.states[m.m] = m.data;
+        S.halted = S.halted || {};
+        if (m.data && m.data.risk && !(S.pendingRunUntil > Date.now())) S.halted[m.m] = m.data.risk.manual_pause;
+      }
       if (m.kind === "fill") fillSound(m.m, m.data);
       if (m.m && m.m !== S.market) {
         if (m.kind === "state" && Math.random() < 0.25) renderTabs();
