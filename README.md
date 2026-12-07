@@ -230,7 +230,10 @@ build\build.bat
 
 ## 릴리스
 
-GitHub 에서 릴리스를 발행하면 Actions 가 Windows 에서 테스트 → exe 빌드 → `DaytradeBot-<버전>-windows.zip` 을 릴리스에 첨부합니다. 압축을 풀고 `.env.example` 을 `.env` 로 복사해 `BOT_MODE=paper` 로 바꾼 뒤 `DaytradeBot.exe` 를 실행하세요.
+GitHub 에서 릴리스를 발행하면 Actions 가 Windows 에서 테스트 → exe 빌드 → 릴리스에 두 파일을 첨부합니다.
+
+- `DaytradeBot.exe`: 파일 하나짜리. 원하는 폴더에 두고 실행하면 옆에 `.env`(페이퍼 모드)와 `data\` 가 자동으로 생깁니다. 실거래는 `.env` 의 `BOT_MODE=live`
+- `DaytradeBot-<버전>-windows.zip`: 폴더판. 시작이 조금 더 빠르고 자동 실행 배치 파일(`tools\`)이 들어 있습니다
 
 ## 실거래 전 확인할 것
 

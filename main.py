@@ -139,9 +139,29 @@ async def check_public_ip(allowed: str) -> str:
     return ""
 
 
+def ensure_env_file() -> None:
+    """exe 하나만 받아 실행해도 되게: 옆에 .env 가 없으면 페이퍼 모드 기본 설정을 만들어 둔다."""
+    if not getattr(sys, "frozen", False):
+        return
+    env = APP_DIR / ".env"
+    if env.exists():
+        return
+    from config.settings import ROOT
+    try:
+        txt = (ROOT / ".env.example").read_text(encoding="utf-8")
+    except OSError:
+        txt = ""
+    txt = txt.replace("BOT_MODE=demo", "BOT_MODE=paper") if "BOT_MODE=" in txt else "BOT_MODE=paper\n" + txt
+    try:
+        env.write_text(txt, encoding="utf-8")
+    except OSError:
+        pass
+
+
 class Runner:
     def __init__(self, args):
         self.args = args
+        ensure_env_file()
         markets = ["KR", "US"] if args.market == "both" else [args.market.upper()]
         self.settings_by_market = {m: load_settings(args.mode, market=m) for m in markets}
         self.settings = next(iter(self.settings_by_market.values()))
