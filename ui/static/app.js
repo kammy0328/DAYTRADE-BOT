@@ -160,7 +160,7 @@
     pk.hidden = !kt; pk.textContent = kt;
     S.capital = r.capital;
     const set = r.capital_set != null ? r.capital_set : r.capital;
-    $("#capBtn").textContent = money(set);
+    $("#capBtn").textContent = (r.capital_max ? "최대 · " : "") + money(set);
     const capped = r.capital < set - 1e-6;
     $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : krw(r.capital);
     $("#capSub").className = capped ? "warn" : "";
@@ -474,10 +474,17 @@
     const q = $("#capQuick"); q.innerHTML = "";
     const bp = S.lastSnap && S.lastSnap.account && S.lastSnap.account.buying_power;
     const opts = usd ? [100, 500, 1000, 3000] : [100000, 500000, 1000000, 5000000];
-    if (bp) opts.unshift(Math.floor(bp));
-    opts.forEach((v, i) => {
+    // 최대: 주문가능 전액을 운용 금액으로, 이후 조회할 때마다 자동으로 따라감
+    const mx = document.createElement("button"); mx.type = "button"; mx.className = "max";
+    mx.textContent = bp != null ? `최대 (주문가능 전액 ${money(bp)}, 자동)` : "최대 (주문가능 전액, 자동)";
+    mx.addEventListener("click", async () => {
+      const r = await api("set_capital", "max");
+      if (r.ok) $("#capDialog").close(); else $("#capMsg").textContent = r.msg || "저장 실패";
+    });
+    q.appendChild(mx);
+    opts.filter((v) => bp == null || v <= bp).forEach((v) => {
       const b = document.createElement("button"); b.type = "button";
-      b.textContent = (i === 0 && bp ? "주문가능 전액 " : "") + money(v);
+      b.textContent = money(v);
       b.addEventListener("click", () => { $("#capInput").value = v; });
       q.appendChild(b);
     });

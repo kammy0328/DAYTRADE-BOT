@@ -104,7 +104,8 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
 }
 .btn:hover { background: var(--raise-2); }
 .btn:active { transform: scale(.97); }
-.btn:focus-visible, .tab:focus-visible, .row:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.btn:focus-visible, .tab:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.row:focus, .row:focus-visible { outline: none; }
 .btn.ghost { background: transparent; }
 .btn.danger { border-color: rgba(255, 92, 92, .5); color: var(--up); background: transparent; }
 .btn.danger:hover { background: var(--up-wash); }
@@ -187,7 +188,10 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
   transition: background .25s; font-variant-numeric: tabular-nums;
 }
 .row:hover { background: var(--raise); }
-.row.sel { background: var(--raise-2); }
+/* 선택된 종목: 밝은 바탕 + 왼쪽 흰 막대 (테두리 없이) */
+.row.sel { background: #232323; box-shadow: inset 3px 0 0 #ececec; }
+.row.sel .nm b { color: #fff; }
+.row.sel:hover { background: #262626; }
 .row .nm { display: flex; flex-direction: column; min-width: 0; }
 .row .nm b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .nm small { color: var(--ink-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -467,7 +471,6 @@ body.windowed .bar { padding-right: 148px; }
 .keys div { display: grid; grid-template-columns: 110px 1fr; gap: 10px; font-size: 13px; }
 .keys dt { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .keys dd { margin: 0; color: var(--ink-2); }
-#watch .row.sel { outline: 1px solid var(--line-2); }
 
 /* 영문 종목명 */
 .nm b .en { display: block; font-style: normal; font-weight: 400; font-size: 11px; color: var(--ink-3);
@@ -527,3 +530,5 @@ body.windowed .bar { padding-right: 148px; }
 .quit-list { margin: 0 0 10px; }
 .quit-list li { grid-template-columns: 44px 1fr auto; }
 .quit-menu { flex-wrap: wrap; }
+
+.cap-quick button.max { background: #ececec; color: #000; border-color: #ececec; font-weight: 650; }

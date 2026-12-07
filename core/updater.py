@@ -130,12 +130,20 @@ class Updater:
         if not self.installable:
             raise RuntimeError("설치형(Windows exe)에서만 자동 설치할 수 있습니다")
         bat = self.write_script(setup, Path(sys.executable))
-        # 한 문자열 명령에 따옴표를 겹쳐 넣으면 cmd 가 해석을 못 해 설치가 안 되던 문제 → 배치 파일 경로만 넘긴다
+        # 검은 cmd 창이 보이지 않게: VBScript 로 배치를 '숨김(0)' 창으로 실행
+        vbs = bat.with_suffix(".vbs")
+        vbs.write_text('CreateObject("WScript.Shell").Run "cmd.exe /c """"' + str(bat) + '""""", 0, False\r\n',
+                       encoding="utf-16")
         flags = 0x00000200 | 0x08000000                 # NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        try:      # 작업 개체 안에서 실행 중이면 프로그램이 꺼질 때 같이 꺼지지 않게 빠져나온다
-            subprocess.Popen(["cmd.exe", "/c", str(bat)], creationflags=flags | 0x01000000, close_fds=True,
-                             cwd=str(bat.parent))
-        except OSError:
-            subprocess.Popen(["cmd.exe", "/c", str(bat)], creationflags=flags, close_fds=True,
-                             cwd=str(bat.parent))
+        si = subprocess.STARTUPINFO() if hasattr(subprocess, "STARTUPINFO") else None
+        if si is not None:
+            si.dwFlags |= 0x00000001                     # STARTF_USESHOWWINDOW
+            si.wShowWindow = 0                           # SW_HIDE
+        for extra in (0x01000000, 0):                    # 작업 개체에서 빠져나오기 시도 → 안 되면 그냥
+            try:
+                subprocess.Popen(["wscript.exe", "//B", "//Nologo", str(vbs)], creationflags=flags | extra,
+                                 close_fds=True, cwd=str(bat.parent), startupinfo=si)
+                break
+            except OSError:
+                continue
         self.state = "installing"

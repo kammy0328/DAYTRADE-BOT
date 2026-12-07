@@ -273,6 +273,7 @@ class RiskManager:
             "realized": self.pf.realized_today, "unrealized": self.pf.unrealized_net(),
             "kill": self.kill.__dict__, "safe_mode": self.safe_mode, "manual_pause": self.manual_pause,
             "capital_set": float(self.r.capital), "avail_capital": self.avail_capital,
+            "capital_max": bool(getattr(self.r, "capital_max", False)),
             "auto_hold": self.auto_hold, "armed": self.armed,
             "paused": bool(self.paused_until and self.clock.now() < self.paused_until),
             "pause_reason": self.pause_reason,

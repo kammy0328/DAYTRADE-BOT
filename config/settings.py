@@ -168,6 +168,7 @@ class StrategySettings:
 @dataclass
 class RiskSettings:
     capital: float = 10_000_000.0        # 운용자금(원). 일일 손실 한도·비중 계산 기준
+    capital_max: bool = False         # True 면 운용 금액 = 토스 주문가능 전액 (조회할 때마다 따라감)
     use_account_equity: bool = False  # True면 매수가능금액+봇 포지션 평가액을 기준으로
     daily_loss_limit: float = 0.025   # -2.5% 도달 시 킬 스위치
     daily_profit_lock_pct: float = 0.0  # 당일 순손익이 +x% 이상이면 신규 진입 중단(번 돈 지키기, 0=미사용)

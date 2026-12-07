@@ -874,7 +874,7 @@ class Engine:
             self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 정지했습니다", 0)
         elif cmd == "set_capital":
             try:
-                return self.set_capital(float(arg))
+                return self.set_capital(arg if arg == "max" else float(arg))
             except (TypeError, ValueError):
                 return {"ok": False, "msg": "숫자를 입력하세요"}
         elif cmd in ("unhalt", "resume"):
@@ -966,18 +966,34 @@ class Engine:
     def _apply_capital_cap(self, bp: float) -> None:
         avail = self._avail_capital(bp)
         self.risk.avail_capital = avail
+        if self.s.risk.capital_max and avail > 0 and not self.pf.positions:
+            # '최대' 설정: 보유 종목이 없을 때 주문가능 전액으로 맞춘다 (장중 보유 중엔 기준을 흔들지 않음)
+            self.s.risk.capital = avail
         cap = float(self.s.risk.capital)
         self.risk.capital_override = avail if 0 < avail < cap else None
 
-    def set_capital(self, amount: float) -> dict:
+    def set_capital(self, amount) -> dict:
+        from config.settings import ENV_PATH, set_env_value
+        mkey = "RISK_CAPITAL_MAX" if self.market == "KR" else "US_RISK_CAPITAL_MAX"
+        bp = self.account.get("buying_power")
+        if amount == "max":
+            if bp is None:
+                return {"ok": False, "msg": "토스 주문가능금액을 아직 못 받았습니다. 잠시 뒤 다시 눌러 주세요"}
+            self.s.risk.capital_max = True
+            set_env_value(ENV_PATH, mkey, "true")
+            self.s.risk.capital = self._avail_capital(bp)
+            self._apply_capital_cap(bp)
+            self.log("info", f"운용 금액을 '주문가능 전액'으로 정했습니다 (지금 {fmt_money(self.market, self.s.risk.capital)}, 조회할 때마다 따라감)")
+            return {"ok": True}
+        amount = float(amount)
         if not amount or amount <= 0:
             return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}
-        bp = self.account.get("buying_power")
+        self.s.risk.capital_max = False
+        set_env_value(ENV_PATH, mkey, "false")
         if bp is not None:
             avail = self._avail_capital(bp)
             if amount > avail + 1e-9:
                 return {"ok": False, "msg": f"토스 주문가능금액 {fmt_money(self.market, avail)} 보다 크게 정할 수 없습니다"}
-        from config.settings import ENV_PATH, set_env_value
         self.s.risk.capital = float(amount)
         self.risk.capital_override = None
         if bp is not None:
