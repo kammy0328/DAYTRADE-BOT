@@ -4,15 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>단타봇</title>
+<link rel="icon" href="/static/icon.png">
 <link rel="stylesheet" href="/static/app.css">
 <script>window.UI_TOKEN = "__UI_TOKEN__";</script>
 </head>
 <body class="booting">
-<div class="winctl" id="winctl" hidden>
-  <button type="button" id="wMin" aria-label="최소화"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
-  <button type="button" id="wMax" aria-label="최대화 / 이전 크기"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
-  <button type="button" id="wClose" class="x" aria-label="닫기"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
-</div>
 <div class="lock" id="lock" hidden>
   <div class="lock-drag pywebview-drag-region" aria-hidden="true"></div>
   <form class="lock-card" id="unlockForm" hidden autocomplete="off">
@@ -54,7 +50,7 @@
     <span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span>
   </div>
   <div class="bar-right pywebview-drag-region">
-    <button class="ver" id="btnUpdate" type="button" title="버전 · 업데이트">v-</button>
+    <button class="ver" id="btnUpdate" type="button" title="버전 · 업데이트">버전 확인 중</button>
     <button class="btn" id="btnHalt" aria-pressed="false">킬스위치</button>
     <button class="btn danger" id="btnClose">포지션 종료</button>
   </div>

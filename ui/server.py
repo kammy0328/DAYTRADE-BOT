@@ -30,6 +30,21 @@ def _dumps(o) -> str:
 ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital"}
 
 
+def _asset_ver() -> str:
+    try:
+        return str(int(max((STATIC / f).stat().st_mtime for f in ("app.js", "app.css", "index.html"))))
+    except OSError:
+        return "0"
+
+
+@web.middleware
+async def _no_cache(req: web.Request, handler):
+    resp = await handler(req)
+    if req.path.startswith("/static/") and req.path.endswith((".js", ".css", ".html")):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 class Gate:
     """시작 암호 잠금. 잠금 해제 전에는 엔진을 만들지 않고, API 는 423 을 돌려준다."""
 
@@ -103,7 +118,7 @@ class UIServer:
         self.port = port
         # 같은 PC의 다른 프로그램이 명령을 보내지 못하도록 세션 토큰 사용
         self.token = secrets.token_urlsafe(16)
-        self.app = web.Application(middlewares=[self._lock_mw])
+        self.app = web.Application(middlewares=[_no_cache, self._lock_mw])
         self.app.router.add_get("/", self.index)
         self.app.router.add_get("/api/auth/status", self.auth_status)
         self.app.router.add_post("/api/auth/setup", self.auth_setup)
@@ -204,6 +219,9 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403, text="이 창은 단타봇 프로그램에서만 열 수 있습니다.")
         html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__UI_TOKEN__", self.token)
+        # 화면 파일이 바뀌면 주소도 바뀌게 (창이 예전 app.js/app.css 를 캐시로 쓰지 않도록)
+        html = html.replace("/static/app.css", f"/static/app.css?v={_asset_ver()}") \
+                   .replace("/static/app.js", f"/static/app.js?v={_asset_ver()}")
         return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     async def markets(self, req: web.Request) -> web.Response:

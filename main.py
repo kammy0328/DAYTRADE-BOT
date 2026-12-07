@@ -76,6 +76,34 @@ def setup_logging(settings) -> None:
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 
 
+def dark_titlebar(win, title: str = "") -> None:
+    """Windows 10/11: 제목줄을 어두운 모드 + 검은색으로 (Windows 11 은 색 지정, 10 은 어두운 모드만)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        hwnd = 0
+        try:
+            hwnd = int(win.native.Handle.ToInt64())
+        except Exception:  # noqa: BLE001
+            hwnd = ctypes.windll.user32.FindWindowW(None, title)
+        if not hwnd:
+            return
+        dwm = ctypes.windll.dwmapi
+
+        def put(attr: int, val: int) -> None:
+            v = ctypes.c_int(val)
+            dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), attr, ctypes.byref(v), ctypes.sizeof(v))
+        put(20, 1)            # DWMWA_USE_IMMERSIVE_DARK_MODE
+        put(19, 1)            # 예전 Windows 10 빌드
+        put(35, 0x00000000)   # 제목줄 색 (COLORREF 0x00BBGGRR) = 검정
+        put(36, 0x00E8E8E8)   # 제목 글자색
+        put(34, 0x001F1F1F)   # 테두리색
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class WindowApi:
     """화면 안 창 조절 버튼 (최소화·최대화·닫기) → pywebview 창 제어."""
 
@@ -468,18 +496,11 @@ class Runner:
                 webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True   # 버튼을 눌러도 창이 끌리지 않게
             except Exception:  # noqa: BLE001
                 pass
-            api = WindowApi()
-            # 창 테두리·제목줄 없이 화면 상단 막대가 제목줄 역할 (끌어서 이동, 더블클릭 최대화, ─ □ ✕)
+            # Windows 기본 제목줄(최소화·최대화·닫기, 더블클릭 최대화, 창 크기 조절, 화면 분할)을 그대로 쓰되
+            # 검은색으로 칠해서 화면과 한 덩어리로 보이게 한다
             win = webview.create_window(title, url, width=1480, height=920, min_size=(1100, 720),
-                                        background_color="#000000", text_select=True, frameless=True,
-                                        easy_drag=False, js_api=api, maximized=True)
-            api._win = win
-            self._winapi = api
-            try:
-                win.events.maximized += api._on_max
-                win.events.restored += api._on_restore
-            except Exception:  # noqa: BLE001
-                pass
+                                        background_color="#000000", text_select=True, maximized=True)
+            win.events.shown += lambda: dark_titlebar(win, title)
             win.events.closed += self.request_stop
             self._win = win
             webview.start(private_mode=False)

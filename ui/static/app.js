@@ -519,7 +519,7 @@
     .then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   (async () => {
     const w = await win("");
-    if (!w.windowed) return;
+    if (!w.windowed || !$("#winctl")) return;
     document.body.classList.add("windowed");
     $("#winctl").hidden = false;
     $("#wMin").addEventListener("click", () => win("minimize"));
@@ -747,7 +747,10 @@
 
   async function boot() {
     await unlockFlow();
-    checkUpdate(); setInterval(checkUpdate, 5 * 60 * 1000);
+    (async () => {                                   // 버전 표시: 엔진이 뜨기 전이면 몇 번 다시 시도
+      for (let i = 0; i < 12 && !UPD; i++) { await checkUpdate(); if (!UPD) await new Promise((r) => setTimeout(r, 5000)); }
+    })();
+    setInterval(checkUpdate, 5 * 60 * 1000);
     initChart();
     S.markets = await fetch(`/api/markets?t=${T}`).then((r) => r.json());
     // 장이 열려 있는 시장을 먼저 보여준다

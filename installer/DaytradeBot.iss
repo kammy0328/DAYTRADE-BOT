@@ -26,6 +26,7 @@ WizardStyle=modern
 CloseApplications=force
 RestartApplications=no
 UninstallDisplayIcon={app}\{#MyAppExe}
+SetupIconFile=..\assets\icon.ico
 UninstallDisplayName={#MyAppName}
 
 [Languages]

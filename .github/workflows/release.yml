@@ -42,7 +42,7 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
       - name: Build (folder, for installer)
         run: |
-          pyinstaller --noconfirm --clean --windowed --name DaytradeBot `
+          pyinstaller --noconfirm --clean --windowed --name DaytradeBot --icon assets\icon.ico `
             --add-data "ui\static;ui\static" --add-data ".env.example;." --add-data "build_info.json;." `
             --collect-submodules webview --collect-data tzdata `
             --distpath dist --workpath build\out main.py
@@ -51,7 +51,7 @@ jobs:
           Copy-Item tools\*.bat dist\DaytradeBot\tools\
       - name: Build (single exe)
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name DaytradeBot `
+          pyinstaller --noconfirm --onefile --windowed --name DaytradeBot --icon assets\icon.ico `
             --add-data "ui\static;ui\static" --add-data ".env.example;." --add-data "build_info.json;." `
             --collect-submodules webview --collect-data tzdata `
             --distpath dist1 --workpath build\out1 main.py
