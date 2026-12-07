@@ -28,6 +28,10 @@ KR = MarketProfile(
     defaults={
         # 2026-11-09~12-07 리플레이: 튜닝 구간 +0.71%, 미사용 검증 구간 +0.19% — 두 구간 모두 플러스였던 유일한 변경
         "strategy.max_vwap_extension": 0.015,
+        # 2026-12 개선 그리드 (20거래일, 앞·뒤 10일 모두 개선): +0.91% → +2.06%, MDD 1.27% → 0.95%
+        # 같은 종목 재진입 금지 + 1분 ATR 이 왕복비용의 2배 미만인 종목 제외
+        "strategy.max_entries_per_symbol": 1,
+        "strategy.min_atr_cost_mult": 2.0,
     },
 )
 
@@ -43,6 +47,10 @@ US = MarketProfile(
         "risk.commission_rate": 0.001, "risk.sell_tax_rate": 0.0000206,   # 토스 0.1% + SEC fee
         "scanner.min_price": 3, "scanner.min_trading_amount": 30_000_000, "scanner.overheat_block": 0.30,
         "regime.indices": ["SPY", "QQQ"],
+        # 2026-12 개선 그리드 (19거래일, 앞·뒤 모두 개선): +1.13% → +2.16%, 승률 50% → 64%
+        # 단계별 청산(본절 잠금·부분익절·ATR 트레일) + 손절폭 최소 1 ATR + 같은 종목 재진입 금지
+        "risk.exit_mode": "staged", "risk.min_stop_atr": 1.0,
+        "strategy.max_entries_per_symbol": 1,
     },
 )
 

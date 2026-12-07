@@ -37,6 +37,13 @@ _BASE_CANDIDATES: dict[str, dict] = {
     "pb_ema9": {"strategy.name": "pullback", "risk.exit_on_ema9": True},
     "mom_base": {},
     "mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0},
+    # 예전 기본값 (재진입 2회, 비용 필터 없음, 일반 청산) — 비교용
+    "mom_classic": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0,
+                    "strategy.max_entries_per_symbol": 2, "strategy.min_atr_cost_mult": 0.0},
+    # 2026-12 개선 그리드에서 두 기간 모두 좋아진 변형
+    "mom_e1": {"strategy.max_entries_per_symbol": 1},
+    "mom_e1_cf2": {"strategy.max_entries_per_symbol": 1, "strategy.min_atr_cost_mult": 2.0},
+    "mom_staged_e1": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0, "strategy.max_entries_per_symbol": 1},
 }
 
 
