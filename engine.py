@@ -928,7 +928,8 @@ class Engine:
         self.s.risk.capital = float(amount)
         self.risk.capital_override = None
         key = "RISK_CAPITAL" if self.market == "KR" else "US_RISK_CAPITAL"
-        set_env_value(ENV_PATH, key, str(int(amount) if self.market == "KR" else round(amount, 2)))
+        v = round(float(amount), 2)
+        set_env_value(ENV_PATH, key, str(int(v)) if v == int(v) else str(v))
         if self.paper is not None and not self.pf.positions and not self.om.active_orders():
             self.paper.cash = float(amount)
         self.log("info", f"운용 금액을 {fmt_money(self.market, amount)}(으)로 바꿨습니다")

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import asdict, dataclass, field, fields
 from datetime import time
@@ -44,7 +45,16 @@ def _env(name: str, default=None, cast=str):
         return default
     if cast is bool:
         return v.strip().lower() in ("1", "true", "yes", "y", "on")
-    return cast(v)
+    try:
+        if cast is int:
+            return int(float(v.strip().replace(",", "")))     # "75.0", "100,000" 도 받아들임
+        if cast is float:
+            return float(v.strip().replace(",", ""))
+        return cast(v)
+    except (TypeError, ValueError):
+        # 설정 한 줄이 잘못돼도 프로그램이 안 켜지는 일은 없게: 기본값으로
+        logging.getLogger("settings").warning("설정 %s=%r 을 읽지 못해 기본값을 씁니다", name, v)
+        return default
 
 
 @dataclass
@@ -157,7 +167,7 @@ class StrategySettings:
 
 @dataclass
 class RiskSettings:
-    capital: int = 10_000_000         # 운용자금(원). 일일 손실 한도·비중 계산 기준
+    capital: float = 10_000_000.0        # 운용자금(원). 일일 손실 한도·비중 계산 기준
     use_account_equity: bool = False  # True면 매수가능금액+봇 포지션 평가액을 기준으로
     daily_loss_limit: float = 0.025   # -2.5% 도달 시 킬 스위치
     daily_profit_lock_pct: float = 0.0  # 당일 순손익이 +x% 이상이면 신규 진입 중단(번 돈 지키기, 0=미사용)
