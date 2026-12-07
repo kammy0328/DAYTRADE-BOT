@@ -32,6 +32,9 @@ KR = MarketProfile(
         # 같은 종목 재진입 금지 + 1분 ATR 이 왕복비용의 2배 미만인 종목 제외
         "strategy.max_entries_per_symbol": 1,
         "strategy.min_atr_cost_mult": 2.0,
+        # 2026-12 하락장 대응 (20거래일): 시장 필터가 15분 넘게 잠기면 KODEX 인버스(1배)를 사서 잠금 동안 보유,
+        # 해제·장 마감·고점-4ATR 스톱에 정리. +2.06% → +7.43%, 앞·뒤 10일 모두 개선 (2배 인버스·미국은 효과 없음)
+        "regime.inverse_symbols": ["114800"], "regime.inverse_mode": "hold",
     },
 )
 

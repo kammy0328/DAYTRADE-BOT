@@ -34,7 +34,7 @@ class MomentumBreakout(BaseStrategy):
         # 비용 대비 변동성: 1분 평균 변동폭이 왕복 비용의 k배도 안 되면 수익 낼 여지가 없다
         if p.min_atr_cost_mult > 0:
             r = self.s.risk
-            rt_cost = r.commission_rate * 2 + r.sell_tax_rate
+            rt_cost = r.commission_rate * 2 + r.tax_rate(symbol)
             if not atr or atr / bar.close < rt_cost * p.min_atr_cost_mult:
                 return None
         extension = bar.close / vwap - 1.0

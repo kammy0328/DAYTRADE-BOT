@@ -44,11 +44,12 @@ class ExitReason(str, enum.Enum):
     KILL_SWITCH = "KILL_SWITCH"
     MANUAL = "MANUAL"
     CATASTROPHE = "CATASTROPHE"  # 서버측 조건주문 손절이 발동한 경우
+    REGIME_EXIT = "REGIME_EXIT"  # 시장이 회복(필터 해제)돼 하락장 인버스 보유분 정리
 
     @property
     def urgent(self) -> bool:
         return self in (ExitReason.STOP_LOSS, ExitReason.KILL_SWITCH, ExitReason.MARKET_CLOSE,
-                        ExitReason.MANUAL, ExitReason.CATASTROPHE)
+                        ExitReason.MANUAL, ExitReason.CATASTROPHE, ExitReason.REGIME_EXIT)
 
 
 # 토스 주문 상태(OrderStatus) → 내부 상태

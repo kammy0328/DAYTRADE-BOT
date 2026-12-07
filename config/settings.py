@@ -137,6 +137,14 @@ class RegimeSettings:
     flash_drop_pct: float = 0.015     # 종목 단기 급락 감지 (window 내 -1.5%)
     flash_window_s: int = 5
     flash_cooldown_s: int = 180
+    # 하락장 대응: 시장 필터가 매수를 잠근 동안에만 이 인버스 ETF 들을 감시·매매 (비우면 끔)
+    inverse_symbols: list = field(default_factory=list)
+    inverse_exit_on_unlock: bool = False   # 잠금이 풀리면(시장 회복) 인버스 보유분을 바로 정리
+    # signal: 인버스도 평소 단타 신호로 매매 / hold: 잠금이 inverse_wait_min 분 이어지면 사서 잠금 동안 보유
+    inverse_mode: str = "signal"
+    inverse_wait_min: int = 15
+    inverse_trail_atr: float = 4.0         # hold: 고점 - 1분 ATR × k 로 따라 올라가는 스톱
+    inverse_max_entries: int = 3           # hold: 하루 최대 진입 횟수
 
 
 @dataclass
@@ -207,6 +215,10 @@ class RiskSettings:
     # 비용 (수수료율은 API로 갱신, 거래세는 매도 시)
     commission_rate: float = 0.00015
     sell_tax_rate: float = 0.002      # 증권거래세(+농특세) — 실제 세율 확인 후 설정
+    tax_exempt: set = field(default_factory=set)   # 매도 거래세가 없는 종목 (국내 ETF·ETN) — 실행 중 채워짐
+
+    def tax_rate(self, symbol: str = "") -> float:
+        return 0.0 if symbol and symbol in self.tax_exempt else self.sell_tax_rate
     slippage_ticks: int = 1           # 페이퍼 체결 시 시장가 슬리피지
     fill_penalty_ticks: int = 0       # 페이퍼·리플레이 체결을 이만큼 불리하게 (실거래 체결 측정으로 자동 보정)
 

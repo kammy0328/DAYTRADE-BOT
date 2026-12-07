@@ -21,12 +21,12 @@ class Portfolio:
         self.on_trade = None  # callback(Trade)
 
     # ------------------------------------------------------------------ 비용
-    def est_exit_cost(self, price: float, qty: int) -> float:
+    def est_exit_cost(self, price: float, qty: int, symbol: str = "") -> float:
         amt = price * qty
-        return amt * (self.s.risk.commission_rate + self.s.risk.sell_tax_rate)
+        return amt * (self.s.risk.commission_rate + self.s.risk.tax_rate(symbol))
 
-    def roundtrip_cost_pct(self) -> float:
-        return self.s.risk.commission_rate * 2 + self.s.risk.sell_tax_rate
+    def roundtrip_cost_pct(self, symbol: str = "") -> float:
+        return self.s.risk.commission_rate * 2 + self.s.risk.tax_rate(symbol)
 
     # ------------------------------------------------------------------ 체결 반영
     def apply_entry_fill(self, symbol: str, name: str, qty: int, price: float, commission: float,
@@ -100,7 +100,7 @@ class Portfolio:
         total = 0.0
         for p in self.positions.values():
             px = p.last_price or p.avg_price
-            total += (px - p.avg_price) * p.qty - self.est_exit_cost(px, p.qty) - p.entry_cost
+            total += (px - p.avg_price) * p.qty - self.est_exit_cost(px, p.qty, p.symbol) - p.entry_cost
         return total
 
     def daily_pnl(self) -> float:

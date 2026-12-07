@@ -131,7 +131,7 @@ class PaperBroker(TradingClient):
     def _fill(self, po: _PO, q: int, px: float) -> None:
         amt = q * px
         comm = amt * self.commission_rate
-        tax = amt * self.tax_rate if po.side == Side.SELL else 0.0
+        tax = amt * self._risk.tax_rate(po.symbol) if po.side == Side.SELL else 0.0
         h = self.holdings.setdefault(po.symbol, _Hold())
         if po.side == Side.BUY:
             self.cash -= amt + comm

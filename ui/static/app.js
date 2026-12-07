@@ -22,6 +22,7 @@
   const REASON = {
     STOP_LOSS: "손절", TRAILING_STOP: "트레일링 청산", TAKE_PROFIT: "부분 익절", TIME_CUT: "타임컷",
     MARKET_CLOSE: "장 마감 청산", KILL_SWITCH: "손실 한도 청산", MANUAL: "수동 청산", CATASTROPHE: "비상 손절",
+    REGIME_EXIT: "시장 회복 정리",
   };
   const MODE = { demo: "데모", paper: "페이퍼", live: "실거래" };
 
@@ -98,13 +99,21 @@
     const rg = $("#regime");
     let rgText, rgCls;
     if (!s.regime.enabled) { rgText = "시장 필터 꺼짐"; rgCls = "chip regime"; }
-    else if (s.regime.locked) { rgText = `매수 잠금 · ${s.regime.reason}`; rgCls = "chip regime rlock"; }
+    else if (s.regime.locked) {
+      const iv = s.regime.inverse;
+      const tail = !iv ? s.regime.reason
+        : iv.held.length ? `인버스 보유 중`
+        : iv.mode === "hold" && iv.wait_s > 0 ? `${Math.ceil(iv.wait_s / 60)}분 뒤 인버스` : "인버스 대기";
+      rgText = `매수 잠금 · ${tail}`; rgCls = "chip regime rlock";
+    }
     else if (!live || !s.regime.indices.some((i) => i.price > 0)) { rgText = "시장 필터 대기"; rgCls = "chip regime"; }
     else { rgText = "시장 정상 · 매수 가능"; rgCls = "chip regime ok"; }
     if (rg.textContent !== rgText) rg.textContent = rgText;
     if (rg.className !== rgCls) rg.className = rgCls;
+    const ivn = s.regime.inverse && s.regime.inverse.names.join(", ");
     rg.title = s.regime.locked
       ? `신규 매수 잠금: ${s.regime.reason}\n지수가 회복하면 자동으로 풀립니다`
+        + (ivn ? `\n\n하락장 대응: 잠금이 ${s.regime.inverse.wait_min}분 넘게 이어지면 ${ivn}를 사서 잠금 동안 보유하고, 시장이 회복되면 정리합니다` : "")
       : "지수가 급락하거나 5분봉 20이평 아래에 오래 머물면 신규 매수를 멈춥니다";
     renderIndices(s.regime, s);
     const c = $("#conn");
@@ -630,10 +639,17 @@
       if (r.ok) $("#capDialog").close(); else $("#capMsg").textContent = r.msg || "저장 실패";
     });
     q.appendChild(mx);
-    opts.filter((v) => bp == null || v <= bp).forEach((v) => {
+    // 주문가능 금액의 25·50·75% + 정해진 금액들. 실거래는 주문가능 이하만, 페이퍼는 제한 없음
+    const live = S.mode === "live";
+    const floor = (v) => (usd ? Math.floor(v) : Math.floor(v / 1000) * 1000);
+    const items = [];
+    if (bp > 0) [0.25, 0.5, 0.75].forEach((f) => { const v = floor(bp * f); if (v > 0) items.push([v, `${f * 100}% · ${money(v)}`]); });
+    opts.filter((v) => !live || bp == null || v <= bp).forEach((v) => items.push([v, money(v)]));
+    const seen = new Set();
+    items.filter(([v]) => !seen.has(v) && seen.add(v)).sort((a, b) => a[0] - b[0]).forEach(([v, label]) => {
       const b = document.createElement("button"); b.type = "button";
-      b.textContent = money(v);
-      b.addEventListener("click", () => { $("#capInput").value = v; });
+      b.textContent = label;
+      b.addEventListener("click", () => { $("#capInput").value = v; $("#capInput").focus(); });
       q.appendChild(b);
     });
     $("#capDialog").showModal();

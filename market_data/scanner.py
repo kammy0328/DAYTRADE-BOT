@@ -108,6 +108,7 @@ class Scanner:
         self._prep_sem = asyncio.Semaphore(3)
         self.last_scan: datetime | None = None
         self.on_watch_changed = None  # async callback(list[str])
+        self.forced = None            # callable → 필터와 상관없이 감시할 종목 (하락장 인버스 ETF)
 
     # ------------------------------------------------------------------ 조회
     def name(self, symbol: str) -> str:
@@ -182,6 +183,7 @@ class Scanner:
                 self.info.update(await self.md.get_stocks(unknown))
             except BrokerError as e:
                 log.warning("종목정보 조회 실패: %s", e)
+            self._mark_tax_exempt()
         cands: list[WatchItem] = []
         for r in ranks:
             info = self.info.get(r.symbol)
@@ -220,15 +222,39 @@ class Scanner:
                 WatchItem(sym, self.name(sym), 0, 0, 0, 0)
             w.held = True
             chosen[sym] = w
+        # 하락장 인버스 ETF: 일반 필터(ETF 제외·등락률·RVOL)와 상관없이 감시
+        forced = list(self.forced() or []) if self.forced else []
+        missing = [s for s in forced if s not in self.info]
+        if missing:
+            try:
+                self.info.update(await self.md.get_stocks(missing))
+            except BrokerError as e:
+                log.warning("종목정보 조회 실패: %s", e)
+            self._mark_tax_exempt()
+        for sym in forced:
+            if sym in chosen:
+                continue
+            w = next((c for c in cands if c.symbol == sym), None)
+            if w is None:
+                r = next((r for r in ranks if r.symbol == sym), None)
+                ser = self.candles.series.get(sym)
+                px = r.last_price if r else (ser.last_price if ser is not None and getattr(ser, "last_price", None) else 0.0)
+                w = WatchItem(sym, self.name(sym), px, r.change_rate if r else 0.0, r.amount if r else 0.0,
+                              r.rank if r else 999)
+                if ser is not None and ser.seeded:
+                    w.rvol, w.vwap = ser.rvol(now), ser.vwap
+            w.blocked = ""
+            chosen[sym] = w
+        nfix = len(chosen)
         # 기존 멤버 유지(히스테리시스): 상위 slots×2 안에 있으면 유지 → 구독 교체·재조회 최소화
         top_keep = {c.symbol for c in cands[:slots * 2]}
         for sym in list(self.watch):
-            if len(chosen) >= slots + len(self.held):
+            if len(chosen) >= slots + nfix:
                 break
             if sym in top_keep and sym not in chosen:
                 chosen[sym] = next(c for c in cands if c.symbol == sym)
         for c in cands:
-            if len(chosen) >= slots + len(self.held):
+            if len(chosen) >= slots + nfix:
                 break
             chosen.setdefault(c.symbol, c)
 
@@ -260,6 +286,14 @@ class Scanner:
         for sym in [s for s in chosen if not chosen[s].blocked][:6]:
             await self.refresh_warnings(sym)
         return list(chosen.values())
+
+    def _mark_tax_exempt(self) -> None:
+        """국내 ETF·ETN 은 매도 증권거래세가 없다 → 비용 계산에서 빼도록 등록 (미국은 SEC 수수료라 그대로)."""
+        if self.s.market != "KR":
+            return
+        for sym, i in self.info.items():
+            if i and i.security_type in ("ETF", "ETN"):
+                self.s.risk.tax_exempt.add(sym)
 
     def _recent_spike(self, symbol: str, now: datetime) -> float:
         ser = self.candles.series.get(symbol)

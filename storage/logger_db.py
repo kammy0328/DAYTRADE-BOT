@@ -223,7 +223,7 @@ def format_report(r: dict, market: str | None = None) -> str:
     reason_ko = {e.value: n for e, n in [
         (ExitReason.STOP_LOSS, "손절"), (ExitReason.TRAILING_STOP, "트레일링"), (ExitReason.TAKE_PROFIT, "익절"),
         (ExitReason.TIME_CUT, "타임컷"), (ExitReason.MARKET_CLOSE, "장마감"), (ExitReason.KILL_SWITCH, "킬스위치"),
-        (ExitReason.MANUAL, "수동"), (ExitReason.CATASTROPHE, "비상손절")]}
+        (ExitReason.MANUAL, "수동"), (ExitReason.CATASTROPHE, "비상손절"), (ExitReason.REGIME_EXIT, "시장회복")]}
     payoff = f"{r['payoff']:.2f}" if r["payoff"] is not None else "-"
     lines = [
         f"[리포트 {r['day']}]",

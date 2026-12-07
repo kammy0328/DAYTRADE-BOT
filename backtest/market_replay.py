@@ -219,7 +219,8 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
             eng.scanner.held = set(eng.pf.positions)
             await md.set_tick_subscriptions(eng.scanner.subscriptions())
         if eng.phase.value not in ("CLOSED", "AFTER"):
-            await eng.regime.update()
+            await eng._regime_step()
+            await _drain()
         for k in range(4):
             ts = m + timedelta(seconds=1 + 14 * k)
             clock.set(ts)

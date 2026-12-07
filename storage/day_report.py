@@ -17,7 +17,7 @@ from storage.logger_db import build_report
 REASON_KO = {
     "STOP_LOSS": "손절", "TAKE_PROFIT": "익절", "TRAILING_STOP": "추적 손절", "TIME_CUT": "시간 청산",
     "BREAKEVEN": "본절", "MARKET_CLOSE": "장 마감 청산", "KILL_SWITCH": "손실 한도 청산", "MANUAL": "수동 청산",
-    "CATASTROPHE": "비상 손절", "PARTIAL": "부분 익절",
+    "CATASTROPHE": "비상 손절", "REGIME_EXIT": "시장 회복 정리", "PARTIAL": "부분 익절",
 }
 
 

@@ -78,11 +78,15 @@ class Engine:
 
         self.candles = CandleBuilder()
         self.scanner = Scanner(settings, self.md, self.candles, clock, self.db, self.events)
+        self.scanner.forced = self._forced_watch
         self.regime = RegimeFilter(settings, self.md, self.candles, clock)
         self.strategy = make_strategy(settings)
         self._tick_strategy = getattr(self.strategy, "tick_driven", False)
         self.pf = Portfolio(settings)
         self.risk = RiskManager(settings, self.pf, clock)
+        self._lock_since = None
+        self._inv_try_at = None
+        self._sync_inverse()
         self.om = OrderManager(settings, self.trading, self.pf, self.risk, clock, self.db, self.events,
                                last_price=self.last_price, sec_type=self.scanner.security_type,
                                name_of=self.scanner.name)
@@ -245,8 +249,11 @@ class Engine:
         """자동 판단 결과(active_params)를 다시 읽어 전략·청산 설정을 통째로 교체. 포지션이 없을 때만."""
         from config.settings import load_settings
         fresh = load_settings(self.s.mode, market=self.market)
+        exempt = set(self.s.risk.tax_exempt)          # 실행 중 모은 거래세 면제 종목은 유지
         for sec in ("strategy", "risk", "scanner", "regime"):
             getattr(self.s, sec).__dict__.update(vars(getattr(fresh, sec)))
+        self.s.risk.tax_exempt = exempt
+        self._sync_inverse()
         self.s.wf_pick, self.s.wf_trade = fresh.wf_pick, fresh.wf_trade
         self.strategy = make_strategy(self.s)
         self._tick_strategy = getattr(self.strategy, "tick_driven", False)
@@ -560,6 +567,8 @@ class Engine:
         ser = self.candles.series.get(symbol)
         if not ser or not ser.seeded:
             return
+        if symbol in self.risk.hold_symbols:          # 인버스 보유 모드는 단타 신호로 사지 않음
+            return
         sig = self.strategy.on_bar_close(symbol, bar, ser, self.clock.now())
         if sig is not None:
             asyncio.ensure_future(self._try_entry(sig))
@@ -573,6 +582,65 @@ class Engine:
         top = {w.symbol for w in ok[:n]}
         return "" if sym in top else f"거래대금 상위 {n}위 밖"
 
+    # ------------------------------------------------------------------ 하락장 인버스 ETF
+    def _inverse(self) -> set:
+        return set(self.s.regime.inverse_symbols or [])
+
+    def _sync_inverse(self) -> None:
+        inv = set(self.s.regime.inverse_symbols or [])
+        self.risk.hold_symbols = inv if self.s.regime.inverse_mode == "hold" else set()
+        if self.market == "KR":
+            self.s.risk.tax_exempt.update(inv)      # 국내 ETF 는 매도 거래세 없음
+
+    async def _inverse_hold_tick(self) -> None:
+        """hold 모드: 시장 필터 잠금이 일정 시간 이어지면 인버스 ETF 를 사서 잠금 동안 보유."""
+        r = self.s.regime
+        inv = list(r.inverse_symbols or [])
+        if not inv or r.inverse_mode != "hold":
+            return
+        now = self.clock.now()
+        if not self.regime.locked:
+            self._lock_since = None
+            return
+        self._lock_since = self._lock_since or now
+        if (now - self._lock_since).total_seconds() < r.inverse_wait_min * 60 or self.phase != Phase.TRADING:
+            return
+        if self._past_entry_window() or self.risk.manual_pause or self.risk.kill.active:
+            return
+        if any(s in self.pf.positions or self.om.active_order(s) is not None for s in inv):
+            return
+        if self._inv_try_at and (now - self._inv_try_at).total_seconds() < 60:
+            return
+        self._inv_try_at = now
+        sym = inv[0]
+        ser = self.candles.series.get(sym)
+        px = self.last_price(sym)
+        atr = ser.atr(14) if ser is not None and ser.seeded else None
+        if not px or not atr:
+            return
+        sig = EntrySignal(sym, px, px - r.inverse_trail_atr * atr,
+                          f"하락장 대응 인버스 (시장 필터 {r.inverse_wait_min}분 이상 잠금: {self.regime.lock_reason})", 0.0, atr)
+        await self._try_entry(sig)
+
+    def _inverse_view(self, now) -> dict | None:
+        r = self.s.regime
+        inv = list(r.inverse_symbols or [])
+        if not inv:
+            return None
+        held = [s for s in inv if s in self.pf.positions]
+        wait_left = 0
+        if r.inverse_mode == "hold" and self.regime.locked and self._lock_since:
+            wait_left = max(0, int(r.inverse_wait_min * 60 - (now - self._lock_since).total_seconds()))
+        return {"symbols": inv, "names": [self.scanner.name(s) for s in inv], "mode": r.inverse_mode,
+                "held": held, "wait_s": wait_left, "wait_min": r.inverse_wait_min}
+
+    def _forced_watch(self) -> list:
+        inv = self._inverse()
+        if not inv:
+            return []
+        held = [s for s in inv if s in self.pf.positions]
+        return sorted(inv) if self.regime.locked else held
+
     def _past_entry_window(self) -> bool:
         wend = self.s.strategy.entry_window_end
         if not wend:
@@ -585,10 +653,15 @@ class Engine:
         sym = sig.symbol
         now = self.clock.now()
         name = self.scanner.name(sym)
+        inv = sym in self._inverse()
+        if inv:   # 인버스 ETF 는 시장 필터가 잠긴(하락장) 동안에만 산다
+            regime_block = "" if self.regime.locked else "인버스는 하락장(시장 필터 잠금)에서만 매수"
+        else:
+            regime_block = f"시장 필터: {self.regime.lock_reason}" if self.regime.locked else ""
         block = (self.risk.entry_block(sym, self.phase, self.om.active_order(sym) is not None)
                  or self.scanner.entry_block_reason(sym, now)
-                 or self._rank_block(sym)
-                 or (f"시장 필터: {self.regime.lock_reason}" if self.regime.locked else "")
+                 or ("" if inv else self._rank_block(sym))
+                 or regime_block
                  or self.regime.symbol_blocked(sym))
         if not block:
             await self.scanner.refresh_warnings(sym, force=True)
@@ -610,6 +683,8 @@ class Engine:
             return
         sec = self.scanner.security_type(sym)
         stop = self.risk.initial_stop(sig, sig.price, sec)
+        if sym in self.risk.hold_symbols and sig.stop_hint:
+            stop = float(round_to_tick(sig.stop_hint, "down", sec))     # 인버스 보유: ATR×k 스톱
         qty = self.risk.size(sig.price, stop, bp)
         if qty < 1:
             self.log("info", f"{name} 진입 수량 0 (자금/리스크 한도)", "signal")
@@ -824,14 +899,32 @@ class Engine:
                 await self.md.set_tick_subscriptions(self.scanner.subscriptions(), market=self.market)
             await asyncio.sleep(self._real(self.s.scanner.interval_s))
 
+    async def _regime_step(self) -> None:
+        """시장 필터 갱신 + 잠금 변화 처리(인버스 정리) + 인버스 보유 진입. 실거래·백테스트 공용."""
+        was = self.regime.lock_reason
+        await self.regime.update()
+        if self.regime.lock_reason != was:
+            self.log("warn" if self.regime.lock_reason else "info",
+                     f"시장 필터: {self.regime.lock_reason or '해제'}", "regime")
+            inv = self._inverse()
+            if inv and self.regime.lock_reason and not was:
+                self.log("info", f"하락장 대응: 인버스 ETF 감시 시작 ({', '.join(sorted(inv))})", "regime")
+            if inv and was and not self.regime.lock_reason and (self.s.regime.inverse_exit_on_unlock
+                                                                 or self.s.regime.inverse_mode == "hold"):
+                for sym in [s for s in inv if s in self.pf.positions]:
+                    p = self.pf.positions[sym]
+                    if not p.exiting:
+                        p.exiting = True
+                        await self._exit(sym, p.qty, ExitReason.REGIME_EXIT, "시장 회복: 인버스 정리")
+        try:
+            await self._inverse_hold_tick()
+        except Exception as e:
+            log.exception("inverse hold: %r", e)
+
     async def _regime_loop(self) -> None:
         while True:
             if self.phase not in (Phase.CLOSED, Phase.AFTER):
-                was = self.regime.lock_reason
-                await self.regime.update()
-                if self.regime.lock_reason != was:
-                    self.log("warn" if self.regime.lock_reason else "info",
-                             f"시장 필터: {self.regime.lock_reason or '해제'}", "regime")
+                await self._regime_step()
             # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다
             if self.interactive and self.regime.need_display:
                 try:
@@ -1105,7 +1198,7 @@ class Engine:
             "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
             "next_open": self.schedule.next_open(now).isoformat(),
-            "risk": self.risk.to_dict(), "regime": self.regime.to_dict(),
+            "risk": self.risk.to_dict(), "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,

@@ -78,6 +78,8 @@ class RiskManager:
         self.consecutive_rejects = 0
 
     # ------------------------------------------------------------------ 진입 판단
+    hold_symbols: set = set()     # 하락장 인버스 '보유' 모드 종목 (엔진이 설정)
+
     def entry_block(self, symbol: str, phase: Phase, has_active_order: bool) -> str:
         now = self.clock.now()
         if not self.armed:
@@ -104,8 +106,9 @@ class RiskManager:
             return "진행 중 주문"
         if len(self.pf.positions) >= self.r.max_positions:
             return f"최대 보유 {self.r.max_positions}종목"
-        if self.entries_today.get(symbol, 0) >= self.s.strategy.max_entries_per_symbol:
-            return f"당일 진입 {self.s.strategy.max_entries_per_symbol}회 소진"
+        lim = self.s.regime.inverse_max_entries if symbol in self.hold_symbols else self.s.strategy.max_entries_per_symbol
+        if self.entries_today.get(symbol, 0) >= lim:
+            return f"당일 진입 {lim}회 소진"
         return ""
 
     def initial_stop(self, sig: EntrySignal, entry: float, sec_type: str = "STOCK") -> float:
@@ -151,8 +154,27 @@ class RiskManager:
 
     # ------------------------------------------------------------------ 포지션 관리 (틱마다)
     def breakeven_price(self, p: Position, sec_type: str = "STOCK") -> float:
-        buf = self.r.breakeven_buffer_pct or (self.pf.roundtrip_cost_pct() + 0.0002)
+        buf = self.r.breakeven_buffer_pct or (self.pf.roundtrip_cost_pct(p.symbol) + 0.0002)
         return float(round_to_tick(p.avg_price * (1 + buf), "up", sec_type))
+
+    def _evaluate_hold(self, p: Position, price: float, sec_type: str, atr: float | None) -> ExitSignal | None:
+        """하락장 인버스 보유: 타임컷·부분익절 없이 고점에서 ATR×k 아래로 따라 올라가는 스톱만.
+        (잠금 해제·장 마감 정리는 엔진이 따로 함)"""
+        p.last_price = price
+        if price > p.peak_price:
+            p.peak_price = price
+        k = self.s.regime.inverse_trail_atr
+        dist = atr * k if atr else max(p.avg_price - p.initial_stop, 0)
+        if dist > 0:
+            trail = float(round_to_tick(p.peak_price - dist, "down", sec_type))
+            if trail > p.stop_price:
+                p.stop_price = trail
+                if trail > p.initial_stop:
+                    p.trail_active = True
+        if p.stop_price and price <= p.stop_price:
+            reason = ExitReason.TRAILING_STOP if p.stop_price > p.initial_stop else ExitReason.STOP_LOSS
+            return ExitSignal(p.symbol, reason, p.qty, f"{fmt_px(p.symbol, price)} ≤ 스톱 {fmt_px(p.symbol, p.stop_price)}")
+        return None
 
     def _evaluate_staged(self, p: Position, price: float, now: datetime, sec_type: str,
                          atr: float | None) -> ExitSignal | None:
@@ -198,6 +220,8 @@ class RiskManager:
         r = self.r
         if p.qty <= 0 or p.exiting:
             return None
+        if p.symbol in self.hold_symbols:
+            return self._evaluate_hold(p, price, sec_type, atr)
         if r.exit_mode == "staged":
             p.last_price = price
             if price > p.peak_price:
@@ -211,7 +235,7 @@ class RiskManager:
 
         # 본전 스톱
         if not p.breakeven_set and peak_pnl >= r.breakeven_after_pct:
-            be = round_to_tick(p.avg_price * (1 + self.pf.roundtrip_cost_pct()), "up", sec_type)
+            be = round_to_tick(p.avg_price * (1 + self.pf.roundtrip_cost_pct(p.symbol)), "up", sec_type)
             if be > p.stop_price:
                 p.stop_price = float(be)
             p.breakeven_set = True

@@ -59,7 +59,19 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                         vals.append((b["c"] * b["v"], s))
             vals.sort(reverse=True)
             universe[d] = [s for _, s in vals[:top_n]]
-        need = sorted({s for v in universe.values() for s in v} | ({"SPY", "QQQ"} if market == "US" else set()))
+        # 하락장 인버스 ETF: 순위(유니버스)에는 넣지 않고 분봉·전일 종가만 받아 둔다
+        extra = sorted(set(settings.regime.inverse_symbols or []))
+        for s in extra:
+            try:
+                rows = await cli.get_daily_candles(s, n_days + 20)
+            except BrokerError:
+                rows = []
+            for a, b in zip(rows, rows[1:]):
+                if b["t"].date() in days:
+                    prev_close[(s, b["t"].date())] = a["c"]
+            syms.setdefault(s, s)
+        need = sorted({s for v in universe.values() for s in v} | ({"SPY", "QQQ"} if market == "US" else set())
+                      | set(extra))
         progress(f"{len(days)}거래일, 분봉 대상 {len(need)}종목")
         bars: dict[str, list[dict]] = {}
         oh, om = (int(x) for x in settings.profile.open_hm.split(":"))
