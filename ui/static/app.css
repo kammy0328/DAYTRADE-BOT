@@ -114,7 +114,7 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
 
 /* ---------- runway (손익 + 킬스위치 거리) ---------- */
 .runway {
-  display: grid; grid-template-columns: minmax(300px, 360px) 1fr; gap: 40px; align-items: center;
+  display: grid; grid-template-columns: minmax(460px, 520px) 1fr; gap: 40px; align-items: center;
   padding: 22px 24px 18px; border-bottom: 1px solid var(--line);
 }
 .pnl-label { color: var(--ink-3); font-size: 12px; }
@@ -483,3 +483,41 @@ body.windowed .bar { padding-right: 148px; }
 #chartTrades { margin-left: 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .history.trades li { cursor: pointer; }
 .history.trades li:hover { color: var(--ink); }
+
+/* ---------- 시작/정지 · 포지션 종료 (손익 아래 큰 버튼) ---------- */
+.ctl { display: flex; gap: 8px; margin: 14px 0 4px; align-items: stretch; }
+.ctl button { font: inherit; cursor: pointer; border-radius: 12px; transition: background .2s, border-color .2s, color .2s, transform .1s; }
+.ctl button:active { transform: scale(.98); }
+.ctl-txt { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
+.ctl-txt b { font-size: 14.5px; font-weight: 700; }
+.ctl-txt small { font-size: 11px; opacity: .7; margin-top: 2px; }
+.ctl-run { display: flex; align-items: center; gap: 12px; min-width: 210px; height: 52px; padding: 0 18px;
+  border: 1px solid #ececec; background: #ececec; color: #000; }
+.ctl-run:hover { background: #fff; }
+.ctl-ico { width: 0; height: 0; border-left: 13px solid currentColor; border-top: 8px solid transparent; border-bottom: 8px solid transparent; }
+/* 실행 중: 초록 점이 숨쉬고, 버튼은 '정지하기' */
+.ctl-run.running { background: #0d1a12; border-color: #2fbf71; color: #e8e8e8; }
+.ctl-run.running:hover { background: #12241a; }
+.ctl-run.running .ctl-ico { width: 12px; height: 12px; border: 0; border-radius: 3px; background: #e8e8e8; position: relative; }
+.ctl-run.running .ctl-ico::after { content: ""; position: absolute; left: -16px; top: 2px; width: 8px; height: 8px; border-radius: 50%;
+  background: #2fbf71; animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.ctl-run.running { padding-left: 30px; }
+.ctl-close { display: flex; align-items: center; height: 52px; padding: 0 16px; border: 1px solid rgba(255, 92, 92, .55);
+  background: transparent; color: #ff7b7b; }
+.ctl-close:hover { background: rgba(255, 92, 92, .1); }
+.ctl-close:disabled { opacity: .35; cursor: default; }
+.ctl-snd { width: 44px; height: 52px; border: 1px solid var(--line-2); background: transparent; color: var(--ink-2); display: grid; place-items: center; }
+.ctl-snd svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
+.ctl-snd svg path:first-child { fill: currentColor; }
+.ctl-snd[aria-pressed="false"] .wave { opacity: .15; }
+.ctl-snd[aria-pressed="false"] { color: var(--ink-3); }
+@media (prefers-reduced-motion: reduce) { .ctl-run.running .ctl-ico::after { animation: none; } }
+
+/* ---------- 매매 보고서 ---------- */
+.report-dlg { width: min(1180px, 94vw); height: 90vh; padding: 0; display: none; flex-direction: column; overflow: hidden; }
+.report-dlg[open] { display: flex; }
+.report-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 8px; }
+.report-bar span { display: flex; gap: 8px; }
+.report-dlg iframe { flex: 1; border: 0; background: #000; width: 100%; }
+.ctl button, .ctl-txt b, .ctl-txt small { white-space: nowrap; }

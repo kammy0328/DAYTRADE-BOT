@@ -130,12 +130,19 @@ class Engine:
         self.rec.on_alert = self._alert
 
         # 사용자 킬스위치는 해제할 때까지 재시작·날짜가 바뀌어도 유지
-        self.risk.manual_pause = bool(self.db.kv_get("user_halt", False, shared=True))
+        # 프로그램을 켜거나 모드를 바꾸면 '정지' 상태로 시작한다. ▶ 시작을 눌러야 신규 매수.
+        # 예외: 매매 중에 업데이트로 재시작한 경우에는 이전 상태(실행 중)를 이어간다.
+        resume = self.db.kv_get(f"resume_running:{self.market}", False, shared=True)
+        self.risk.manual_pause = not bool(resume)
+        if resume:
+            self.db.kv_set(f"resume_running:{self.market}", False, shared=True)
         self.tuner = None
         if self.mode in ("paper", "live") and isinstance(self.md, TossClient):
             from backtest.auto_tune import AutoTuner
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
+        self._tune_wait = ""
+        self.others_busy = lambda: False      # Runner 가 '어느 시장이든 장중이면 True' 로 바꿔 끼움
         self._tuned_day: str | None = None
         self._profile_dirty = False
         self._apply_auto_hold()
@@ -216,6 +223,8 @@ class Engine:
                + (f"\n리플레이 체결 보정 {rep['penalty_ticks']}틱 적용 중" if rep.get("penalty_ticks") else ""))
         self.last_compare = txt
         self.journal.write(self.clock.now(), "compare", **rep)
+        from storage.day_report import write_day_report
+        write_day_report(self)
         self.log("info", "실제 vs 리플레이: " + txt.replace("\n", " · "))
         self.notifier.fire("COMPARE", "실제 vs 리플레이\n" + txt, 0)
 
@@ -247,6 +256,11 @@ class Engine:
     def _maybe_start_tune(self, reason: str) -> None:
         if self.tuner is None or (self._tune_task and not self._tune_task.done()):
             return
+        if self.others_busy():
+            # 다른 시장이 장중이면 토스 API 를 실시간 매매에 양보하고 나중에 한다
+            self._tune_wait = reason
+            self.tuner.status = "다른 시장 장중이라, 장이 모두 끝나면 다음 전략을 계산합니다"
+            return
         self._tuned_day = self.day.isoformat()
         traded_day = self.day.isoformat() if reason == "장 마감" and self.s.wf_trade else None
         traded_pick = self._today_pick
@@ -277,7 +291,9 @@ class Engine:
         if not self.s.wf_trade:
             self.log("warn", "자동 판단: 최근 성적이 기준 미달이라 오늘은 관망합니다")
         if self.risk.manual_pause:
-            self.log("warn", "자동 매매가 정지 상태입니다. 시작을 누를 때까지 신규 진입을 하지 않습니다")
+            self.log("info", "정지 상태로 시작했습니다. ▶ 시작을 누르면 자동 매매를 시작합니다 (보유 종목 손절·익절 관리는 항상 동작)")
+        else:
+            self.log("info", "업데이트 전 실행 상태를 이어서 자동 매매를 계속합니다")
         self._restore_state()
         try:
             await self.md.start()
@@ -292,8 +308,7 @@ class Engine:
         loops = [self._scheduler_loop(), self._scanner_loop(), self._regime_loop(), self._order_loop(),
                  self._reconcile_loop(), self._persist_loop(), self._ui_loop(), self._account_loop()]
         self._tasks = [asyncio.create_task(c) for c in loops]
-        if self.tuner is not None and not self._is_market_hours() and self._active_stale():
-            self._maybe_start_tune("시작")
+        self._tune_check_at = 0.0
 
     def _active_stale(self) -> bool:
         from config.settings import DATA_DIR
@@ -731,6 +746,17 @@ class Engine:
             self.log("info", format_report(rep).replace("\n", " | "), "report")
             if self.s.notify.daily_report:
                 self.notifier.fire("REPORT", format_report(rep), throttle_s=0)
+            if self.journal.enabled and self.pf.trades:
+                from storage.day_report import write_day_report
+                path = write_day_report(self)
+                if path:
+                    self.log("info", "오늘 매매 보고서를 만들었습니다 (기록 칸의 '보고서' 버튼)", "report")
+        # 시작 직후·미뤄 둔 자동 판단: 모든 시장이 장외일 때 (10분마다 확인)
+        if self.tuner is not None and not self._is_market_hours() and self.clock.monotonic() > self._tune_check_at:
+            self._tune_check_at = self.clock.monotonic() + 600
+            if (self._tune_wait or self._active_stale()) and not self.others_busy():
+                why, self._tune_wait = self._tune_wait or "시작", ""
+                self._maybe_start_tune(why)
         # 장 마감 뒤 자동 판단 (하루 한 번)
         if self.phase == Phase.AFTER and self.tuner is not None and self._tuned_day != self.day.isoformat():
             self._maybe_start_tune("장 마감")
@@ -919,6 +945,7 @@ class Engine:
                 bp = await self.md.get_buying_power(market=self.market)
                 self.account = {"buying_power": bp, "currency": self.prof.currency,
                                 "at": self.clock.now().isoformat(), "error": ""}
+                self._apply_capital_cap(bp)
             except BrokerError as e:
                 self.account = {**self.account, "error": e.code}
             except Exception as e:  # noqa: BLE001
@@ -930,12 +957,31 @@ class Engine:
                     pass
             await asyncio.sleep(60 if self._is_market_hours() else 300)
 
+    def _avail_capital(self, bp: float) -> float:
+        """봇이 굴릴 수 있는 최대 금액: 실거래는 주문가능 + 봇이 산 종목 평가액, 페이퍼는 실제 주문가능."""
+        if self.mode == "live":
+            return bp + sum((p.last_price or p.avg_price) * p.qty for p in self.pf.positions.values())
+        return bp
+
+    def _apply_capital_cap(self, bp: float) -> None:
+        avail = self._avail_capital(bp)
+        self.risk.avail_capital = avail
+        cap = float(self.s.risk.capital)
+        self.risk.capital_override = avail if 0 < avail < cap else None
+
     def set_capital(self, amount: float) -> dict:
         if not amount or amount <= 0:
             return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}
+        bp = self.account.get("buying_power")
+        if bp is not None:
+            avail = self._avail_capital(bp)
+            if amount > avail + 1e-9:
+                return {"ok": False, "msg": f"토스 주문가능금액 {fmt_money(self.market, avail)} 보다 크게 정할 수 없습니다"}
         from config.settings import ENV_PATH, set_env_value
         self.s.risk.capital = float(amount)
         self.risk.capital_override = None
+        if bp is not None:
+            self._apply_capital_cap(bp)
         key = "RISK_CAPITAL" if self.market == "KR" else "US_RISK_CAPITAL"
         v = round(float(amount), 2)
         set_env_value(ENV_PATH, key, str(int(v)) if v == int(v) else str(v))

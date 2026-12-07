@@ -68,6 +68,7 @@ class Gate:
         env = env_secrets(self.env_path) if self.env_path else {}
         return {"state": "locked" if self.vault.exists() else "setup", "mode": self.mode,
                 "lock_s": round(self.vault.locked_for()), "fails": self.vault.failures(),
+                "pw_len": self.vault.pw_len(),
                 "env_keys": sorted(env)}
 
     async def wait(self) -> dict:
@@ -124,6 +125,7 @@ class UIServer:
         self.app.router.add_post("/api/auth/setup", self.auth_setup)
         self.app.router.add_post("/api/auth/unlock", self.auth_unlock)
         self.app.router.add_post("/api/mode", self.set_mode)
+        self.app.router.add_get("/api/report", self.report)
         self.app.router.add_get("/api/window", self.window)
         self.app.router.add_post("/api/window", self.window)
         self.app.router.add_get("/api/update", self.update)
@@ -164,6 +166,17 @@ class UIServer:
             if not self.engines and p != "/api/markets":
                 return web.json_response({"starting": True}, status=503)
         return await handler(req)
+
+    async def report(self, req: web.Request) -> web.Response:
+        """그날 매매 보고서 (HTML). 날짜를 안 주면 오늘."""
+        from storage.day_report import build_day_report
+        e = self._engine(req.query.get("m"))
+        day = req.query.get("day") or e.day.isoformat()
+        jpath = e.journal.base / f"{e.market.lower()}_{e.mode}_{day}.jsonl"
+        html_text = build_day_report(e.market, e.mode, day, e.db.trades_for_day(day), e.risk.capital, jpath,
+                                     e.db.cumulative(), e.auto_label(), e.tuner.status if e.tuner else "",
+                                     e.last_compare if day == e.day.isoformat() else "")
+        return web.Response(text=html_text, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     async def window(self, req: web.Request) -> web.Response:
         """잠금 화면에서도 쓰는 창 조절 (토큰 필요)."""

@@ -115,19 +115,30 @@
     S.halted[s.market] = s.risk.manual_pause;
     const halted = anyHalted();
     const hb = $("#btnHalt");
-    hb.textContent = halted ? "▶ 시작" : "■ 정지";
-    hb.title = halted ? "자동 매매 다시 시작 (국내·미국)" : "자동 매매 정지: 신규 매수 중단, 보유 종목은 손절·익절대로 관리";
-    hb.classList.toggle("on", halted);
+    hb.classList.toggle("running", !halted);
     hb.setAttribute("aria-pressed", String(halted));
+    $("#runLabel").textContent = halted ? "자동매매 시작" : "정지하기";
+    $("#runSub").textContent = halted ? "정지됨 · 국내·미국 함께" : `실행 중 · ${s.mode === "live" ? "실거래" : "페이퍼"} · 국내·미국 함께`;
+    hb.title = halted ? "자동 매매 시작 (국내·미국)" : "자동 매매 정지: 신규 매수 중단, 보유 종목은 손절·익절대로 계속 관리";
+    const held = Object.values(S.states || {}).reduce((a, st) => a + ((st && st.positions) || []).length, 0) || (s.positions || []).length;
+    $("#closeSub").textContent = `보유 ${held}종목`;
+    $("#btnClose").disabled = !held;
     const au = $("#auto");
     if (s.auto) {
-      au.textContent = s.auto.tuning ? "자동 판단 중…" : (s.auto.trade ? `자동: ${s.auto.label}` : "자동: 오늘은 관망");
+      // 지금 쓰는 전략은 항상 보여주고, 다음 거래일 전략 계산은 진행 상황만 짧게 덧붙인다
+      let prog = "";
+      if (s.auto.tuning) {
+        const st = s.auto.status || "";
+        const m = st.match(/(\d+)\/(\d+)/);
+        prog = m ? ` · 다음 전략 계산 ${m[1]}/${m[2]}` : st.includes("시세") ? " · 다음 전략용 시세 받는 중" : " · 다음 전략 계산 중";
+      }
+      au.textContent = (s.auto.trade ? `전략: ${s.auto.label}` : "전략: 오늘은 관망") + prog;
       au.title = (s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략") + (s.auto.compare ? `\n\n실제 vs 리플레이\n${s.auto.compare}` : "");
       au.classList.toggle("busy", !!s.auto.tuning);
     }
     const notes = [];
     if (s.status) notes.push(s.status);
-    if (halted) notes.push("자동 매매가 정지돼 있습니다. 신규 매수를 하지 않습니다. 다시 하려면 ▶ 시작을 누르세요.");
+    if (halted) notes.push("자동 매매가 정지 상태입니다. 손익 아래 '자동매매 시작'을 누르면 매수를 시작합니다.");
     if (s.risk.auto_hold) notes.push(s.risk.auto_hold);
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
@@ -148,8 +159,11 @@
     const pk = $("#pnlKrw"); const kt = krw(pnl, true);
     pk.hidden = !kt; pk.textContent = kt;
     S.capital = r.capital;
-    $("#capBtn").textContent = money(r.capital);
-    $("#capSub").textContent = krw(r.capital);
+    const set = r.capital_set != null ? r.capital_set : r.capital;
+    $("#capBtn").textContent = money(set);
+    const capped = r.capital < set - 1e-6;
+    $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : krw(r.capital);
+    $("#capSub").className = capped ? "warn" : "";
     const left = lim, right = Math.max(-lim, pnl * 1.12);
     const span = right - left || 1;
     const x = (v) => Math.min(100, Math.max(0, ((v - left) / span) * 100));
@@ -633,6 +647,13 @@
   });
 
   $("#keysBtn").addEventListener("click", () => $("#keysDialog").showModal());
+  $("#btnReport").addEventListener("click", () => {
+    const day = $("#reportDay").textContent || "";
+    $("#reportTitle").textContent = `${day} ${S.market === "US" ? "미국" : "국내"} 매매 보고서`;
+    $("#reportFrame").src = `/api/report?t=${T}&m=${S.market}${day ? "&day=" + day : ""}`;
+    $("#reportDialog").showModal();
+  });
+  $("#reportPrint").addEventListener("click", () => { try { $("#reportFrame").contentWindow.print(); } catch (e) { /* */ } });
 
   // ------------------------------------------------------------ 버튼 (사용자 조작은 정지/시작과 포지션 종료)
   const anyHalted = () => Object.values(S.halted || {}).some(Boolean);
@@ -672,6 +693,7 @@
   async function switchMarket(m) {
     if (m === S.market) return;
     S.market = m;
+    try { localStorage.setItem("dtb.market", m); } catch (e) { /* 저장소 없음 */ }
     S.selected = null; S.lastBar = null; S.fitFor = null; S.userPickAt = 0;
     S.rows.forEach((r) => r.remove()); S.rows.clear();
     S.cards.forEach((c) => c.remove()); S.cards.clear();
@@ -726,6 +748,7 @@
     ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
       if (m.kind === "state") { S.states[m.m] = m.data; }
+      if (m.kind === "fill") fillSound(m.m, m.data);
       if (m.m && m.m !== S.market) {
         if (m.kind === "state" && Math.random() < 0.25) renderTabs();
         return;
@@ -747,6 +770,39 @@
       }
     };
     ws.onclose = () => { setTimeout(connect, Math.min(5000, 500 * 2 ** retry++)); };
+  }
+
+  // ------------------------------------------------------------ 체결 소리 (작게)
+  let audio = null;
+  let soundOn = true;
+  try { soundOn = localStorage.getItem("dtb.sound") !== "off"; } catch (e) { /* */ }
+  const sb = $("#btnSound");
+  sb.setAttribute("aria-pressed", String(soundOn));
+  sb.addEventListener("click", () => {
+    soundOn = !soundOn; sb.setAttribute("aria-pressed", String(soundOn));
+    try { localStorage.setItem("dtb.sound", soundOn ? "on" : "off"); } catch (e) { /* */ }
+    if (soundOn) tone([660, 880], 0.05);
+  });
+  function tone(freqs, vol = 0.06, dur = 0.12) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      freqs.forEach((f, i) => {
+        const t0 = audio.currentTime + i * (dur + 0.03);
+        const o = audio.createOscillator(), g = audio.createGain();
+        o.type = "sine"; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(vol, t0 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        o.connect(g).connect(audio.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+      });
+    } catch (e) { /* 소리 장치 없음 */ }
+  }
+  function fillSound(market, f) {
+    if (!soundOn) return;
+    if (f.purpose === "ENTRY") return tone([523, 784]);                 // 매수: 올라가는 두 음
+    const st = S.states[market] || S.snap || {};
+    const pos = (st.positions || []).find((p) => p.symbol === f.symbol);
+    const win = pos ? f.price >= pos.avg_price : true;
+    tone(win ? [784, 1047] : [392, 294], 0.05);                         // 매도: 이익이면 밝게, 손실이면 낮게
   }
 
   // ------------------------------------------------------------ 시작 잠금
@@ -788,6 +844,10 @@
         const f = $("#unlockForm"); f.hidden = false;
         if (st.lock_s > 0) $("#unlockMsg").textContent = `암호를 여러 번 틀려 잠겼습니다. ${st.lock_s}초 후 다시 시도하세요`;
         setTimeout(() => $("#unlockPw").focus(), 50);
+        // 암호 길이만큼 입력하면 엔터 없이 바로 확인
+        $("#unlockPw").addEventListener("input", () => {
+          if (st.pw_len && $("#unlockPw").value.length === st.pw_len && !$("#unlockBtn").disabled) f.requestSubmit();
+        });
         f.addEventListener("submit", async (e) => {
           e.preventDefault();
           $("#unlockBtn").disabled = true; $("#unlockMsg").textContent = "";
@@ -820,7 +880,9 @@
     initChart();
     S.markets = await fetch(`/api/markets?t=${T}`).then((r) => r.json());
     // 장이 열려 있는 시장을 먼저 보여준다
-    S.market = (S.markets.find((m) => m.open) || S.markets[0]).market;
+    let saved = null;
+    try { saved = localStorage.getItem("dtb.market"); } catch (e) { /* 저장소 없음 */ }
+    S.market = (S.markets.find((m) => m.market === saved) || S.markets.find((m) => m.open) || S.markets[0]).market;
     await loadMarket();
     renderTabs();
     document.body.classList.remove("booting");

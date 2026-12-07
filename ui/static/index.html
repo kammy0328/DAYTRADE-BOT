@@ -51,8 +51,6 @@
   </div>
   <div class="bar-right pywebview-drag-region">
     <button class="ver" id="btnUpdate" type="button" title="버전 · 업데이트">버전 확인 중</button>
-    <button class="btn run" id="btnHalt" aria-pressed="false" title="자동 매매 정지 / 시작 (국내·미국 동시)">■ 정지</button>
-    <button class="btn danger" id="btnClose">포지션 종료</button>
   </div>
 </header>
 
@@ -62,6 +60,18 @@
     <div class="pnl-num" id="pnlNum" aria-live="polite"></div>
     <div class="pnl-sub"><span id="pnlPct">0.00%</span><span class="sep"></span>실현 <b id="realized">0</b><span class="sep"></span>평가 <b id="unrealized">0</b></div>
     <div class="pnl-krw" id="pnlKrw" hidden></div>
+    <div class="ctl">
+      <button type="button" class="ctl-run" id="btnHalt" aria-pressed="true">
+        <span class="ctl-ico" aria-hidden="true"></span>
+        <span class="ctl-txt"><b id="runLabel">자동매매 시작</b><small id="runSub">정지됨 · 국내·미국 함께</small></span>
+      </button>
+      <button type="button" class="ctl-close" id="btnClose">
+        <span class="ctl-txt"><b>포지션 전부 종료</b><small id="closeSub">보유 0종목</small></span>
+      </button>
+      <button type="button" class="ctl-snd" id="btnSound" aria-pressed="true" title="체결 소리 켜기/끄기">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h3l4-3v10l-4-3H3z"/><path class="wave" d="M13 7.5a3.5 3.5 0 010 5M15.5 5.5a6.5 6.5 0 010 9"/></svg>
+      </button>
+    </div>
     <dl class="money">
       <div><dt>누적 손익</dt><dd id="cumNet">-</dd><small id="cumSub"></small></div>
       <div><dt>운용 금액</dt><dd><button type="button" class="cap" id="capBtn" title="봇이 굴릴 금액 바꾸기">-</button></dd><small id="capSub"></small></div>
@@ -118,7 +128,7 @@
     <ol class="log" id="log"></ol>
   </section>
   <section class="panel today" aria-label="오늘 기록">
-    <div class="panel-head"><h2>오늘 기록</h2><span class="muted" id="reportDay"></span></div>
+    <div class="panel-head"><h2>오늘 기록</h2><span><button type="button" class="ver" id="btnReport" title="오늘 매매 보고서">보고서</button> <span class="muted" id="reportDay"></span></span></div>
     <dl class="stats">
       <div><dt>거래</dt><dd id="stTrades">0</dd></div>
       <div><dt>승률</dt><dd id="stWin">-</dd></div>
@@ -172,6 +182,13 @@
     <p class="lock-msg" id="updMsg" role="alert"></p>
     <menu><button type="button" class="btn ghost" id="updCancel">나중에</button><button type="submit" class="btn arm" id="updOk">지금 업데이트</button></menu>
   </form>
+</dialog>
+
+<dialog class="modal report-dlg" id="reportDialog">
+  <form method="dialog" class="report-bar"><b id="reportTitle">매매 보고서</b><span>
+    <button type="button" class="btn ghost" id="reportPrint">인쇄·PDF</button>
+    <button value="ok" class="btn arm">닫기</button></span></form>
+  <iframe id="reportFrame" title="매매 보고서"></iframe>
 </dialog>
 
 <dialog class="modal" id="keysDialog">

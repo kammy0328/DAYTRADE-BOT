@@ -67,6 +67,7 @@ class Vault:
         os.replace(tmp, self.path)
         _restrict(self.path)
         self._reset_guard()
+        self._save_len(password)
 
     def unlock(self, password: str) -> dict:
         wait = self.locked_for()
@@ -82,12 +83,31 @@ class Vault:
         except (OSError, ValueError, KeyError) as e:
             raise VaultError(f"보관함 파일을 읽을 수 없습니다: {e}")
         self._reset_guard()
+        self._save_len(password)
         return json.loads(body)
 
     def change(self, old: str, new: str, updates: dict | None = None) -> None:
         data = self.unlock(old)
         data.update({k: v for k, v in (updates or {}).items() if k in FIELDS and v is not None})
         self.create(new, data)
+
+    # ------------------------------------------------------------------ 자동 입력 편의
+    # 암호 '길이'만 저장해서, 그 길이만큼 입력하면 엔터 없이 바로 확인한다 (암호 자체는 저장하지 않음)
+    @property
+    def _len_path(self) -> Path:
+        return self.path.with_name("vault_hint.json")
+
+    def _save_len(self, password: str) -> None:
+        try:
+            self._len_path.write_text(json.dumps({"len": len(password)}), encoding="utf-8")
+        except OSError:
+            pass
+
+    def pw_len(self) -> int:
+        try:
+            return int(json.loads(self._len_path.read_text(encoding="utf-8")).get("len", 0))
+        except (OSError, ValueError):
+            return 0
 
     # ------------------------------------------------------------------ 실패 제한
     def _guard(self) -> dict:

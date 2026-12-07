@@ -37,6 +37,7 @@ class RiskManager:
         self.safe_mode = ""          # 대사 불일치 등 → 신규 진입 차단
         self.manual_pause = False    # 사용자 킬스위치 (해제할 때까지 신규 진입 없음)
         self.auto_hold = ""          # 자동 판단으로 오늘 관망 / 허용 IP 불일치 같은 자동 대기 사유
+        self.avail_capital: float | None = None   # 토스 주문가능 기준 굴릴 수 있는 금액 (모르면 None)
         self.armed = True            # live 는 UI 에서 '실거래 시작'을 눌러야 True
         self.capital_override: float | None = None
 
@@ -87,6 +88,8 @@ class RiskManager:
             return "정지됨 (사용자)"
         if self.auto_hold:
             return self.auto_hold
+        if self.avail_capital is not None and self.avail_capital <= 0:
+            return "토스 주문가능금액 없음"
         if self.safe_mode:
             return f"안전 모드: {self.safe_mode}"
         if self.paused_until and now < self.paused_until:
@@ -269,6 +272,7 @@ class RiskManager:
             "pnl": pnl, "pnl_pct": pnl / self.capital if self.capital else 0,
             "realized": self.pf.realized_today, "unrealized": self.pf.unrealized_net(),
             "kill": self.kill.__dict__, "safe_mode": self.safe_mode, "manual_pause": self.manual_pause,
+            "capital_set": float(self.r.capital), "avail_capital": self.avail_capital,
             "auto_hold": self.auto_hold, "armed": self.armed,
             "paused": bool(self.paused_until and self.clock.now() < self.paused_until),
             "pause_reason": self.pause_reason,

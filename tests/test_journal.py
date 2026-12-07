@@ -131,3 +131,20 @@ async def test_chart_payload_has_fills_and_trades(settings, clock):
     assert "BUY" in sides and "SELL" in sides and all(isinstance(f["ts"], int) for f in p["fills"])
     assert len(p["trades"]) == 1
     e.db.close()
+
+
+def test_day_report_html(tmp_path):
+    from storage.day_report import build_day_report
+    jp = tmp_path / "us_paper_2026-12-07.jsonl"
+    jp.write_text("\n".join(json.dumps(x) for x in [
+        {"k": "signal", "s": "NVDA", "block": "시장 필터: QQQ -1.6% 급락"},
+        {"k": "signal", "s": "NVDA", "block": ""},
+        {"k": "entry", "s": "NVDA"},
+        {"k": "regime", "locked": True}, {"k": "regime", "locked": False},
+        {"k": "trade", "s": "NVDA", "exit_t": "2026-12-07T10:05:00-05:00", "hold_s": 300, "mfe_pct": 0.012,
+         "mae_pct": -0.004, "r_mult": 1.4}]), encoding="utf-8")
+    trades = [{"symbol": "NVDA", "name": "엔비디아", "entry_time": "2026-12-07T10:00:00-05:00",
+               "exit_time": "2026-12-07T10:05:00-05:00", "qty": 2, "entry_price": 180.0, "exit_price": 182.0,
+               "net": 3.5, "costs": 0.5, "reason": "TAKE_PROFIT"}]
+    h = build_day_report("US", "paper", "2026-12-07", trades, 1000, jp, {"net": 3.5, "days": 1}, "모멘텀 돌파")
+    assert "엔비디아" in h and "익절" in h and "+1.20%" in h and "시장 필터" in h and "1분" in h

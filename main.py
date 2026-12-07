@@ -315,6 +315,9 @@ class Runner:
         if shared is not None:
             kr = self.engines.get("KR")
             shared.limiter._is_peak = kr._is_peak if kr else (lambda: False)
+        for m, e in self.engines.items():
+            others = [x for k, x in self.engines.items() if k != m]
+            e.others_busy = (lambda others=others: any(x._is_market_hours() for x in others))
         if ip_note:
             for e in self.engines.values():
                 e.status_msg = ip_note
@@ -388,9 +391,11 @@ class Runner:
                     "msg": f"이미 최신 버전입니다 (지금 v{u.current}, 배포된 최신 v{latest})" if not u.error else u.error}
         if not u.installable:
             return {**u.status(), "ok": False, "msg": "설치형(Windows)에서만 자동 업데이트할 수 있습니다"}
-        held = sum(len(e.pf.positions) for e in self.engines.values())
-        if held:
-            return {**u.status(), "ok": False, "msg": f"보유 포지션 {held}종목이 있습니다. 포지션 종료 후 업데이트하세요"}
+        # 보유 중이어도 업데이트 가능: 포지션·기록은 저장했다가 다시 켜질 때 그대로 이어 받는다.
+        # 실행 중이던 시장은 다시 켜진 뒤에도 실행 상태로 이어간다
+        for m, e in self.engines.items():
+            e.db.kv_set(f"resume_running:{m}", not e.risk.manual_pause, shared=True)
+            e._persist_state()
         try:
             setup = await u.download()
             u.launch(setup)
@@ -399,7 +404,10 @@ class Runner:
             return {**u.status(), "ok": False, "msg": str(e)}
         logging.getLogger("main").warning("업데이트 설치를 위해 종료합니다 (%s → %s)", u.current, u.latest.get("version"))
         asyncio.get_running_loop().call_later(1.0, self._close_for_update)
-        return {**u.status(), "ok": True, "msg": "업데이트를 설치합니다. 잠시 뒤 프로그램이 다시 켜집니다"}
+        held = sum(len(e.pf.positions) for e in self.engines.values())
+        note = (f" 보유 {held}종목은 다시 켜지면 그대로 이어서 관리합니다 (1~2분 동안은 손절 감시가 멈춥니다"
+                + (", 서버 비상 손절 주문은 유지" if self.settings.mode == "live" else "") + ")") if held else ""
+        return {**u.status(), "ok": True, "msg": "업데이트를 설치합니다. 잠시 뒤 프로그램이 다시 켜집니다." + note}
 
     def window_control(self, action: str) -> dict:
         api = getattr(self, "_winapi", None)
