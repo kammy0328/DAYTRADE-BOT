@@ -36,7 +36,7 @@ log = logging.getLogger("engine")
 
 
 class Engine:
-    def __init__(self, settings: Settings, clock: Clock | None = None):
+    def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None):
         self.s = settings
         self.mode = settings.mode
         if clock is None:
@@ -47,9 +47,14 @@ class Engine:
         self.schedule = MarketSchedule(settings)
         self.notifier = Notifier(settings, self.mode)
 
-        if self.mode == "demo":
+        if md is not None:
+            # 외부 주입 (시장 리플레이 등)
+            self.md = md
+            self.trading = trading or PaperBroker(settings, clock)
+        elif self.mode == "demo":
             # 데모는 화면·흐름 시연용: 신호가 자주 나오도록 거래량 조건만 완화 (실전 설정에는 영향 없음)
             settings.strategy.vol_mult = min(settings.strategy.vol_mult, 1.6)
+            settings.scanner.min_rvol = min(settings.scanner.min_rvol, 2.0)
             self.md = DemoMarket(clock)
             self.trading = PaperBroker(settings, clock)
             self.md.paper = self.trading

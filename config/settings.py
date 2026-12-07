@@ -98,7 +98,7 @@ class ScannerSettings:
     change_min: float = 0.02          # +2%
     change_max: float = 0.12          # +12%
     overheat_block: float = 0.22      # +22% 이상 추격 금지
-    min_rvol: float = 2.0
+    min_rvol: float = 3.0             # 2026-11-30~12-07 실데이터 리플레이: 2.0 대비 거래 수↓, 비용 부담↓
     allow_etf: bool = False
     allow_preferred: bool = False
     exclude_symbols: list = field(default_factory=list)  # 장기 보유 종목 등 봇이 건드리지 않을 종목
@@ -124,7 +124,7 @@ class StrategySettings:
     name: str = "momentum_breakout"
     mode: str = "breakout"            # breakout | vwap_reclaim | both
     breakout_lookback: int = 5        # 직전 N개 1분봉 고점 돌파
-    vol_mult: float = 2.0             # 신호봉 거래량 >= 직전 N봉 평균 * k
+    vol_mult: float = 3.0             # 신호봉 거래량 >= 직전 N봉 평균 * k (리플레이 결과 반영)
     max_vwap_extension: float = 0.03  # VWAP 대비 +3% 이상 이격 시 추격 금지
     min_body_ratio: float = 0.5       # 양봉 몸통 비율
     max_entries_per_symbol: int = 2

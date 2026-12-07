@@ -1,0 +1,253 @@
+"""시장 전체 리플레이 (페이퍼 트레이딩 재현).
+
+실제 엔진(Engine)을 그대로 띄우고, 시세 클라이언트만 '과거 1분봉 재생기'로 바꿔 끼운다.
+스캐너(랭킹·필터·구독 교체) → 봉 집계 → 전략 → 리스크 → 주문 상태머신 → 가상 체결 → 장 마감 청산까지
+라이브 paper 모드와 같은 코드 경로를 탄다.
+
+입력 데이터 (ReplayDataset)
+  bars[symbol]      : [{"t": datetime(KST, 분 시작), "o","h","l","c","v"}...] 여러 날 포함, 시간순
+  prev_close[(symbol, date)] : 전일 종가
+  names[symbol], universe[date] : 그날 스캐너가 볼 수 있는 종목 (거래대금 상위 N)
+  index_bars["KOSPI"/"KOSDAQ"], index_prev_close[(idx, date)]
+
+틱 재생: 각 1분봉을 시가→(양봉: 저가→고가 / 음봉: 고가→저가)→종가 4틱으로 분 안에서 순서대로 재생.
+랭킹/분봉 조회는 '현재 시각 이전에 완성된 봉'만 사용해 미래 데이터를 보지 않는다.
+
+한계 (결과 해석 시 주의)
+- 유니버스를 '그날 장 마감 기준 거래대금 상위'로 잡으므로 종목 풀 자체에 약간의 사후 선택 편향이 있다
+- 과거 VI·투자경고 이력이 없어 해당 차단 로직은 재현되지 않는다
+- 1분봉 내부 경로를 4틱으로 근사하므로 실제 호가 대기열·체결 순서와 다를 수 있다
+"""
+from __future__ import annotations
+
+import asyncio
+import bisect
+import tempfile
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from broker.base_client import ConnState, MarketDataClient, RankingItem, StockInfo
+from broker.paper_broker import PaperBroker
+from config.settings import Settings
+from core.clock import KST, SimClock
+from core.models import Tick
+from engine import Engine
+from storage.logger_db import build_report
+
+
+@dataclass
+class ReplayDataset:
+    bars: dict[str, list[dict]]
+    prev_close: dict[tuple, float]
+    names: dict[str, str]
+    universe: dict[date, list[str]]
+    index_bars: dict[str, list[dict]] = field(default_factory=dict)
+    index_prev_close: dict[tuple, float] = field(default_factory=dict)
+
+    def days(self) -> list[date]:
+        return sorted(self.universe)
+
+
+class _Series:
+    """심볼 하나의 시간순 봉 + 누적 거래대금 (당일 기준) 인덱스."""
+
+    def __init__(self, bars: list[dict]):
+        self.bars = bars
+        self.ts = [b["t"] for b in bars]
+        self.cum_amt: list[float] = []
+        acc, cur_day = 0.0, None
+        for b in bars:
+            if b["t"].date() != cur_day:
+                acc, cur_day = 0.0, b["t"].date()
+            acc += b["c"] * b["v"]
+            self.cum_amt.append(acc)
+        self.by_time = {b["t"]: b for b in bars}
+
+    def last_idx_before(self, t: datetime) -> int:
+        return bisect.bisect_left(self.ts, t) - 1
+
+
+class ReplayMarket(MarketDataClient):
+    def __init__(self, ds: ReplayDataset, clock):
+        self.ds = ds
+        self.clock = clock
+        self.conn = ConnState(connected=True)
+        self.on_tick = None
+        self.on_orderbook = None
+        self.on_reconnected = None
+        self.subs: list[str] = []
+        self.series = {s: _Series(b) for s, b in ds.bars.items()}
+        self.iseries = {s: _Series(b) for s, b in ds.index_bars.items()}
+        self.day: date | None = None
+
+    def _cut(self) -> datetime:
+        return self.clock.now().replace(second=0, microsecond=0)   # 이 시각 이전에 시작한 봉 = 완성봉
+
+    async def start(self) -> None: ...
+    async def close(self) -> None: ...
+
+    async def set_tick_subscriptions(self, symbols):
+        self.subs = list(dict.fromkeys(symbols))
+        self.conn.subscribed = [f"trade:kr:{s}" for s in self.subs]
+
+    async def get_rankings(self, kind="MARKET_TRADING_AMOUNT", count=100, exclude_caution=True):
+        cut = self._cut()
+        out = []
+        for sym in self.ds.universe.get(self.day, []):
+            ser = self.series.get(sym)
+            if not ser:
+                continue
+            i = ser.last_idx_before(cut)
+            if i < 0 or ser.ts[i].date() != self.day:
+                continue
+            pc = self.ds.prev_close.get((sym, self.day))
+            if not pc:
+                continue
+            last = ser.bars[i]["c"]
+            out.append([sym, last, pc, ser.cum_amt[i]])
+        out.sort(key=lambda x: x[3], reverse=True)
+        return [RankingItem(i + 1, s, last, pc, last / pc - 1, 0.0, amt)
+                for i, (s, last, pc, amt) in enumerate(out[:count])]
+
+    async def get_stocks(self, symbols):
+        return {s: StockInfo(s, self.ds.names.get(s, s), "", "STOCK", s.endswith("0")) for s in symbols}
+
+    async def get_warnings(self, symbol):
+        return []
+
+    async def get_price_limits(self, symbol):
+        pc = self.ds.prev_close.get((symbol, self.day))
+        return (pc * 1.3, pc * 0.7) if pc else (None, None)
+
+    async def get_candles_1m(self, symbol, count=200, before=None):
+        ser = self.series.get(symbol)
+        if not ser:
+            return []
+        lim = self._cut()
+        if before is not None:
+            lim = min(lim, before + timedelta(seconds=1))
+        i = ser.last_idx_before(lim)
+        return [dict(b) for b in ser.bars[max(0, i - count + 1):i + 1]]
+
+    async def get_daily_candles(self, symbol, count=2):
+        ser = self.series.get(symbol)
+        if not ser:
+            return []
+        days = sorted({t.date() for t in ser.ts if t.date() <= self.day})[-count:]
+        return [{"t": datetime.combine(d, datetime.min.time(), tzinfo=KST), "o": 0, "h": 0, "l": 0, "c": 0, "v": 0}
+                for d in days]
+
+    async def get_index_prices(self, symbols):
+        out = {}
+        cut = self._cut()
+        for s in symbols:
+            ser = self.iseries.get(s)
+            if ser:
+                i = ser.last_idx_before(cut)
+                if i >= 0 and ser.ts[i].date() == self.day:
+                    out[s] = ser.bars[i]["c"]
+        return out
+
+    async def get_index_candles_1m(self, symbol, count=200):
+        ser = self.iseries.get(symbol)
+        if not ser:
+            return []
+        i = ser.last_idx_before(self._cut())
+        return [dict(b) for b in ser.bars[max(0, i - count + 1):i + 1]]
+
+    async def get_index_prev_close(self, symbol):
+        return self.ds.index_prev_close.get((symbol, self.day))
+
+    async def get_market_calendar(self):
+        d = self.day.isoformat()
+        return {"startTime": f"{d}T09:00:00+09:00", "singlePriceAuctionStartTime": f"{d}T15:20:00+09:00",
+                "endTime": f"{d}T15:30:00+09:00"}
+
+
+async def _drain(n: int = 12) -> None:
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: str,
+                     until: datetime | None = None, log=None) -> dict:
+    start = datetime.combine(day, datetime.min.time(), tzinfo=KST).replace(hour=8, minute=58)
+    clock = SimClock(start, manual=True)
+    md = ReplayMarket(ds, clock)
+    md.day = day
+    paper = PaperBroker(settings, clock, cash=settings.risk.capital, participation=0.3)
+    settings.db_path = db_path
+    eng = Engine(settings, clock, md=md, trading=paper)
+    eng.trading.on_order_update = eng.om.on_broker_update
+    eng.schedule.apply_calendar(await md.get_market_calendar())
+    end = until or start.replace(hour=15, minute=31)
+    m = start
+    while m <= end:
+        clock.set(m)
+        await eng._tick_schedule()
+        if eng.phase.value in ("PREOPEN", "OPENING", "TRADING", "NO_NEW_ENTRY") and not eng.risk.kill.active:
+            await eng.scanner.scan()
+            await _drain()
+        elif eng.pf.positions:
+            eng.scanner.held = set(eng.pf.positions)
+            await md.set_tick_subscriptions(eng.scanner.subscriptions())
+        if eng.phase.value not in ("CLOSED", "AFTER"):
+            await eng.regime.update()
+        for k in range(4):
+            ts = m + timedelta(seconds=1 + 14 * k)
+            clock.set(ts)
+            for sym in list(md.subs):
+                b = md.series[sym].by_time.get(m) if sym in md.series else None
+                if b is None:
+                    continue
+                path = [b["o"], b["l"], b["h"], b["c"]] if b["c"] >= b["o"] else [b["o"], b["h"], b["l"], b["c"]]
+                eng._on_tick(Tick(sym, path[k], b["v"] / 4, ts))
+                await _drain()
+            await eng.om.manage()
+            await _drain()
+            await eng._tick_schedule()
+            await _drain()
+        m += timedelta(minutes=1)
+    # 미청산분(데이터 끊김 등)은 마지막 가격으로 평가해 정리
+    for sym, p in list(eng.pf.positions.items()):
+        px = eng.last_price(sym) or p.avg_price
+        p.last_price = px
+    trades = eng.db.trades_for_day(day.isoformat())
+    signals = eng.db._query("SELECT kind, COUNT(*) n FROM signals WHERE day=? GROUP BY kind", (day.isoformat(),))
+    blocked = eng.db._query("SELECT detail FROM signals WHERE day=? AND kind='ENTRY_SIGNAL'", (day.isoformat(),))
+    res = {"day": day.isoformat(), "trades": trades, "signals": {r["kind"]: r["n"] for r in signals},
+           "blocked_detail": blocked, "open_positions": {s: p.qty for s, p in eng.pf.positions.items()},
+           "unrealized": eng.pf.unrealized_net(), "kill": eng.risk.kill.__dict__,
+           "regime_lock_seen": eng.regime.lock_reason}
+    # 하루 재생이 끝나면 엔진이 띄운 보조 작업(비상손절 동기화, 청산 확인 등)을 정리
+    for t in asyncio.all_tasks():
+        if t is not asyncio.current_task():
+            t.cancel()
+    await asyncio.sleep(0)
+    eng.db.close()
+    return res
+
+
+async def run_replay(settings_factory, ds: ReplayDataset, days: list[date], until_last: datetime | None = None,
+                     progress=print) -> dict:
+    tmp = Path(tempfile.mkdtemp(prefix="replay_"))
+    per_day, all_trades = [], []
+    for i, d in enumerate(days):
+        s = settings_factory()
+        until = until_last if (until_last and d == days[-1]) else None
+        r = await replay_day(s, ds, d, str(tmp / f"{d}.sqlite3"), until)
+        rep = build_report(r["trades"], s.risk.capital, d.isoformat())
+        rep["signals"] = r["signals"]
+        rep["open_positions"] = r["open_positions"]
+        rep["kill"] = r["kill"]["active"]
+        per_day.append(rep)
+        all_trades.extend(r["trades"])
+        progress(f"{d} 거래 {rep['trades']}회 순손익 {rep['net']:+,.0f}원 ({rep['net_pct']*100:+.2f}%)"
+                 f" 승률 {rep['win_rate']*100:.0f}% 신호 {r['signals'].get('ENTRY_SIGNAL', 0)}건"
+                 + (" · 킬스위치" if r["kill"]["active"] else ""))
+    s = settings_factory()
+    total = build_report(all_trades, s.risk.capital, f"{days[0]}~{days[-1]}")
+    total["per_day"] = per_day
+    total["trade_rows"] = all_trades
+    return total
