@@ -46,7 +46,7 @@
   </div>
   <div class="bar-mid pywebview-drag-region">
     <span class="chip auto" id="auto" title="봇이 최근 성적으로 고른 오늘의 전략">자동 판단 준비 중</span>
-    <span class="chip" id="regime" title="시장 상황 필터">시장 확인 중</span>
+    <span class="chip regime" id="regime" title="시장 상황 필터">시장 확인 중</span>
     <span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span>
   </div>
   <div class="bar-right pywebview-drag-region">
@@ -58,11 +58,10 @@
   <div class="pnl">
     <span class="pnl-label">오늘 순손익</span>
     <div class="pnl-num" id="pnlNum" aria-live="polite"></div>
-    <div class="pnl-sub"><span id="pnlPct">0.00%</span><span class="sep"></span>실현 <b id="realized">0</b><span class="sep"></span>평가 <b id="unrealized">0</b></div>
-    <div class="pnl-krw" id="pnlKrw" hidden></div>
+    <div class="pnl-sub"><span id="pnlPct">0.00%</span><span class="sep"></span>실현 <b id="realized">0</b><span class="sep"></span>평가 <b id="unrealized">0</b><span class="sep krw-sep" id="pnlKrwSep" hidden></span><span class="pnl-krw" id="pnlKrw" hidden></span></div>
     <div class="ctl">
       <button type="button" class="ctl-run" id="btnHalt" aria-pressed="true">
-        <span class="ctl-ico" aria-hidden="true"></span>
+        <span class="ctl-ico" aria-hidden="true"><svg viewBox="0 0 20 20"><path/></svg></span>
         <span class="ctl-txt"><b id="runLabel">자동매매 시작</b><small id="runSub">정지됨 · 국내·미국 함께</small></span>
       </button>
       <button type="button" class="ctl-close" id="btnClose">
@@ -78,6 +77,8 @@
       <div><dt>토스 주문가능</dt><dd id="bpNum">-</dd><small id="bpSub"></small></div>
     </dl>
   </div>
+  <div class="runway-right">
+  <div class="idx" id="idx" aria-label="시장 지수"></div>
   <div class="track-wrap">
     <div class="track" id="track">
       <div class="track-danger"></div>
@@ -92,9 +93,10 @@
     </div>
     <p class="track-note" id="trackNote"></p>
   </div>
+  </div>
 </section>
 
-<div class="notice" id="notice" hidden></div>
+<div class="notice" id="notice" role="status"><div class="notice-in" id="noticeText"></div></div>
 
 <main class="grid">
   <section class="panel watch" aria-label="감시 종목">
@@ -168,7 +170,7 @@
   <form id="capForm">
     <h3>운용 금액</h3>
     <p id="capHelp">봇이 굴릴 금액입니다. 거래당 위험(0.5%)·일일 손실 한도(2.5%)가 이 금액 기준으로 정해지고, 토스 주문가능금액보다 많이 사지는 않습니다.</p>
-    <label class="mode-pw">금액 <span id="capUnit"></span><input type="number" id="capInput" min="1" step="any" inputmode="decimal"></label>
+    <label class="mode-pw"><span>금액 <span id="capUnit"></span></span><input type="number" id="capInput" min="1" step="any" inputmode="decimal"></label>
     <div class="cap-quick" id="capQuick"></div>
     <p class="lock-msg" id="capMsg" role="alert"></p>
     <menu><button type="button" class="btn ghost" id="capCancel">취소</button><button type="submit" class="btn arm" id="capOk">저장</button></menu>

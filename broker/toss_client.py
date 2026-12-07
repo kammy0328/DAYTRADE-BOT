@@ -345,6 +345,11 @@ class TossClient(MarketDataClient, TradingClient):
                                   params={"interval": "1m", "count": count})
         return _candles(res)
 
+    async def get_index_daily(self, symbol: str, count: int = 3) -> list[dict]:
+        res = await self._request("GET", f"/api/v1/market-indicators/{symbol}/candles", "MARKET_INDICATOR_CHART",
+                                  params={"interval": "1d", "count": count})
+        return _candles(res)
+
     async def get_index_prev_close(self, symbol: str) -> float | None:
         res = await self._request("GET", f"/api/v1/market-indicators/{symbol}/candles", "MARKET_INDICATOR_CHART",
                                   params={"interval": "1d", "count": 3})

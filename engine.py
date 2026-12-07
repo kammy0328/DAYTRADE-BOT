@@ -832,6 +832,12 @@ class Engine:
                 if self.regime.lock_reason != was:
                     self.log("warn" if self.regime.lock_reason else "info",
                              f"시장 필터: {self.regime.lock_reason or '해제'}", "regime")
+            # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다
+            if self.interactive and self.regime.need_display:
+                try:
+                    await self.regime.refresh_display()
+                except Exception as e:
+                    log.debug("지수 표시 갱신 실패: %r", e)
             await asyncio.sleep(self._real(10))
 
     async def _order_loop(self) -> None:

@@ -94,17 +94,21 @@
       ph.textContent = s.phase_label;
     }
     S.mode = s.mode;
+    const live = ["PREOPEN", "OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION", "CLOSING_AUCTION"].includes(s.phase);
     const rg = $("#regime");
-    if (!s.regime.enabled) { rg.textContent = "시장 필터 꺼짐"; rg.className = "chip"; }
-    else if (s.regime.locked) { rg.textContent = `신규 매수 잠금 · ${s.regime.reason}`; rg.className = "chip rlock"; }
-    else if (!s.regime.indices.some((i) => i.price > 0)) { rg.textContent = "지수 데이터 대기"; rg.className = "chip"; }
-    else {
-      const idx = s.regime.indices.map((i) => `${i.symbol === "KOSPI" ? "코스피" : i.symbol === "KOSDAQ" ? "코스닥" : i.symbol} ${pct(i.change)}`).join("  ");
-      rg.textContent = idx || "시장 정상"; rg.className = "chip";
-    }
+    let rgText, rgCls;
+    if (!s.regime.enabled) { rgText = "시장 필터 꺼짐"; rgCls = "chip regime"; }
+    else if (s.regime.locked) { rgText = `매수 잠금 · ${s.regime.reason}`; rgCls = "chip regime rlock"; }
+    else if (!live || !s.regime.indices.some((i) => i.price > 0)) { rgText = "시장 필터 대기"; rgCls = "chip regime"; }
+    else { rgText = "시장 정상 · 매수 가능"; rgCls = "chip regime ok"; }
+    if (rg.textContent !== rgText) rg.textContent = rgText;
+    if (rg.className !== rgCls) rg.className = rgCls;
+    rg.title = s.regime.locked
+      ? `신규 매수 잠금: ${s.regime.reason}\n지수가 회복하면 자동으로 풀립니다`
+      : "지수가 급락하거나 5분봉 20이평 아래에 오래 머물면 신규 매수를 멈춥니다";
+    renderIndices(s.regime, s);
     const c = $("#conn");
     const t = s.toss || { state: "demo", label: "데모" };
-    const live = ["PREOPEN", "OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION", "CLOSING_AUCTION"].includes(s.phase);
     const st = t.state === "ok" ? "ok" : t.state === "ws" ? (live ? "bad" : "idle")
       : ["ip", "auth", "nokey"].includes(t.state) ? "err" : "idle";
     c.className = "conn " + st;
@@ -143,7 +147,116 @@
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
     const n = $("#notice");
-    n.hidden = !notes.length; n.textContent = notes.join("  ·  ");
+    n.classList.toggle("show", notes.length > 0);
+    if (notes.length) { const nt = notes.join("  ·  "); if ($("#noticeText").textContent !== nt) $("#noticeText").textContent = nt; }
+  }
+
+  // ------------------------------------------------------------ 숫자 바뀜 강조 · 부드러운 숫자
+  function bumpText(el, text) {
+    if (!el || el.textContent === text) return;
+    const had = el.textContent && el.textContent !== "-";
+    el.textContent = text;
+    if (had && performance.now() > (S.noBumpUntil || 0)) { el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); }
+  }
+  const reduceMotion = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function tweenNumber(el, to, fmt, dur = 650) {
+    const from = el.dataset.v === "" || el.dataset.v == null ? NaN : Number(el.dataset.v);
+    el.dataset.v = to;
+    if (el._raf) cancelAnimationFrame(el._raf);
+    if (from === to && el.textContent) return;
+    if (!isFinite(from)) {                     // 처음 보일 때: 앞 자리는 두고 살짝 굴러 올라오게
+      if (reduceMotion()) { el.textContent = fmt(to); return; }
+      return tweenFrom(el, to * 0.985, to, fmt, 900);
+    }
+    if (reduceMotion()) { el.textContent = fmt(to); return; }
+    tweenFrom(el, from, to, fmt, dur);
+  }
+  function tweenFrom(el, from, to, fmt, dur) {
+    const t0 = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = fmt(from + (to - from) * e);
+      if (k < 1) el._raf = requestAnimationFrame(step);
+    };
+    el._raf = requestAnimationFrame(step);
+  }
+
+  // ------------------------------------------------------------ 지수 카드 (국내: 코스피·코스닥 / 미국: S&P 500·나스닥 100 ETF)
+  function renderIndices(reg) {
+    const box = $("#idx");
+    const cards = (reg && reg.cards) || [];
+    cards.forEach((c, i) => {
+      let el = box.children[i];
+      if (!el || el.dataset.sym !== c.symbol) {
+        const n = document.createElement("div");
+        n.className = "ix ix-enter"; n.dataset.sym = c.symbol;
+        n.style.animationDelay = (i * 70) + "ms";
+        n.innerHTML = `<div class="ix-txt"><div class="ix-head"><span class="ix-name"></span><span class="ix-tag"></span></div>
+          <div class="ix-val"></div><div class="ix-chg"><span class="tri">▲</span><span class="df"></span><span class="pc"></span></div></div>
+          <div class="ix-chart"><svg class="ix-spark" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+            <path class="area"/><path class="base"/><path class="line" pathLength="1"/></svg><i class="ix-dot"></i></div>`;
+        if (el) box.replaceChild(n, el); else box.appendChild(n);
+        el = n;
+      }
+      fillIndex(el, c);
+    });
+    while (box.children.length > cards.length) box.lastChild.remove();
+  }
+  function fillIndex(el, c) {
+    const usd = c.etf;
+    const fmtP = (v) => (usd ? "$" : "") + Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    el.querySelector(".ix-name").textContent = c.name;
+    const tag = el.querySelector(".ix-tag");
+    const tagHtml = c.live ? `<i class="live-dot"></i>${usd ? `${c.symbol} ETF · ` : ""}실시간`
+      : c.day ? `${usd ? c.symbol + " ETF · " : ""}${c.day.slice(5).replace("-", "/")} 종가` : (usd ? `${c.symbol} ETF` : "");
+    if (tag.innerHTML !== tagHtml) tag.innerHTML = tagHtml;
+    el.title = usd ? `${c.name} 지수를 따라가는 ${c.symbol} ETF 가격 (토스 API 에 미국 지수 시세가 없어 ETF 로 대신 표시)` : `${c.name} 지수`;
+    const val = el.querySelector(".ix-val");
+    el.classList.toggle("loading", c.price == null);
+    if (c.price == null) {
+      val.textContent = "불러오는 중"; val.dataset.v = "";
+      if (!el.querySelector(".ix-skel")) el.insertAdjacentHTML("beforeend", '<i class="ix-skel"></i>');
+    } else {
+      const sk = el.querySelector(".ix-skel"); if (sk) sk.remove();
+      const prev = Number(val.dataset.v);
+      tweenNumber(val, c.price, fmtP);
+      if (isFinite(prev) && prev && prev !== c.price && !reduceMotion()) {
+        val.classList.remove("tick-up", "tick-down"); void val.offsetWidth;
+        val.classList.add(c.price > prev ? "tick-up" : "tick-down");
+        clearTimeout(val._tk); val._tk = setTimeout(() => val.classList.remove("tick-up", "tick-down"), 220);
+      }
+    }
+    const ch = el.querySelector(".ix-chg");
+    const dir = c.chg == null ? "" : c.chg > 0 ? "up" : c.chg < 0 ? "down" : "";
+    ch.className = "ix-chg " + dir;
+    el.classList.toggle("up", dir === "up"); el.classList.toggle("down", dir === "down");
+    ch.querySelector(".tri").style.visibility = dir ? "visible" : "hidden";
+    ch.querySelector(".df").textContent = c.diff == null ? "-" : (usd ? "$" : "") + Math.abs(c.diff).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    ch.querySelector(".pc").textContent = c.chg == null ? "-" : pct(c.chg);
+    drawSpark(el.querySelector(".ix-spark"), c.spark || [], c.prev);
+  }
+  function drawSpark(svg, pts, prev) {
+    const W = 100, H = 40, P = 4;
+    const line = svg.querySelector(".line"), area = svg.querySelector(".area"), base = svg.querySelector(".base");
+    const dot = svg.parentNode.querySelector(".ix-dot");
+    if (pts.length < 2) {
+      line.removeAttribute("d"); area.removeAttribute("d"); dot.hidden = true;
+      base.setAttribute("d", `M0 ${H / 2} L${W} ${H / 2}`); svg._n = 0; return;
+    }
+    const vals = prev ? pts.concat([prev]) : pts;
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+    const y = (v) => (P + (H - 2 * P) * (1 - (v - lo) / (hi - lo))).toFixed(2);
+    const x = (i) => ((i / (pts.length - 1)) * W).toFixed(2);
+    const d = pts.map((v, i) => `${i ? "L" : "M"}${x(i)} ${y(v)}`).join(" ");
+    const first = !svg._n;
+    line.setAttribute("d", d);
+    area.setAttribute("d", `${d} L${W} ${H} L0 ${H} Z`);
+    base.setAttribute("d", prev ? `M0 ${y(prev)} L${W} ${y(prev)}` : "");
+    dot.hidden = false;
+    dot.style.top = (Number(y(pts[pts.length - 1])) / H * 100) + "%";
+    if (first) { svg.classList.remove("draw"); void svg.getBoundingClientRect(); svg.classList.add("draw"); }
+    svg._n = pts.length;
   }
 
   // ------------------------------------------------------------ 손익 런웨이
@@ -157,10 +270,10 @@
     $("#realized").textContent = signed(r.realized);
     $("#unrealized").textContent = signed(r.unrealized);
     const pk = $("#pnlKrw"); const kt = krw(pnl, true);
-    pk.hidden = !kt; pk.textContent = kt;
+    pk.hidden = !kt; $("#pnlKrwSep").hidden = !kt; pk.textContent = kt;
     S.capital = r.capital;
     const set = r.capital_set != null ? r.capital_set : r.capital;
-    $("#capBtn").textContent = (r.capital_max ? "최대 · " : "") + money(set);
+    bumpText($("#capBtn"), (r.capital_max ? "최대 · " : "") + money(set));
     const capped = r.capital < set - 1e-6;
     $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : krw(r.capital);
     $("#capSub").className = capped ? "warn" : "";
@@ -191,25 +304,36 @@
     box.classList.toggle("stale", !!at);
     const seen = new Set();
     list.sort((a, b) => (b.held - a.held) || (!!a.block - !!b.block) || (b.score - a.score));
+    // FLIP: 순서가 바뀌는 행은 원래 자리에서 새 자리로 미끄러지게
+    const before = new Map();
+    if (!reduceMotion() && S.watchSeeded) for (const [sym, row] of S.rows) before.set(sym, row.getBoundingClientRect().top);
+    const bulk = !S.watchSeeded;          // 처음 그리거나 시장을 바꾼 직후: 위에서부터 차례로 등장
+    let added = 0;
     list.forEach((w, i) => {
       seen.add(w.symbol);
       let row = S.rows.get(w.symbol);
       if (!row) {
         row = document.createElement("div");
-        row.className = "row"; row.tabIndex = 0; row.dataset.sym = w.symbol;
+        row.className = "row enter"; row.tabIndex = 0; row.dataset.sym = w.symbol;
+        row.style.animationDelay = bulk ? Math.min(i, 14) * 28 + "ms" : (added++ * 40) + "ms";
+        row.addEventListener("animationend", (e) => { if (e.animationName === "rowIn") { row.classList.remove("enter"); row.style.animationDelay = ""; } });
         // 처음 그릴 때가 아니라 장중에 새로 들어온 종목이면 잠깐 강조했다가 서서히 사라지게
         if (S.watchSeeded && !at) { row.classList.add("fresh"); setTimeout(() => row.classList.remove("fresh"), 6000); }
-        row.innerHTML = `<span class="nm"><b></b><small></small></span><span class="px"></span><span class="chg"></span><span class="rv"></span>`;
+        row.innerHTML = `<span class="nm"><b><span class="t"></span><span class="held-tag" hidden>보유</span><i class="en"></i></b><small></small></span><span class="px"></span><span class="chg"></span><span class="rv"></span>`;
         row.addEventListener("click", () => select(w.symbol));
         row.addEventListener("keydown", (e) => { if (e.key === "Enter") select(w.symbol); });
         S.rows.set(w.symbol, row);
       }
-      if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+      // 사라지는 중인 행은 건너뛰고 자리 맞추기
+      let at_ = [...box.children].filter((r) => !r.classList.contains("leaving"))[i];
+      if (at_ !== row) box.insertBefore(row, at_ || null);
       const en = w.en || (isUSD() ? w.symbol : "");
-      row.querySelector("b").innerHTML = escapeHtml(w.name) + (w.held ? '<span class="held-tag">보유</span>' : "")
-        + (en ? `<i class="en" title="${escapeHtml(en)}">${escapeHtml(en)}</i>` : "");
+      const t = row.querySelector(".t"); if (t.textContent !== w.name) t.textContent = w.name;
+      row.querySelector(".held-tag").hidden = !w.held;
+      const ei = row.querySelector(".en"); if (ei.textContent !== en) { ei.textContent = en; ei.title = en; }
       const sm = row.querySelector("small");
-      sm.textContent = w.block ? w.block : `VWAP ${won(w.vwap)} ${w.price >= (w.vwap || 0) ? "위" : "아래"}`;
+      const smt = w.block ? w.block : `VWAP ${won(w.vwap)} ${w.price >= (w.vwap || 0) ? "위" : "아래"}`;
+      if (sm.textContent !== smt) sm.textContent = smt;
       sm.className = w.block ? "" : "ready";
       setPrice(row, w.price);
       const ch = row.querySelector(".chg");
@@ -218,7 +342,25 @@
       rv.textContent = w.rvol ? w.rvol.toFixed(1) : "-"; rv.className = "rv" + (w.rvol >= 3 ? " hot" : "");
       row.classList.toggle("sel", S.selected === w.symbol);
     });
-    for (const [sym, row] of S.rows) if (!seen.has(sym)) { row.remove(); S.rows.delete(sym); }
+    for (const [sym, row] of S.rows) {
+      if (seen.has(sym)) continue;
+      S.rows.delete(sym);
+      if (reduceMotion() || !row.animate) { row.remove(); continue; }
+      row.classList.add("leaving");
+      const h = row.offsetHeight;
+      const a = row.animate([{ opacity: 1, height: h + "px" }, { opacity: 0, height: "0px", paddingTop: "0px", paddingBottom: "0px" }],
+        { duration: 280, easing: "cubic-bezier(.2,.7,.1,1)" });
+      a.onfinish = () => row.remove();
+    }
+    if (before.size) {
+      for (const [sym, top] of before) {
+        const row = S.rows.get(sym);
+        if (!row || !row.isConnected) continue;
+        const dy = top - row.getBoundingClientRect().top;
+        if (Math.abs(dy) > 1 && Math.abs(dy) < 900 && row.animate)
+          row.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 360, easing: "cubic-bezier(.2,.7,.1,1)" });
+      }
+    }
     if (list.length) S.watchSeeded = true;
     if (!S.selected && list.length) select(list[0].symbol, true);
   }
@@ -318,9 +460,12 @@
     if (!auto) S.userPickAt = performance.now();
     S.selected = sym;
     for (const [s, row] of S.rows) row.classList.toggle("sel", s === sym);
-    const w = (S.snap?.watch || []).find((x) => x.symbol === sym);
+    const w = (S.snap?.watch || []).find((x) => x.symbol === sym)
+      || (S.snap?.positions || []).find((x) => x.symbol === sym);
     $("#chartTitle").textContent = `${w ? w.name : sym}${w && w.en ? " · " + w.en : ""} · 1분봉`;
+    if (S.fitFor !== sym && !reduceMotion()) { const ch = $("#chart"); ch.classList.add("swap"); void ch.offsetWidth; }
     const res = await api("select", sym);
+    requestAnimationFrame(() => $("#chart").classList.remove("swap"));
     if (res.chart) setChart(res.chart);
   }
 
@@ -430,10 +575,13 @@
   function renderReport(r) {
     if (!r) return;
     $("#reportDay").textContent = r.day;
-    $("#stTrades").textContent = r.trades;
-    $("#stWin").textContent = r.trades ? Math.round(r.win_rate * 100) + "%" : "-";
-    $("#stPayoff").textContent = r.trades && r.losses && r.payoff != null ? r.payoff.toFixed(2) : r.trades && !r.losses ? "손실 없음" : "-";
-    $("#stMdd").textContent = r.trades ? (r.mdd_pct * 100).toFixed(2) + "%" : "-";
+    bumpText($("#stTrades"), String(r.trades));
+    bumpText($("#stWin"), r.trades ? Math.round(r.win_rate * 100) + "%" : "-");
+    bumpText($("#stPayoff"), r.trades && r.losses && r.payoff != null ? r.payoff.toFixed(2) : r.trades && !r.losses ? "손실 없음" : "-");
+    bumpText($("#stMdd"), r.trades ? (r.mdd_pct * 100).toFixed(2) + "%" : "-");
+    const key = JSON.stringify(r.by_reason || {});
+    if (S.reasonsKey === key) return;          // 같은 내용이면 다시 그리지 않음 (깜빡임 방지)
+    S.reasonsKey = key;
     const ul = $("#reasons"); ul.innerHTML = "";
     Object.entries(r.by_reason || {}).sort((a, b) => b[1].count - a[1].count).forEach(([k, v]) => {
       const li = document.createElement("li");
@@ -446,8 +594,8 @@
     const cu = s.cumulative;
     if (cu) {
       const el = $("#cumNet");
-      el.textContent = cu.trades ? signed(cu.net) : "-";
-      el.className = cls(cu.net);
+      bumpText(el, cu.trades ? signed(cu.net) : "-");
+      el.classList.toggle("up", cu.net > 0); el.classList.toggle("down", cu.net < 0);
       const pctTxt = cu.trades && S.capital ? ` · ${pct(cu.net / S.capital)}` : "";
       const kw = krw(cu.net, true);
       $("#cumSub").textContent = cu.trades ? `${cu.days}거래일 ${cu.trades}회${pctTxt}${kw ? " · " + kw : ""}` : "아직 거래 없음";
@@ -456,7 +604,7 @@
     const bp = $("#bpNum"), sub = $("#bpSub");
     if (s.toss && s.toss.state === "demo") { bp.textContent = "-"; sub.textContent = "데모 모드"; sub.className = ""; return; }
     if (a.buying_power == null) { bp.textContent = "조회 중"; sub.textContent = a.error ? `조회 실패 (${a.error})` : ""; return; }
-    bp.textContent = money(a.buying_power);
+    bumpText(bp, money(a.buying_power));
     const notes = [];
     if (krw(a.buying_power)) notes.push(krw(a.buying_power));
     if (s.mode === "live" && S.capital > a.buying_power * 1.001 && !(s.positions || []).length) notes.push("운용 금액이 주문가능보다 큽니다");
@@ -499,6 +647,9 @@
 
   function renderHistory(h) {
     if (!h) return;
+    const key = JSON.stringify(h);
+    if (S.histKey === key) return;
+    S.histKey = key;
     const days = $("#history");
     days.innerHTML = "";
     if (!h.days.length) days.innerHTML = '<li class="empty">아직 거래 기록이 없습니다</li>';
@@ -702,6 +853,7 @@
     if (b.disabled) return;
     const start = anyHalted();
     b.disabled = true;                                   // 두 번 눌림 방지
+    b.classList.remove("pulse"); void b.offsetWidth; b.classList.add("pulse");
     // 누르는 즉시 화면에 반영하고, 서버 응답·상태가 따라올 때까지 잠깐 화면 값을 유지
     S.halted = Object.fromEntries((S.markets || []).map((m) => [m.market, !start]));
     S.pendingRunUntil = Date.now() + 2500;
@@ -715,6 +867,19 @@
   $("#closeDialog").addEventListener("close", (e) => { if (e.target.returnValue === "ok") apiAll("close_all"); });
 
   // ------------------------------------------------------------ 상태 반영
+  function movePill(still) {
+    const box = $("#mkt");
+    let pill = box.querySelector(".pill");
+    if (!pill) { pill = document.createElement("i"); pill.className = "pill"; box.prepend(pill); still = true; }
+    const on = box.querySelector("button.on");
+    if (!on) { pill.style.width = "0px"; return; }
+    pill.classList.toggle("still", !!still);
+    pill.style.width = on.offsetWidth + "px";
+    pill.style.transform = `translateX(${on.offsetLeft}px)`;
+    if (still) requestAnimationFrame(() => pill.classList.remove("still"));
+  }
+  let tabsAt = 0;
+  function renderTabsSoon() { const t = performance.now(); if (t - tabsAt > 1000) { tabsAt = t; renderTabs(); } }
   function renderTabs() {
     const box = $("#mkt");
     box.hidden = S.markets.length < 2;
@@ -738,25 +903,50 @@
       sm.textContent = st ? pct(p) : ""; sm.className = cls(p);
       b.title = open ? `${m.label} 장 진행 중` : `${m.label} 장 외 시간`;
     }
+    movePill(false);
   }
 
+  let switchSeq = 0;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function switchMarket(m) {
     if (m === S.market) return;
+    const seq = ++switchSeq;
+    const order = (S.markets || []).map((x) => x.market);
+    document.body.style.setProperty("--dir", order.indexOf(m) > order.indexOf(S.market) ? 1 : -1);
     S.market = m;
     try { localStorage.setItem("dtb.market", m); } catch (e) { /* 저장소 없음 */ }
+    renderTabs();                                      // 알약은 바로 움직이고
+    const snapP = fetch(`/api/snapshot?t=${T}&m=${m}`).then((r) => r.json()).catch(() => null);
+    const calm = reduceMotion();
+    if (!calm) { document.body.classList.add("sw-out"); await sleep(190); }   // 지금 화면이 밀려 나가는 동안 새 시장을 받아 온다
+    const s = await snapP;
+    if (seq !== switchSeq) return;                     // 그 사이 또 바꿨으면 이 결과는 버림
     S.selected = null; S.lastBar = null; S.fitFor = null; S.userPickAt = 0;
-    S.rows.forEach((r) => r.remove()); S.rows.clear();
-    S.cards.forEach((c) => c.remove()); S.cards.clear();
-    if (S.candle) { S.candle.setData([]); S.vwap.setData([]); }
+    S.rows.forEach((r) => r.remove()); S.rows.clear(); S.watchSeeded = false;
+    S.cards.forEach((c) => c.remove()); S.cards.clear(); S.lastExit = {};
+    S.histKey = S.reasonsKey = null;
+    $("#idx").innerHTML = "";
+    if (S.candle) { S.candle.setData([]); S.vwap.setData([]); if (S.candle.setMarkers) S.candle.setMarkers([]); }
+    S.lines = [];
     $("#chartTitle").textContent = "감시 종목을 누르면 1분봉이 보입니다";
+    $("#chartTrades").textContent = "";
     $("#pnlNum").dataset.text = ""; $("#pnlNum").innerHTML = "";
     killShown = false;
-    await loadMarket();
-    renderTabs();
+    S.noBumpUntil = performance.now() + 1200;          // 시장을 바꿔서 달라진 숫자는 '바뀜' 강조를 하지 않음
+    if (s) applyLoaded(s); else await loadMarket();
+    if (!calm) {
+      document.body.classList.remove("sw-out"); document.body.classList.add("sw-in");
+      void document.body.offsetWidth;
+      requestAnimationFrame(() => document.body.classList.remove("sw-in"));
+    }
   }
 
   async function loadMarket() {
     const s = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((r) => r.json());
+    applyLoaded(s);
+  }
+  function applyLoaded(s) {
+    if (s.market && s.market !== S.market) return;
     S.cur = s.currency || "KRW";
     if (S.chart) S.chart.applyOptions({ localization: { priceFormatter: (p) => won(p) } });
     $("#log").innerHTML = "";
@@ -782,11 +972,11 @@
   }
   // 기록·누적은 1분마다 새로 (체결이 생기면 바로 반영되도록 짧게)
   setInterval(async () => {
-    if (!S.market) return;
+    if (!S.market || document.body.classList.contains("sw-out")) return;
     const s = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (!s || s.market !== S.market) return;
     renderReport(s.report); renderHistory(s.history); S.lastSnap = s; renderMoney(s);
-  }, 30000);
+  }, 15000);
 
   function escapeHtml(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
@@ -804,10 +994,10 @@
       }
       if (m.kind === "fill") fillSound(m.m, m.data);
       if (m.m && m.m !== S.market) {
-        if (m.kind === "state" && Math.random() < 0.25) renderTabs();
+        if (m.kind === "state") renderTabsSoon();
         return;
       }
-      if (m.kind === "state" && Math.random() < 0.25) renderTabs();
+      if (m.kind === "state") renderTabsSoon();
       switch (m.kind) {
         case "state": applyState(m.data); break;
         case "ticks": onTicks(m.data); break;
@@ -937,14 +1127,16 @@
     let saved = null;
     try { saved = localStorage.getItem("dtb.market"); } catch (e) { /* 저장소 없음 */ }
     S.market = (S.markets.find((m) => m.market === saved) || S.markets.find((m) => m.open) || S.markets[0]).market;
+    S.noBumpUntil = performance.now() + 2000;
     await loadMarket();
     renderTabs();
     document.body.classList.remove("booting");
     document.body.classList.add("ready");
+    movePill(true);
+    setTimeout(() => document.body.classList.add("booted"), 1100);   // 첫 등장 애니메이션은 한 번만
     connect();
-    setInterval(async () => {
-      try { const f = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((r) => r.json()); renderReport(f.report); } catch (e) {}
-    }, 5000);
+    window.addEventListener("resize", () => movePill(true));
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => movePill(true));
   }
   boot();
 })();

@@ -25,6 +25,17 @@ class IndexState:
     ma5: float | None = None
     below_count: int = 0
     bars5: list = field(default_factory=list)  # [(start, close)]
+    pc_day: object = None          # prev_close 가 유효한 날짜 (날이 바뀌면 다시 조회)
+    has_today: bool = False        # 오늘 분봉이 있는지 (장 시작 전·휴장일엔 False)
+    # 화면 표시용 (장 밖: 마지막 거래일 종가 vs 그 전날 종가)
+    d_price: float = 0.0
+    d_prev: float | None = None
+    d_spark: list = field(default_factory=list)
+    d_day: str = ""
+    spark1: list = field(default_factory=list)   # 오늘 1분봉 종가 (지수 카드 그래프)
+
+
+NAMES = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "SPY": "S&P 500", "QQQ": "나스닥 100"}
 
 
 class RegimeFilter:
@@ -38,6 +49,7 @@ class RegimeFilter:
         self.lock_reason = ""
         self.symbol_cooldown: dict[str, datetime] = {}
         self._last_candle_sync: datetime | None = None
+        self._last_display: datetime | None = None
 
     @property
     def locked(self) -> bool:
@@ -73,12 +85,16 @@ class RegimeFilter:
         for sym, st in self.indices.items():
             if sym in prices:
                 st.price = prices[sym]
+            if st.pc_day != now.date():          # 날이 바뀌면 전일 종가를 다시 받는다
+                st.prev_close = None
             if st.prev_close is None:
                 try:
                     st.prev_close = await (self._proxy_prev_close(sym, now) if self.proxy
                                            else self.md.get_index_prev_close(sym))
                 except BrokerError:
                     pass
+                if st.prev_close:
+                    st.pc_day = now.date()
             if st.prev_close:
                 st.change = st.price / st.prev_close - 1.0
             if need_candles:
@@ -94,12 +110,16 @@ class RegimeFilter:
 
     def _rebuild_5m(self, st: IndexState, bars: list[dict], now: datetime) -> None:
         agg: dict[datetime, float] = {}
-        for b in bars:
+        ones = []
+        for b in sorted(bars, key=lambda b: b["t"]):
             if b["t"].date() != now.date():
                 continue
             agg[floor_time(b["t"], 5)] = b["c"]
+            ones.append(b["c"])
+        st.spark1 = ones[-200:]
         cur5 = floor_time(now, 5)
         closed = sorted((t, c) for t, c in agg.items() if t < cur5)
+        st.has_today = bool(agg)
         st.bars5 = closed
         n = self.r.ma_period_5m
         closes = [c for _, c in closed]
@@ -141,9 +161,61 @@ class RegimeFilter:
             return "단기 급락 감지"
         return ""
 
+    # ------------------------------------------------------------------ 화면 표시 (장 밖)
+    async def refresh_display(self, force: bool = False) -> None:
+        """장이 열리지 않은 동안 지수 카드에 보여줄 값: 마지막 거래일 종가·등락과 그날 흐름.
+        매매 판단(lock)에는 쓰지 않는다. 5분에 한 번만 조회."""
+        now = self.clock.now()
+        if not force and self._last_display and now - self._last_display < timedelta(minutes=5):
+            return
+        self._last_display = now
+        for sym, st in self.indices.items():
+            try:
+                cs = await self.md.get_daily_candles(sym, 3) if self.proxy else await self._index_daily(sym)
+                cs = sorted(cs or [], key=lambda c: c["t"])
+                if len(cs) < 2:
+                    continue
+                last, ref = cs[-1], cs[-2]
+                st.d_price, st.d_prev = float(last["c"]), float(ref["c"])
+                day = last["t"].astimezone(now.tzinfo).date() if last["t"].tzinfo else last["t"].date()
+                st.d_day = day.isoformat()
+                bars = await (self.md.get_candles_1m(sym, 200) if self.proxy
+                              else self.md.get_index_candles_1m(sym, 200))
+                agg: dict[datetime, float] = {}
+                for b in sorted(bars or [], key=lambda b: b["t"]):
+                    t = b["t"].astimezone(now.tzinfo) if b["t"].tzinfo else b["t"]
+                    if t.date() == day:
+                        agg[t] = b["c"]
+                st.d_spark = [round(c, 4) for _, c in sorted(agg.items())][-200:]
+            except BrokerError as e:
+                log.info("지수 표시값 조회 실패 %s: %s", sym, e)
+            except Exception as e:                 # 화면용이라 매매에는 영향 없게
+                log.debug("지수 표시값 오류 %s: %r", sym, e)
+
+    async def _index_daily(self, sym: str) -> list[dict]:
+        fn = getattr(self.md, "get_index_daily", None)
+        return await fn(sym, 3) if fn else []
+
+    @property
+    def need_display(self) -> bool:
+        return any(not st.has_today or not st.prev_close for st in self.indices.values())
+
+    def _card(self, st: IndexState) -> dict:
+        live = st.has_today and st.price > 0 and bool(st.prev_close)
+        if live:
+            price, prev = st.price, st.prev_close
+            spark = (st.spark1 or [c for _, c in st.bars5]) + [st.price]
+        else:
+            price, prev, spark = st.d_price, st.d_prev, st.d_spark
+        chg = (price / prev - 1.0) if price and prev else None
+        return {"symbol": st.symbol, "name": NAMES.get(st.symbol, st.symbol), "etf": self.proxy,
+                "price": price or None, "prev": prev, "diff": (price - prev) if price and prev else None,
+                "chg": chg, "spark": spark[-200:], "live": live, "day": "" if live else st.d_day}
+
     def to_dict(self) -> dict:
         return {
             "locked": self.locked, "reason": self.lock_reason, "enabled": self.r.enabled,
             "indices": [{"symbol": s.symbol, "price": s.price, "change": s.change, "ma5": s.ma5,
                          "below": s.below_count} for s in self.indices.values()],
+            "cards": [self._card(s) for s in self.indices.values()],
         }
