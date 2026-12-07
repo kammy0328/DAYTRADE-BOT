@@ -191,6 +191,20 @@
   <iframe id="reportFrame" title="매매 보고서"></iframe>
 </dialog>
 
+<dialog class="modal" id="quitDialog">
+  <form id="quitForm">
+    <h3>단타봇을 닫을까요?</h3>
+    <p id="quitState"></p>
+    <ul class="history quit-list" id="quitList"></ul>
+    <p class="muted" id="quitNote"></p>
+    <menu class="quit-menu">
+      <button type="button" class="btn ghost" id="quitCancel">계속 실행</button>
+      <button type="button" class="btn" id="quitKeep">그대로 닫기</button>
+      <button type="button" class="btn danger" id="quitFlat">포지션 정리하고 닫기</button>
+    </menu>
+  </form>
+</dialog>
+
 <dialog class="modal" id="keysDialog">
   <form method="dialog">
     <h3>단축키</h3>

@@ -647,6 +647,39 @@
   });
 
   $("#keysBtn").addEventListener("click", () => $("#keysDialog").showModal());
+
+  // 창 닫기 확인 (프로그램이 닫기를 막고 이 창을 띄움)
+  window.__askClose = () => {
+    const sts = Object.entries(S.states || {});
+    const pos = sts.flatMap(([m, st]) => ((st && st.positions) || []).map((p) => ({ ...p, m, cur: st.currency })));
+    const running = sts.filter(([, st]) => st && st.risk && !st.risk.manual_pause).map(([m]) => (m === "US" ? "미국" : "국내"));
+    const mode = (S.snap && S.snap.mode) === "live" ? "실거래" : "페이퍼";
+    $("#quitState").textContent = (running.length ? `${mode} 자동 매매 실행 중 (${running.join("·")})` : `${mode} · 자동 매매 정지됨`)
+      + ` · 보유 ${pos.length}종목`;
+    const ul = $("#quitList"); ul.innerHTML = "";
+    pos.forEach((p) => {
+      const li = document.createElement("li");
+      const usd = p.cur === "USD";
+      const fmt = (v) => (usd ? "$" + Number(v).toFixed(2) : Math.round(v).toLocaleString("ko-KR") + "원");
+      const u = p.unrealized != null ? p.unrealized : (p.last_price - p.avg_price) * p.qty;
+      li.innerHTML = `<span>${p.m === "US" ? "미국" : "국내"}</span><span>${escapeHtml(p.name || p.symbol)} ${p.qty}주</span><b class="${cls(u)}">${(u > 0 ? "+" : u < 0 ? "−" : "") + fmt(Math.abs(u))}</b>`;
+      ul.appendChild(li);
+    });
+    $("#quitNote").textContent = pos.length
+      ? (mode === "실거래"
+        ? "그대로 닫으면 보유 종목의 손절·익절 관리가 멈춥니다 (토스 서버에 걸어 둔 비상 손절 주문만 남습니다). 다시 켜면 이어서 관리합니다."
+        : "그대로 닫으면 가상 포지션은 다시 켤 때 이어서 관리합니다.")
+      : "닫으면 자동 매매가 멈춥니다.";
+    $("#quitFlat").hidden = !pos.length;
+    $("#quitKeep").textContent = pos.length ? "포지션 두고 닫기" : "닫기";
+    if (!$("#quitDialog").open) $("#quitDialog").showModal();
+  };
+  $("#quitCancel").addEventListener("click", () => $("#quitDialog").close());
+  $("#quitKeep").addEventListener("click", () => win("close_keep"));
+  $("#quitFlat").addEventListener("click", () => {
+    $("#quitFlat").disabled = true; $("#quitNote").textContent = "포지션을 시장가로 정리하는 중… 끝나면 닫힙니다.";
+    win("close_flatten");
+  });
   $("#btnReport").addEventListener("click", () => {
     const day = $("#reportDay").textContent || "";
     $("#reportTitle").textContent = `${day} ${S.market === "US" ? "미국" : "국내"} 매매 보고서`;

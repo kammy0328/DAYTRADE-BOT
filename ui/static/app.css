@@ -523,3 +523,7 @@ body.windowed .bar { padding-right: 148px; }
 .ctl button, .ctl-txt b, .ctl-txt small { white-space: nowrap; }
 
 .ctl-run:disabled { cursor: progress; opacity: .85; }
+
+.quit-list { margin: 0 0 10px; }
+.quit-list li { grid-template-columns: 44px 1fr auto; }
+.quit-menu { flex-wrap: wrap; }

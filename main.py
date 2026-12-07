@@ -431,7 +431,43 @@ class Runner:
                 + (", 서버 비상 손절 주문은 유지" if self.settings.mode == "live" else "") + ")") if held else ""
         return {**u.status(), "ok": True, "msg": "업데이트를 설치합니다. 잠시 뒤 프로그램이 다시 켜집니다." + note}
 
+    # ------------------------------------------------------------------ 닫기 확인
+    def _busy_for_close(self) -> bool:
+        engines = getattr(self, "engines", {}) or {}
+        return any(e.pf.positions or not e.risk.manual_pause for e in engines.values())
+
+    def _on_closing(self):
+        """창 닫기(✕, Alt+F4, 작업 표시줄) → 자동 매매 중이거나 보유 종목이 있으면 확인창을 띄우고 닫기를 취소."""
+        if getattr(self, "_allow_close", False) or not self._busy_for_close():
+            return True
+        win = getattr(self, "_win", None)
+        if win is not None:
+            threading.Thread(target=lambda: win.evaluate_js("window.__askClose && window.__askClose()"),
+                             daemon=True).start()
+        return False
+
+    def _confirmed_close(self, flatten: bool) -> None:
+        async def go():
+            if flatten:
+                for e in self.engines.values():
+                    await e.command("halt")
+                    await e.command("close_all")
+                for _ in range(80):                 # 최대 20초 동안 체결을 기다림
+                    if not any(e.pf.positions for e in self.engines.values()):
+                        break
+                    await asyncio.sleep(0.25)
+            self._allow_close = True
+            win = getattr(self, "_win", None)
+            if win is not None:
+                win.destroy()
+            else:
+                self._stop_evt.set()
+        asyncio.run_coroutine_threadsafe(go(), self.loop)
+
     def window_control(self, action: str) -> dict:
+        if action in ("close_flatten", "close_keep"):
+            self._confirmed_close(action == "close_flatten")
+            return {"ok": True}
         api = getattr(self, "_winapi", None)
         if api is None or api._win is None:
             return {"windowed": False}
@@ -447,6 +483,7 @@ class Runner:
         return {"windowed": True, "max": api._max}
 
     def _close_for_update(self) -> None:
+        self._allow_close = True
         self._stop_evt.set()
         win = getattr(self, "_win", None)
         if win is not None:
@@ -541,6 +578,7 @@ class Runner:
             win = webview.create_window(title, url, width=1480, height=920, min_size=(1100, 720),
                                         background_color="#000000", text_select=True, maximized=True)
             win.events.shown += lambda: dark_titlebar(win, title)
+            win.events.closing += self._on_closing      # 매매 중이면 바로 닫지 않고 확인창
             win.events.closed += self.request_stop
             self._win = win
             webview.start(private_mode=False)
