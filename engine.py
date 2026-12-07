@@ -343,7 +343,7 @@ class Engine:
             self.paper.restore_state(self.db.kv_get(f"{d}:paper"))
         if self.risk.kill.active:
             self._kill_handled = False
-            self.log("warn", f"오늘 킬 스위치가 이미 발동된 상태입니다: {self.risk.kill.reason}")
+            self.log("warn", f"오늘 일일 손실 한도에 이미 닿은 상태입니다: {self.risk.kill.reason}")
         if self.pf.positions:
             self.log("info", f"이전 실행의 포지션 {len(self.pf.positions)}건 복원")
 

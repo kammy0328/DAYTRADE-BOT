@@ -14,7 +14,7 @@
   const cls = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
   const REASON = {
     STOP_LOSS: "손절", TRAILING_STOP: "트레일링 청산", TAKE_PROFIT: "부분 익절", TIME_CUT: "타임컷",
-    MARKET_CLOSE: "장 마감 청산", KILL_SWITCH: "킬 스위치 청산", MANUAL: "수동 청산", CATASTROPHE: "비상 손절",
+    MARKET_CLOSE: "장 마감 청산", KILL_SWITCH: "손실 한도 청산", MANUAL: "수동 청산", CATASTROPHE: "비상 손절",
   };
   const MODE = { demo: "데모", paper: "페이퍼", live: "실거래" };
 
@@ -132,11 +132,11 @@
     const mk = $("#trackMarker");
     mk.style.left = px + "%"; mk.className = "track-marker " + cls(pnl);
     $("#track").classList.toggle("near", pnl <= lim * 0.6);
-    $("#killLabel").textContent = `킬 스위치 ${pct(r.loss_limit_pct, 1)} · ${signed(lim)}`;
+    $("#killLabel").textContent = `일일 손실 한도 ${pct(r.loss_limit_pct, 1)} · ${signed(lim)}`;
     $("#gainLabel").textContent = signed(right);
     const dist = pnl - lim;
-    $("#trackNote").textContent = r.kill.active ? `킬 스위치 발동 · ${r.kill.reason}`
-      : `킬 스위치까지 ${money(dist)} 남음 · 보유 ${r.positions}/${r.max_positions}종목`;
+    $("#trackNote").textContent = r.kill.active ? `손실 한도 도달 · ${r.kill.reason}`
+      : `손실 한도까지 ${money(dist)} 남음 · 보유 ${r.positions}/${r.max_positions}종목`;
   }
 
   // ------------------------------------------------------------ 감시 종목
