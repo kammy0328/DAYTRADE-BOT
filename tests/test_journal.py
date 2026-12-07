@@ -68,3 +68,15 @@ def test_set_env_value(tmp_path):
     assert p.read_text(encoding="utf-8") == "# 모드\nBOT_MODE=live\nRISK_CAPITAL=1000\n"
     set_env_value(p, "UI_PORT", "9000")
     assert p.read_text(encoding="utf-8").endswith("UI_PORT=9000\n")
+
+
+def test_calendar_sanity_and_naive_kst(settings):
+    from core.clock import MarketSchedule
+    from config.settings import load_settings
+    us = MarketSchedule(load_settings("paper", market="US"))
+    us.apply_calendar({"startTime": "2026-12-07T23:30:00", "endTime": "2026-12-08T06:00:00"})   # 시간대 없는 KST 표기
+    assert us.open_t.strftime("%H:%M") == "09:30"
+    us.apply_calendar({"startTime": "2026-12-07T09:30:00+09:00", "endTime": "2026-12-07T16:00:00+09:00"})  # 엉뚱한 값
+    assert us.open_t.strftime("%H:%M") == "09:30" and us.calendar_note
+    now = datetime(2026, 12, 7, 22, 50, tzinfo=KST)
+    assert (us.next_open(now) - now).total_seconds() == 40 * 60

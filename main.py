@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from broker.toss_client import TossClient  # noqa: E402
-from config.settings import APP_DIR, DATA_DIR, load_settings  # noqa: E402
+from config.settings import APP_DIR, DATA_DIR, ENV_PATH, USER_DIR, load_settings  # noqa: E402
 from core.vault import Vault  # noqa: E402
 from engine import Engine  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
@@ -162,11 +162,28 @@ def set_env_value(path: Path, key: str, value: str) -> None:
     os.environ[key] = value
 
 
+def migrate_legacy_data() -> None:
+    """예전 버전은 exe 옆 data 폴더와 .env 에 저장했다. 사용자 폴더에 키가 없으면 한 번 옮겨 온다."""
+    if not getattr(sys, "frozen", False) or (DATA_DIR / "vault.bin").exists():
+        return
+    import shutil
+    for old in (APP_DIR, APP_DIR.parent):
+        if (old / "data" / "vault.bin").exists() and (old / "data").resolve() != DATA_DIR.resolve():
+            try:
+                shutil.copytree(old / "data", DATA_DIR, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("update", "*.log.*"))
+                if (old / ".env").exists() and not ENV_PATH.exists():
+                    shutil.copy2(old / ".env", ENV_PATH)
+            except OSError:
+                pass
+            return
+
+
 def ensure_env_file() -> None:
     """exe 하나만 받아 실행해도 되게: 옆에 .env 가 없으면 페이퍼 모드 기본 설정을 만들어 둔다."""
     if not getattr(sys, "frozen", False):
         return
-    env = APP_DIR / ".env"
+    env = ENV_PATH
     if env.exists():
         return
     from config.settings import ROOT
@@ -184,6 +201,8 @@ def ensure_env_file() -> None:
 class Runner:
     def __init__(self, args):
         self.args = args
+        USER_DIR.mkdir(parents=True, exist_ok=True)
+        migrate_legacy_data()
         ensure_env_file()
         markets = ["KR", "US"] if args.market == "both" else [args.market.upper()]
         self.settings_by_market = {m: load_settings(args.mode, market=m) for m in markets}
@@ -203,7 +222,7 @@ class Runner:
     async def _main(self) -> None:
         mode = self.settings.mode
         # 1) 잠금 화면부터 띄운다: 시작 암호를 맞혀야 키를 복호화하고 엔진을 만든다
-        gate = Gate(Vault(DATA_DIR), APP_DIR / ".env", mode)
+        gate = Gate(Vault(DATA_DIR), ENV_PATH, mode)
         self.ui = UIServer(None, port=self.settings.ui_port, gate=gate)
         await self.ui.start()
         self.ready.set()
@@ -364,7 +383,7 @@ class Runner:
                 return {"ok": False, "msg": f"암호를 여러 번 틀려 잠겼습니다. {int(e.seconds)}초 후 다시 시도하세요"}
             except VaultError:
                 return {"ok": False, "msg": "시작 암호가 틀렸습니다"}
-        set_env_value(APP_DIR / ".env", "BOT_MODE", new)
+        set_env_value(ENV_PATH, "BOT_MODE", new)
         self._switch_to = new
         self._switch_evt.set()
         return {"ok": True, "msg": f"{MODE_KO[new]} 모드로 전환합니다"}

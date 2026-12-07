@@ -21,7 +21,15 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 # exe(PyInstaller)로 실행하면 .env 와 data 폴더는 exe 옆에 둔다
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else ROOT
-DATA_DIR = APP_DIR / "data"
+# exe 로 실행하면 설정·키·기록은 프로그램 폴더가 아니라 사용자 폴더(%LOCALAPPDATA%\DaytradeBot)에 둔다.
+# → 설치 파일로 업데이트하거나 exe 를 다른 곳으로 옮겨도 키와 기록이 그대로 남는다
+if getattr(sys, "frozen", False):
+    import os as _os
+    USER_DIR = Path(_os.environ.get("LOCALAPPDATA") or Path.home()) / "DaytradeBot"
+else:
+    USER_DIR = ROOT
+DATA_DIR = USER_DIR / "data"
+ENV_PATH = USER_DIR / ".env"
 USER_SETTINGS_PATH = DATA_DIR / "user_settings.json"
 
 
@@ -352,7 +360,7 @@ def _apply_active_params(s: "Settings") -> bool:
 def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR") -> Settings:
     """market='US' 면 미국 기본값을 깔고, 환경변수는 US_ 접두(예: US_RISK_CAPITAL)를 우선 적용한다."""
     if load_dotenv is not None:
-        load_dotenv(env_file or APP_DIR / ".env", override=False)
+        load_dotenv(env_file or ENV_PATH, override=False)
     s = Settings()
     s.market = market.upper()
     s.apply_market_defaults()

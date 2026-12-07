@@ -99,6 +99,7 @@ class MarketSchedule:
         self.open_t: time = settings.t("market_open")
         self.auction_t: time = settings.t("closing_auction")
         self.close_t: time = settings.t("market_close")
+        self.calendar_note = ""
 
     def apply_calendar(self, regular: dict | None) -> None:
         """토스 장 운영 캘린더의 정규장(regularMarket, KST 표기)을 현지 시각으로 반영 (조기 개장·조기 폐장 대응)."""
@@ -108,14 +109,21 @@ class MarketSchedule:
         self.holiday = False
 
         def local(key):
-            return datetime.fromisoformat(regular[key]).astimezone(self.tz).time().replace(tzinfo=None)
+            dt = datetime.fromisoformat(regular[key])
+            if dt.tzinfo is None:            # 토스 캘린더는 KST 표기. 시간대가 빠져 있으면 KST 로 본다 (PC 시간대와 무관)
+                dt = dt.replace(tzinfo=KST)
+            return dt.astimezone(self.tz).time().replace(tzinfo=None)
         try:
-            self.open_t = local("startTime")
-            self.close_t = local("endTime")
-            self.auction_t = local("singlePriceAuctionStartTime") if regular.get("singlePriceAuctionStartTime") \
-                else self.close_t
+            o, c = local("startTime"), local("endTime")
+            a = local("singlePriceAuctionStartTime") if regular.get("singlePriceAuctionStartTime") else c
         except (KeyError, ValueError, TypeError):
-            pass
+            return
+        # 안전장치: 개장 시각이 기본값과 2시간 넘게 다르면 잘못 읽은 것으로 보고 기본 시간표 유지
+        shift = abs((datetime.combine(date.today(), o) - datetime.combine(date.today(), self.base_open)).total_seconds())
+        if shift > 2 * 3600:
+            self.calendar_note = f"장 운영 정보의 개장 시각({o})이 이상해 기본 시간표를 씁니다"
+            return
+        self.open_t, self.close_t, self.auction_t = o, c, a
 
     def _shift(self, base: time) -> time:
         """설정 시각은 기본 개장 시각 기준. 개장 시각이 바뀌면 같은 만큼 민다."""

@@ -387,7 +387,15 @@ class Engine:
                 self._alert("TOKEN", f"토큰 갱신 실패: {e.code}")
         # 장 운영 시간 (조기개장·지연 대응)
         try:
-            self.schedule.apply_calendar(await self.md.get_market_calendar(market=self.market))
+            cal = await self.md.get_market_calendar(market=self.market)
+            self.schedule.apply_calendar(cal)
+            self.journal.write(self.clock.now(), "calendar", raw=cal, open=str(self.schedule.open_t),
+                               close=str(self.schedule.close_t), note=self.schedule.calendar_note)
+            if self.schedule.calendar_note:
+                self.log("warn", self.schedule.calendar_note)
+            else:
+                self.log("info", f"장 운영 시간 {self.schedule.open_t.strftime('%H:%M')}~"
+                                 f"{self.schedule.close_t.strftime('%H:%M')} ({self.prof.label} 현지)")
             if self.schedule.holiday:
                 self.log("info", "오늘은 휴장일입니다")
         except BrokerError as e:
@@ -398,8 +406,9 @@ class Engine:
             if off is None and isinstance(self.md, TossClient):
                 off = self.md.clock_skew_s
             self.clock_skew = off
-            if off is not None and abs(off) > 1.0:
-                self._alert("CLOCK", f"PC 시계가 {off:+.1f}초 어긋나 있습니다. Windows 시간 동기화를 실행하세요.")
+            # 1분봉 매매에는 몇 초 차이는 영향이 거의 없음. Windows 기본 동기화 오차(1~3초)는 경고하지 않는다
+            if off is not None and abs(off) > 5.0:
+                self._alert("CLOCK", f"PC 시계가 {off:+.1f}초 어긋나 있습니다. Windows 설정 > 시간 및 언어 > 지금 동기화를 눌러 주세요.")
         # 수수료율
         try:
             rate = await self.trading.get_commission_rate(market=self.market)
