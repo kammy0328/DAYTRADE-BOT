@@ -62,10 +62,15 @@ class TelegramControl:
             return body.get("result")
 
     async def reply(self, text: str) -> None:
-        try:
-            await self._api("sendMessage", chat_id=self.chat_id, text=text, disable_web_page_preview=True)
-        except Exception as e:  # noqa: BLE001
-            log.warning("텔레그램 답장 실패 %r", e)
+        for i in range(2):                    # 일시적인 네트워크 지연(12-09 TimeoutError)이면 한 번 더
+            try:
+                await self._api("sendMessage", chat_id=self.chat_id, text=text, disable_web_page_preview=True)
+                return
+            except Exception as e:  # noqa: BLE001
+                if i:
+                    log.warning("텔레그램 답장 실패 %r", e)
+                else:
+                    await asyncio.sleep(2)
 
     async def _skip_backlog(self) -> None:
         """꺼져 있던 동안 쌓인 업데이트는 실행하지 않고 건너뛴다."""

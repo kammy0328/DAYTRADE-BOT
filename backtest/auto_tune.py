@@ -158,18 +158,38 @@ def challenger(market: str) -> dict | None:
     days = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
     if len(days) < 5:
         return None
+    cache = DATA_DIR / f"challenger_{market.lower()}.json"
+
+    def cached():
+        try:
+            c = json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return c if c.get("name") in cands and c.get("name") != act else None
+    full = lambda row: all(d in row for d in days)                     # noqa: E731
+    # 다시 계산하는 중(표가 일부만 찬 상태)에는 반쪽 성적으로 고르지 않고 지난번 결과를 쓴다
+    # (12-09: 다시 계산 도중 지금 전략 줄이 비어 '지금 전략 +0.00%' 와 비교하던 문제)
+    if not full(mat.get(act, {})):
+        return cached()
     best, score = None, float("-inf")
     for name, row in mat.items():
-        if name == act or name not in cands or name in CHALLENGER_SKIP:
+        if name == act or name not in cands or name in CHALLENGER_SKIP or not full(row):
             continue
         v = sum(row.get(d, 0.0) for d in days)
         if v > score:
             best, score = name, v
     if best is None:
-        return None
+        return cached()
     base = sum(mat.get(act, {}).get(d, 0.0) for d in days)
-    return {"name": best, "label": label(best), "params": cands[best], "score": score, "days": len(days),
-            "active": act, "active_label": label(act), "active_score": base}
+    out = {"name": best, "label": label(best), "params": cands[best], "score": score, "days": len(days),
+           "active": act, "active_label": label(act), "active_score": base}
+    done = sum(1 for k in cands if k not in CHALLENGER_SKIP and full(mat.get(k, {})))
+    if done >= len([k for k in cands if k not in CHALLENGER_SKIP]):    # 모든 후보가 다 계산됐을 때만 기억
+        try:
+            cache.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+    return out
 
 
 def label(name: str | None) -> str:

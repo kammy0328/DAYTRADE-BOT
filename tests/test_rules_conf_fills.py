@@ -169,3 +169,18 @@ def test_tuner_hold_waits_while_other_market_busy():
     assert notes == [True, False]
     _hold(lambda: False, notes.append, step=0.0)
     assert notes == [True, False]                                    # 한가하면 바로 지나감, 알림 없음
+
+
+def test_challenger_ignores_half_computed_matrix(tmp_path, monkeypatch):
+    import json as _j
+    import backtest.auto_tune as at
+    monkeypatch.setattr(at, "DATA_DIR", tmp_path)
+    days = [f"2026-11-{d:02d}" for d in range(1, 11)]
+    (tmp_path / "active_params_us.json").write_text(_j.dumps({"pick": "pb_default"}))
+    (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"matrix": {"mom_base": {d: 0.001 for d in days}}}))
+    assert at.challenger("US") is None                       # 지금 전략 줄이 아직 없음 → 고르지 않음
+    (tmp_path / "challenger_us.json").write_text(_j.dumps({"name": "mom_morning", "label": "x", "params": {}}))
+    assert at.challenger("US")["name"] == "mom_morning"     # 지난번 결과
+    mat = {"pb_default": {d: 0.0 for d in days}, "mom_base": {d: 0.001 for d in days}, "mom_wide": {days[0]: 0.5}}
+    (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"matrix": mat}))
+    assert at.challenger("US")["name"] == "mom_base"        # 반쪽짜리 mom_wide 는 빼고
