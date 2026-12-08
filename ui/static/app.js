@@ -125,7 +125,8 @@
       });
       const cl = mkInfo(S.market).cand_label || ((S.cstates[S.market] || {}).cand || {}).label;
       $("#msegC").hidden = !candOn(S.market);
-      $("#msegC").title = cl ? `후보 전략 페이퍼: ${cl} · 지금 전략 페이퍼와 같은 시세·같은 금액으로 나란히` : "";
+      const cu = (S.cstates[S.market] || {}).entry_until;
+      $("#msegC").title = cl ? `후보 전략 페이퍼: ${cl}${cu ? ` · 신규 매수는 ${cu}(현지)까지` : ""} · 지금 전략 페이퍼와 같은 시세·같은 금액으로 나란히` : "";
       const ps = S.pstates[S.market];
       $("#msegP").title = paperOn(S.market)
         ? `${mkName(S.market)} 페이퍼 · 항상 자동 매매, 가상 운용 금액은 실거래와 따로`
@@ -217,6 +218,8 @@
     if (halted) notes.push("자동 매매가 정지 상태입니다. 손익 아래 '자동매매 시작'을 누르면 매수를 시작합니다.");
     if (s.risk.auto_hold) notes.push(s.risk.auto_hold);
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
+    if (s.risk.event_factor < 1 && s.risk.event_reason) notes.push(`경제 일정: 지금 매수 수량 절반 (${s.risk.event_reason})`);
+    if (s.risk.vol_factor < 1 && s.risk.vol_reason) notes.push(`변동성 큰 동안 매수 수량 절반: ${s.risk.vol_reason}`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
     if (s.risk.slow_reason) notes.push(s.risk.slow_reason);
     renderCapTip(s);
@@ -1658,7 +1661,7 @@
     if (!cb) {
       cb = document.createElement("button");
       cb.dataset.m = "COIN"; cb.setAttribute("role", "tab");
-      cb.innerHTML = "<span>코인</span><small></small>";
+      cb.innerHTML = '<i class="live on"></i><span>코인</span><small></small>';
       cb.title = "비트코인 김치프리미엄 · 김프 헤지 페이퍼";
       cb.addEventListener("click", () => showView("coin"));
     }
@@ -1700,26 +1703,31 @@
       const lv = b.querySelector(".live");
       lv.classList.toggle("on", !haltedM); lv.classList.toggle("open", !haltedM && open);
       const run = b.querySelector(".run");
-      const paperHere = isP || (st && st.mode === "paper" && Object.values(S.states || {}).some((x) => x && x.mode === "live"));
-      run.textContent = paperHere ? (k.endsWith("_C") ? "후보" : "페이퍼") : haltedM ? "꺼짐" : ""; run.hidden = !(haltedM || paperHere);
+      // 지금 보고 있는 쪽을 항상 글자로: 실거래 · 페이퍼 · 후보 (실거래가 꺼져 있으면 '실거래 꺼짐')
+      const kind = k.endsWith("_C") ? "후보" : k.endsWith("_P") ? "페이퍼"
+        : st && st.mode === "live" ? "실거래" : st && st.mode === "demo" ? "데모" : "페이퍼";
+      run.textContent = !isP && haltedM ? `${kind} 꺼짐` : kind; run.hidden = false;
       b.classList.toggle("closed-mkt", !open);
       b.setAttribute("aria-label", `${m.label}${isP ? " 페이퍼" : ""} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`);
       b.title = `${m.label}${isP ? " 페이퍼" : ""} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
     }
-    box.appendChild(cb);                    // 코인·장기 탭은 항상 맨 뒤
     let hb = box.querySelector('button[data-m="HOLD"]');
     if (!hb) {
       hb = document.createElement("button");
       hb.dataset.m = "HOLD"; hb.setAttribute("role", "tab");
-      hb.innerHTML = "<span>장기 투자</span><small></small>";
+      hb.innerHTML = '<i class="live"></i><span>장기 투자</span><small></small>';
       hb.title = "장기 투자 · 대기 자금 모으기 (단타와 따로 집계)";
       hb.addEventListener("click", () => showView("hold"));
     }
     hb.classList.toggle("on", S.view === "hold");
     hb.setAttribute("aria-selected", S.view === "hold");
     const sv0 = svState();
-    hb.querySelector("small").textContent = sv0 && sv0.on ? (sv0.shares ? `${sv0.shares}주` : "켜짐") : "";
-    box.appendChild(hb);
+    // 다른 탭과 같은 모양: 켜져 있으면 초록 점, 작은 글씨는 숫자(모은 주식 수)만
+    hb.querySelector(".live").classList.toggle("on", !!(sv0 && sv0.on));
+    hb.querySelector("small").textContent = sv0 && sv0.shares ? `${sv0.shares}주` : "";
+    hb.title = `장기 투자 · ${sv0 && sv0.on ? "모으기 켜짐" : "모으기 꺼짐"} (단타와 따로 집계)`;
+    // 코인·장기 탭은 항상 맨 뒤. 이미 그 자리면 다시 붙이지 않는다 (다시 붙이면 마우스를 올린 상태가 풀려 깜빡임)
+    if (hb.previousElementSibling !== cb || box.lastElementChild !== hb) { box.appendChild(cb); box.appendChild(hb); }
     if (document.activeElement && box.contains(document.activeElement) && !document.activeElement.classList.contains("on")) document.activeElement.blur();
     movePill(false);
   }
@@ -2036,6 +2044,12 @@
       g.innerHTML = `<span class="${cls(Math.round(a.gain))}">투자로 ${sWon(a.gain)} (${pct(a.twr)})</span><small>${sd} 시작 이후${ddTxt}</small>`;
       const t = new Date(a.at * 1000);
       const hm = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+      const pt = a.parts || {};
+      const named = [["봇 실현", pt.bot], ["보유 주식", pt.stock], ["환율", pt.fx], ["수수료 등", pt.other], ["이전 기록", pt.earlier]]
+        .filter(([, v]) => v && Math.abs(v) >= 1).map(([k, v]) => `${k} ${sWon(v)}`);
+      g.title = "투자로 불어난 돈 나누기: " + (named.join(" · ") || "아직 없음")
+        + "\n실제 토스 계좌만 셉니다. 페이퍼·후보·코인 가상 매매 손익은 들어가지 않습니다.";
+      if (named.length) g.insertAdjacentHTML("beforeend", `<small class="as-parts">${escapeHtml(named.join(" · "))}</small>`);
       const parts = [`시작 ${manW(a.start_total)}`];
       if (Math.abs(a.flow) >= 1) parts.push(`입출금 ${a.flow > 0 ? "+" : ""}${manW(a.flow)} (추정, 수익에서 뺌)`);
       parts.push(`${hm} 기준`);
@@ -2160,6 +2174,11 @@
   });
   function renderTimes(t) {
     const v = (t || {})[ttMarket];
+    const sl = ((D.data || {}).slip || {})[ttMarket];
+    const st = sl && sl.stats ? Object.entries(sl.stats).sort() : [];
+    $("#ttSlip").innerHTML = st.length ? "실거래 매수 체결 불리함 (최근 20거래일): " + st.map(([b, x]) =>
+      `<span class="${(sl.strict || []).includes(b) ? "bad" : ""}">${b} ${x.avg.toFixed(1)}틱·${x.n}회${(sl.strict || []).includes(b) ? " → 조건 좁힘" : ""}</span>`).join(" · ")
+      : "실거래 매수가 쌓이면 시간대별 체결 불리함을 보고, 평균 2틱 이상 나쁜 시간대(8회 이상)는 진입 조건을 좁힙니다";
     const cell = (c) => (!c ? "<span>-</span>" : `<span>${c.n}회 · ${Math.round(c.win * 100)}% · <b class="${cls(c.avg)}">${pct(c.avg)}</b>`
       + `<i style="width:${Math.min(60, Math.abs(c.sum) * 1500)}px;background:${c.sum >= 0 ? "#ff5c5c" : "#4f8cff"}"></i></span>`);
     const rows = v && ((v.hours || []).length || (v.weekdays || []).length) ? [...(v.hours || []), { k: "—" }, ...(v.weekdays || [])] : [];
@@ -2190,7 +2209,11 @@
       (ev.upcoming || []).forEach((u) => list.push({ m, ...u }));
       if (t && t.stale) stale = true;
       const c = ev.check;
-      if (c) checks.push(`${mkLabel(m)} 리플레이 검증: 일정 있는 ${c.days}일 · 규칙 켬 <b class="${cls(c.on)}">${pct(c.on)}</b> vs 끔 <b class="${cls(c.off)}">${pct(c.off)}</b> → ${escapeHtml(c.verdict)}`);
+      if (c) {
+        const ms = Object.values(c.modes || {}).map((x) => `${escapeHtml(x.label)} <b class="${cls(x.sum)}">${pct(x.sum)}</b>`).join(" · ");
+        checks.push(`${mkLabel(m)} 리플레이 · 일정 있는 ${c.days}일: ${ms || `켬 ${pct(c.on)} vs 끔 ${pct(c.off)}`} → 가장 나은 방식: <b>${escapeHtml(c.best_label || c.verdict)}</b>`);
+      }
+      if (t && t.mode_label && (t.names || []).length) checks.push(`${mkLabel(m)} 오늘 적용: ${escapeHtml(t.mode_label)}`);
     });
     list.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.m.localeCompare(b.m)));
     $("#evCheck").innerHTML = checks.map((x) => `<span>${x}</span>`).join("") || '<span class="muted">자동 판단 표가 다시 계산되면 규칙 켬·끔을 같은 날들로 비교합니다</span>';

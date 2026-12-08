@@ -558,32 +558,28 @@ class Engine:
     # ------------------------------------------------------------------ 장전 준비
     # ------------------------------------------------------------------ 경제 일정 · 자주 진 종목
     def _apply_events(self) -> None:
-        """경제 일정: 미국 CPI·고용·FOMC, 국내 금통위·동시만기 날 매수 수량 절반, FOMC 는 발표 전 신규 매수 중단·보유 정리.
-        자동 판단 리플레이에도 똑같이 들어간다 (규칙을 끈 후보와 비교해 검증)."""
-        self.risk.event_factor, self.risk.event_reason, self.risk.event_no_entry = 1.0, "", None
+        """경제 일정: 미국 CPI·고용·FOMC, 국내 금통위·동시만기. 방식(risk.event_mode)에 따라 하루 종일 수량 절반 ·
+        발표 직후 30분 신규 매수 쉼 · 발표 직후 60분 수량 절반. FOMC 는 발표 전 신규 매수 중단·보유 정리.
+        자동 판단 리플레이에도 똑같이 들어가고, 방식별 후보를 같이 돌려 어느 쪽이 나은지 비교한다."""
+        from core.econ import MODES, events, rules_for
+        self.risk.event_rules, self.risk.event_reason = [], ""
         self.events_today = None
         self._event_flattened = False
-        from core.econ import events
         ev = events(self.clock.now().astimezone(self.tz).date(), self.market)
         on = bool(getattr(self.s.risk, "event_rules", True))
-        ev["rules_on"] = on
+        mode = getattr(self.s.risk, "event_mode", "day_half") if on else "off"
+        ev["rules_on"], ev["mode"], ev["mode_label"] = on, mode, MODES.get(mode, mode)
         self.events_today = ev
-        if on and ev["size_factor"] < 1.0:
-            self.risk.event_factor = ev["size_factor"]
-            self.risk.event_reason = " · ".join(n for n in ev["names"] if n not in ("옵션 만기", "월간 옵션 만기")
-                                                and "위칭" not in n)
-        if on and ev["no_entry_after"]:
-            self.risk.event_no_entry = (self.tz, ev["no_entry_after"],
-                                        f"FOMC 발표 전 신규 매수 중단 ({ev['no_entry_after'].strftime('%H:%M')} ET 부터)")
-        if not on:
+        self.risk.event_rules = rules_for(ev, mode, self.tz)
+        if self.risk.event_rules:
+            self.risk.event_reason = self.risk.event_rules[0]["reason"]
+        if mode == "off":
             ev["flatten_at"] = None
         if ev["names"] and self.interactive and not self.shadow:
-            rule = ""
-            if on and ev["size_factor"] < 1:
-                rule = " → 매수 수량 절반"
-            if on and ev["flatten_at"]:
+            rule = "" if not self.risk.event_rules else f" → {MODES.get(mode, mode)}"
+            if ev["flatten_at"]:
                 rule += f", {ev['no_entry_after'].strftime('%H:%M')} 부터 신규 매수 없음, {ev['flatten_at'].strftime('%H:%M')} 보유 정리"
-            if not on:
+            if mode == "off":
                 rule = " (규칙 꺼짐)"
             self.log("info", f"오늘 경제 일정: {' · '.join(ev['names'])}{rule}", "schedule")
         if ev["stale"] and self.interactive and not self.shadow:
@@ -646,7 +642,23 @@ class Engine:
         self.log("info", f"{st[sym].get('name', sym)} 자동 제외를 풀었습니다", "scanner")
         return {"ok": True}
 
+    def _load_strict(self) -> None:
+        """체결이 나쁜 시간대(실거래 기록으로 장 마감 뒤 정함)를 불러와 그 시간대만 진입 조건을 좁힌다. 실거래만."""
+        self.om.odd_alert = self.mode == "live" and not self.shadow and self.interactive
+        if not self.om.odd_alert:
+            self.om.strict_buckets = set()
+            return
+        from config.settings import DATA_DIR as _DD
+        try:
+            body = json.loads((_DD / f"entry_slip_{self.market.lower()}.json").read_text(encoding="utf-8"))
+            self.om.strict_buckets = set(body.get("strict") or [])
+        except (OSError, ValueError):
+            self.om.strict_buckets = set()
+        if self.om.strict_buckets:
+            self.log("info", "체결이 나쁜 시간대라 진입 조건을 좁힙니다: " + ", ".join(sorted(self.om.strict_buckets)), "risk")
+
     async def _preopen_tasks(self, initial: bool = False) -> None:
+        self._guard("체결 시간대", self._load_strict)
         self._guard("경제 일정", self._apply_events)
         self._guard("자주 진 종목", self._refresh_autoblock)
         # 토큰: 장중(약 7시간)에 만료되지 않도록 장 시작 전에 미리 갱신
@@ -1576,9 +1588,9 @@ class Engine:
         ev = getattr(self, "events_today", None)
         if ev and ev.get("names"):
             rule = []
-            if ev["size_factor"] < 1:
-                rule.append("매수 수량 절반")
-            if ev.get("no_entry_after"):
+            if ev["size_factor"] < 1 and ev.get("mode") != "off":
+                rule.append(ev.get("mode_label") or "매수 수량 절반")
+            if ev.get("no_entry_after") and ev.get("mode") != "off":
                 rule.append(f"{ev['no_entry_after'].strftime('%H:%M')} ET 부터 신규 매수 없음 · {ev['flatten_at'].strftime('%H:%M')} 보유 정리")
             lines.append(f"경제 일정: {' · '.join(ev['names'])}" + (f" → {', '.join(rule)}" if rule else ""))
         if ev and ev.get("stale"):
@@ -1673,10 +1685,25 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             log.debug("지수 분봉 캐시 실패: %r", e)
 
+    def _update_vol(self) -> None:
+        """변동성 큰 동안 수량 절반 (risk.vol_scale 후보): 지수 1분 변동성(최근 30분)이 기준을 넘으면 0.5."""
+        if not getattr(self.s.risk, "vol_scale", False):
+            self.risk.vol_factor, self.risk.vol_reason = 1.0, ""
+            return
+        v = self.regime.intraday_vol()
+        hi = v is not None and v > self.s.risk.vol_cap
+        f = 0.5 if hi else 1.0
+        if f != getattr(self.risk, "vol_factor", 1.0) and self.interactive:
+            vt = f"{v * 100:.3f}%" if v is not None else "자료 없음"
+            self.log("info", f"지수 1분 변동성 {vt} {'> 기준 → 매수 수량 절반' if hi else '→ 평소 수량'}", "risk")
+        self.risk.vol_factor = f
+        self.risk.vol_reason = f"지수 1분 변동성 {v * 100:.3f}% (기준 {self.s.risk.vol_cap * 100:.2f}%)" if hi else ""
+
     async def _regime_step(self) -> None:
         """시장 필터 갱신 + 잠금 변화 처리(인버스 정리) + 인버스 보유 진입. 실거래·백테스트 공용."""
         was = self.regime.lock_reason
         await self.regime.update()
+        self._guard("변동성 수량 조절", self._update_vol)
         if self.regime.lock_reason != was:
             # 잠금 이유의 숫자(등락률·봉 수)는 매분 바뀌므로, 잠김·해제나 이유의 종류가 바뀔 때만 기록 (로그 도배 방지)
             if _reason_kind(self.regime.lock_reason) != _reason_kind(was):
@@ -2476,6 +2503,7 @@ class Engine:
         snap = {
             "mode": self.mode, "market": self.market, "market_label": self.prof.label, "shadow": self.shadow,
             "variant": self.variant, "cand": self.cand,
+            "entry_until": self.s.strategy.entry_window_end or self.s.schedule.entry_cutoff,
             "autoblock": getattr(self, "autoblock_view", []), "events": self._events_view(),
             "currency": self.prof.currency, "decimals": self.prof.decimals,
             "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,

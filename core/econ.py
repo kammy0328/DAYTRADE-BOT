@@ -103,31 +103,60 @@ def events(day: date, market: str = "US") -> dict:
     s = _sets()
     names: list[str] = []
     big = False
-    no_entry = flatten = None
+    no_entry = flatten = anchor = None      # anchor: 변동이 몰리는 시각 (현지) — '발표 직후만' 규칙의 기준
     if market == "US":
         if k in s["fomc"]:
             names.append("FOMC 금리 결정 (14:00 ET)")
             big, no_entry, flatten = True, FOMC_NO_ENTRY, FOMC_FLATTEN
         if k in s["cpi"]:
             names.append("소비자물가(CPI) 발표 (08:30 ET)")
-            big = True
+            big, anchor = True, time(9, 30)               # 개장 전 발표 → 개장 직후에 반영
         if k in s["nfp"]:
             names.append("고용보고서 발표 (08:30 ET)")
-            big = True
+            big, anchor = True, time(9, 30)
         if day == _nth_weekday(day.year, day.month, 4, 3):
             names.append("쿼드러플 위칭 (분기 옵션·선물 만기)" if day.month in (3, 6, 9, 12) else "월간 옵션 만기")
     else:
         if k in s["bok"]:
             names.append("금통위 기준금리 결정 (오전)")
-            big = True
+            big, anchor = True, time(10, 0)               # 결정 발표 무렵
         if day == _nth_weekday(day.year, day.month, 3, 2):
             if day.month in (3, 6, 9, 12):
                 names.append("선물·옵션 동시만기")
-                big = True
+                big, anchor = True, anchor or time(9, 0)
             else:
                 names.append("옵션 만기")
+    if big and anchor is None and flatten is not None:
+        anchor = time(9, 30)
     return {"day": k, "market": market, "names": names, "size_factor": SIZE_FACTOR if big else 1.0,
-            "no_entry_after": no_entry, "flatten_at": flatten, "stale": day > covered_until(market)}
+            "no_entry_after": no_entry, "flatten_at": flatten, "anchor": anchor, "stale": day > covered_until(market)}
+
+
+MODES = {"day_half": "하루 종일 수량 절반", "open_skip": "발표 직후 30분 신규 매수 쉼", "open_half": "발표 직후 60분 수량 절반",
+         "off": "규칙 끔"}
+
+
+def rules_for(ev: dict, mode: str, tz) -> list[dict]:
+    """그날 일정 + 규칙 방식 → 리스크 관리자가 쓰는 시간 창 목록. FOMC 발표 전 중단은 끔이 아니면 항상."""
+    from datetime import datetime as _dt
+    if mode == "off" or ev["size_factor"] >= 1.0:
+        return []
+    reason = " · ".join(n for n in ev["names"] if "만기" not in n or "동시" in n)
+    out = []
+    a = ev.get("anchor")
+
+    def plus(t, mins):
+        return (_dt.combine(date(2000, 1, 1), t) + timedelta(minutes=mins)).time()
+    if mode == "open_skip" and a:
+        out.append({"kind": "block", "tz": tz, "start": a, "end": plus(a, 30), "reason": f"{reason}: 발표 직후 30분 신규 매수 쉼"})
+    elif mode == "open_half" and a:
+        out.append({"kind": "half", "tz": tz, "start": a, "end": plus(a, 60), "reason": reason})
+    elif mode == "day_half" or not a:
+        out.append({"kind": "half", "tz": tz, "start": None, "end": None, "reason": reason})
+    if ev.get("no_entry_after"):
+        out.append({"kind": "block", "tz": tz, "start": ev["no_entry_after"], "end": None,
+                    "reason": f"FOMC 발표 전 신규 매수 중단 ({ev['no_entry_after'].strftime('%H:%M')} ET 부터)"})
+    return out
 
 
 def upcoming(day: date, n_days: int = 7, market: str = "US") -> list[dict]:
@@ -238,13 +267,20 @@ async def refresh(force: bool = False) -> dict:
             "nfp": len(f.get("nfp", []))}
 
 
+VARIANTS = {"mom_base": "day_half", "ev_off": "off", "ev_open_skip": "open_skip", "ev_open_half": "open_half"}
+
+
 def event_check(market: str, matrix: dict) -> dict | None:
-    """리플레이 성적표에서 일정 있는 날만 골라 기본 전략(규칙 켬) vs '경제 일정 규칙 끔' 비교."""
-    on, off = matrix.get("mom_base") or {}, matrix.get("ev_off") or {}
-    days = [d for d in sorted(set(on) & set(off)) if events(date.fromisoformat(d), market)["size_factor"] < 1]
+    """리플레이 성적표에서 일정 있는 날만 골라 규칙 방식별(하루 절반·발표 직후 쉼·직후 절반·끔) 합계 비교."""
+    rows = {mode: matrix.get(k) or {} for k, mode in VARIANTS.items()}
+    common = set(rows["day_half"]) & set(rows["off"])
+    days = [d for d in sorted(common) if events(date.fromisoformat(d), market)["size_factor"] < 1]
     if not days:
         return None
-    a, b = sum(on[d] for d in days), sum(off[d] for d in days)
-    return {"days": len(days), "on": a, "off": b, "diff": a - b,
+    sums = {mode: sum(r[d] for d in days) for mode, r in rows.items() if all(d in r for d in days)}
+    a, b = sums["day_half"], sums["off"]
+    best = max(sums, key=sums.get)
+    return {"days": len(days), "on": a, "off": b, "diff": a - b, "modes": {m: {"label": MODES[m], "sum": v} for m, v in sums.items()},
+            "best": best, "best_label": MODES[best],
             "verdict": "규칙이 도움" if a - b > 0.001 else "규칙이 손해" if a - b < -0.001 else "차이 거의 없음",
             "list": days[-10:]}

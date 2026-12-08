@@ -75,10 +75,12 @@ def test_risk_event_factor_and_no_entry(settings, clock):
     r = RiskManager(settings, Portfolio(settings), clock)
     r.armed = True
     q = r.size(10_000, 9_800, 1e9)
-    r.event_factor = 0.5
+    r.event_rules = [{"kind": "half", "tz": KST, "start": None, "end": None, "reason": "CPI"}]
     assert r.size(10_000, 9_800, 1e9) == max(1, q // 2)
-    r.event_no_entry = (KST, time(9, 0), "FOMC 발표 전 신규 매수 중단")     # clock 은 10:00 KST
-    assert r.entry_block("A", Phase.TRADING, False) == "FOMC 발표 전 신규 매수 중단"
+    r.event_rules.append({"kind": "block", "tz": KST, "start": time(9, 0), "end": None, "reason": "FOMC 발표 전 신규 매수 중단"})
+    assert r.entry_block("A", Phase.TRADING, False) == "FOMC 발표 전 신규 매수 중단"     # clock 은 10:00 KST
+    r.event_rules = [{"kind": "half", "tz": KST, "start": time(9, 0), "end": time(9, 30), "reason": "x"}]
+    assert r.event_factor_now() == 1.0                                                     # 창 밖
 
 
 @pytest.fixture

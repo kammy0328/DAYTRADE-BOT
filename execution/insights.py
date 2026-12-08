@@ -309,3 +309,44 @@ def bar_gaps(journal_file: Path, trades: list[dict]) -> dict:
         if miss:
             bad.append({"symbol": sym, "missing": miss})
     return {"checked": checked, "missing": missing, "symbols": sorted(bad, key=lambda x: -x["missing"])[:5]}
+
+
+# ---------------------------------------------------------------------- 시간대별 체결 품질
+STRICT_MIN_N = 8          # 최근 20거래일 그 시간대 실거래 매수 체결이 이만큼 이상이고
+STRICT_TICKS = 2.0        # 판단 가격보다 평균 이만큼(틱) 이상 불리하면 그 시간대는 진입 조건을 좁힌다
+
+
+def entry_slip_day(journal_file: Path, tz) -> dict[str, list]:
+    """그날 실거래 매수 체결의 불리함(틱)을 현지 30분 단위로: {"09:00": [건수, 틱 합]}."""
+    out: dict[str, list] = {}
+    try:
+        fh = open(journal_file, encoding="utf-8")
+    except OSError:
+        return out
+    with fh:
+        for line in fh:
+            if '"k": "fill"' not in line or '"ENTRY"' not in line:
+                continue
+            try:
+                r = json.loads(line)
+                t = datetime.fromisoformat(r["t"]).astimezone(tz)
+                ticks = float(r["ticks"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            b = f"{t.hour:02d}:{0 if t.minute < 30 else 30:02d}"
+            c = out.setdefault(b, [0, 0.0])
+            c[0] += 1
+            c[1] += ticks
+    return out
+
+
+def strict_buckets(days: dict[str, dict], last_n: int = 20) -> tuple[list[str], dict]:
+    """최근 n거래일 합계로 체결이 나쁜 시간대 목록과 시간대별 평균."""
+    agg: dict[str, list] = {}
+    for d in sorted(days)[-last_n:]:
+        for b, (n, s) in days[d].items():
+            a = agg.setdefault(b, [0, 0.0])
+            a[0] += n
+            a[1] += s
+    stats = {b: {"n": n, "avg": s / n} for b, (n, s) in agg.items() if n}
+    return sorted(b for b, v in stats.items() if v["n"] >= STRICT_MIN_N and v["avg"] >= STRICT_TICKS), stats

@@ -156,6 +156,20 @@ class RegimeFilter:
                 return f"{st.symbol} 5분봉 {self.r.ma_period_5m}이평 {st.below_count}봉 하회"
         return ""
 
+    def intraday_vol(self, n: int = 30) -> float | None:
+        """지수(또는 대용 ETF) 1분 종가 수익률의 표준편차, 최근 n분 중 가장 큰 지수 값. 자료가 모자라면 None."""
+        import math
+        best = None
+        for st in self.indices.values():
+            px = [p for p in (st.spark1 or [])[-(n + 1):] if p and p > 0]
+            if len(px) < 11:
+                continue
+            r = [math.log(b / a) for a, b in zip(px, px[1:])]
+            m = sum(r) / len(r)
+            v = (sum((x - m) ** 2 for x in r) / max(1, len(r) - 1)) ** 0.5
+            best = v if best is None else max(best, v)
+        return best
+
     def strong(self) -> str:
         """상승장: 지수가 모두 당일 bull_min_up 이상 오르고 5분봉이 20이평 위에 bull_above_bars 봉 넘게 머묾. 아니면 빈 문자열."""
         r = self.r

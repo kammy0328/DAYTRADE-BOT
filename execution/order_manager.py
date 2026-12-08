@@ -37,6 +37,11 @@ class _Fills:
         self.tax = 0.0
 
 
+ODD_TICKS = 3        # 판단 가격보다 이만큼(틱) 이상 불리하고
+ODD_BPS = 30         # 0.3% 이상이면 이상 체결 알림 (실거래만)
+STALL_S = 90         # 부분 체결 뒤 이만큼(초) 잔량이 안 채워지면 알림
+
+
 class OrderManager:
     def __init__(self, settings, broker: TradingClient, portfolio: Portfolio, risk: RiskManager, clock,
                  db=None, events=None, last_price: Callable[[str], float | None] | None = None,
@@ -66,6 +71,11 @@ class OrderManager:
         self.get_book = None                        # async (symbol) -> {"ask","bid"} | None (실시간 모드만)
         self.journal = None                         # 연구 일지 (storage/journal.py)
         self.spread_skips = 0
+        # 체결 품질: 체결이 나쁜 시간대(현지 30분 단위)는 진입 조건을 좁힌다 (엔진이 실거래 기록으로 정함)
+        self.strict_buckets: set[str] = set()
+        self.odd_alert = False            # 실거래만: 이상 체결·부분 체결 정체 알림
+        self._last_fill_at: dict[str, object] = {}
+        self._odd_sent: set[str] = set()
         self.on_position_closed = None              # callback(symbol)
         self.on_entry_filled = None                 # callback(symbol, position)
         self.on_exit_filled = None                  # callback(symbol)
@@ -111,12 +121,16 @@ class OrderManager:
             if book:
                 ask, bid = book["ask"], book["bid"]
                 mid = (ask + bid) / 2
-                if mid > 0 and (ask - bid) / mid > self.ex.max_spread_pct:
+                now_l = self.clock.now()
+                strict = f"{now_l.hour:02d}:{0 if now_l.minute < 30 else 30:02d}" in self.strict_buckets
+                max_spread = self.ex.max_spread_pct * (0.5 if strict else 1.0)
+                if mid > 0 and (ask - bid) / mid > max_spread:
                     self.spread_skips += 1
                     self._j("skip", s=sym, why="spread", ask=ask, bid=bid, sig=sig.price, last=last)
-                    self._log("info", f"{self.name_of(sym)} 호가 차이 {(ask - bid) / mid * 100:.2f}% 로 넓어 진입 안 함")
+                    self._log("info", f"{self.name_of(sym)} 호가 차이 {(ask - bid) / mid * 100:.2f}% 로 넓어 진입 안 함"
+                              + (" (체결이 나쁜 시간대라 기준을 절반으로)" if strict else ""))
                     return None
-                cap = sig.price * (1 + self.s.strategy.max_vwap_extension / 3)
+                cap = sig.price * (1 + self.s.strategy.max_vwap_extension / (6 if strict else 3))
                 if ask > cap:
                     self._j("skip", s=sym, why="ask_above_cap", ask=ask, bid=bid, sig=sig.price, cap=cap)
                     self._log("info", f"{self.name_of(sym)} 매도호가 {fmt_px(sym, ask)} 가 신호가보다 너무 높아 진입 안 함")
@@ -336,6 +350,7 @@ class OrderManager:
         if dq <= 0:
             return
         now = self.clock.now()
+        self._last_fill_at[o.client_id] = now
         prev_avg_amt = o.avg_fill_price * o.filled_qty
         o.filled_qty += dq
         o.avg_fill_price = (prev_avg_amt + price * dq) / o.filled_qty
@@ -464,10 +479,15 @@ class OrderManager:
         t = tick_size(ref, self.sec_type(o.symbol)) or 1
         self._j("fill", s=o.symbol, purpose=o.purpose.value, px=price, ref=ref, qty=dq, ticks=diff / t,
                 bps=diff / ref * 1e4, otype=o.order_type.value, reason=o.exit_reason.value if o.exit_reason else None)
+        ticks, bps = diff / t, diff / ref * 1e4
+        if self.odd_alert and ticks >= ODD_TICKS and bps >= ODD_BPS and o.client_id not in self._odd_sent and self.on_alert:
+            self._odd_sent.add(o.client_id)
+            self.on_alert("ODD_FILL", f"이상 체결: {self.name_of(o.symbol)} {'매수' if o.purpose == Purpose.ENTRY else '매도'} 체결가가 "
+                                      f"판단 가격보다 {ticks:.0f}틱 ({bps / 100:.2f}%) 불리합니다 ({fmt_px(o.symbol, ref)} → {fmt_px(o.symbol, price)})")
         if not self.on_slippage:
             return
         try:
-            self.on_slippage(o.purpose.value, diff / t, diff / ref * 1e4, dq)
+            self.on_slippage(o.purpose.value, ticks, bps, dq)
         except Exception:  # noqa: BLE001
             pass
 
@@ -478,6 +498,13 @@ class OrderManager:
                 continue
             age = (now - (o.last_action_at or o.created_at)).total_seconds()
             total_age = (now - o.created_at).total_seconds()
+            lf = self._last_fill_at.get(o.client_id)
+            if (self.odd_alert and lf is not None and o.filled_qty > 0 and o.remaining > 0 and self.on_alert
+                    and (now - lf).total_seconds() >= STALL_S and ("stall:" + o.client_id) not in self._odd_sent):
+                self._odd_sent.add("stall:" + o.client_id)
+                self.on_alert("STALL", f"부분 체결 정체: {self.name_of(o.symbol)} {'매수' if o.purpose == Purpose.ENTRY else '매도'} "
+                                       f"{o.filled_qty}주 체결 뒤 {int((now - lf).total_seconds())}초째 남은 {o.remaining}주가 안 채워집니다 "
+                                       "(정정·취소 규칙은 그대로 진행)")
             try:
                 if o.purpose == Purpose.ENTRY:
                     if total_age >= self.ex.entry_cancel_after_s:

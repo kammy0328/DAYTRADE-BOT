@@ -97,21 +97,28 @@ def bot_net_between(engines: dict, t0: float, t1: float, fx: float | None) -> fl
     return total
 
 
-def split_change(prev: dict, cur: dict, bot_net: float) -> tuple[float, float]:
-    """두 기준점 사이 자산 변화를 (투자 손익, 입출금 추정) 으로 나눈다."""
-    gain = bot_net
+def split_parts(prev: dict, cur: dict, bot_net: float) -> tuple[dict, float]:
+    """두 기준점 사이 투자 손익을 나눠서: 보유 주식 가격(stock) · 달러 현금 환율(fx) · 봇 실거래 실현(bot) ·
+    설명 안 되는 작은 나머지(other, 수수료·반올림). 큰 나머지는 입출금(flow)."""
+    stock = 0.0
     for k, (q1, p1, a1) in cur["holds"].items():
         q0, p0, _ = prev["holds"].get(k, (0.0, p1, a1))
         keep = min(q0, q1)
-        gain += keep * (p1 - p0)
+        stock += keep * (p1 - p0)
         if q1 > q0:                                  # 새로 산 몫: 산 값(평균단가 근사)에서 지금까지
-            gain += (q1 - q0) * (p1 - a1)
-    if prev.get("fx") and cur.get("fx"):
-        gain += prev.get("usd", 0.0) * (cur["fx"] - prev["fx"])
-    flow = (cur["total"] - prev["total"]) - gain
+            stock += (q1 - q0) * (p1 - a1)
+    fx = prev.get("usd", 0.0) * (cur["fx"] - prev["fx"]) if prev.get("fx") and cur.get("fx") else 0.0
+    parts = {"stock": stock, "fx": fx, "bot": bot_net, "other": 0.0}
+    flow = (cur["total"] - prev["total"]) - (stock + fx + bot_net)
     if abs(flow) < max(NOISE_MIN, abs(prev["total"]) * NOISE_PCT):
-        gain, flow = gain + flow, 0.0
-    return gain, flow
+        parts["other"], flow = flow, 0.0
+    return parts, flow
+
+
+def split_change(prev: dict, cur: dict, bot_net: float) -> tuple[float, float]:
+    """두 기준점 사이 자산 변화를 (투자 손익, 입출금 추정) 으로 나눈다."""
+    parts, flow = split_parts(prev, cur, bot_net)
+    return sum(parts.values()), flow
 
 
 class AssetTracker:
@@ -150,7 +157,11 @@ class AssetTracker:
             log.info("전체 자산 기록 시작: %s원", f"{cur['total']:,.0f}")
         else:
             net = bot_net_between(engines, last["t"], cur["t"], cur.get("fx"))
-            gain, flow = split_change(last, cur, net)
+            parts, flow = split_parts(last, cur, net)
+            gain = sum(parts.values())
+            acc = self.st.setdefault("parts", {"stock": 0.0, "fx": 0.0, "bot": 0.0, "other": 0.0})
+            for k, v in parts.items():
+                acc[k] = acc.get(k, 0.0) + v
             if last["total"] > 0:
                 self.st["twr"] = (1 + self.st["twr"]) * (1 + gain / last["total"]) - 1
             self.st["gain"] += gain
@@ -193,6 +204,7 @@ class AssetTracker:
         return {"ready": True, "now": self.now_view, "start_day": _day(st["start"]["t"]), "start_total": st["start"]["total"],
                 "total": last["total"], "at": last["t"], "gain": st["gain"], "flow": st["flow"], "twr": st["twr"],
                 "principal": st["start"]["total"] + st["flow"],
+                "parts": {**(st.get("parts") or {}), "earlier": st["gain"] - sum((st.get("parts") or {}).values())},
                 "dd": (1 + st["twr"]) / max(float(st.get("peak") or 1.0), 1 + st["twr"]) - 1,
                 "flows": st["flows"][-5:][::-1],
                 "days": [[d, v["total"], v["principal"]] for d, v in sorted(st["days"].items())]}

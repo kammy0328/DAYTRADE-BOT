@@ -160,9 +160,8 @@ class RiskManager:
             return self.pause_reason
         if phase != Phase.TRADING:
             return f"진입 불가 시간 ({phase.label})"
-        ev = getattr(self, "event_no_entry", None)        # 경제 일정 (예: FOMC 발표 30분 전부터)
-        if ev and now.astimezone(ev[0]).time() >= ev[1]:
-            return ev[2]
+        for w in self._windows(now, "block"):            # 경제 일정 (예: FOMC 발표 30분 전부터, 발표 직후 30분)
+            return w["reason"]
         if self.r.daily_profit_lock_pct > 0 and self.pf.daily_pnl() >= self.r.daily_profit_lock_pct * self.capital:
             return "당일 목표 수익 달성 (신규 진입 중단)"
         if symbol in self.pf.positions:
@@ -176,6 +175,21 @@ class RiskManager:
         if self.entries_today.get(symbol, 0) >= lim:
             return f"당일 진입 {lim}회 소진"
         return ""
+
+    # ------------------------------------------------------------------ 경제 일정 규칙 (엔진이 날마다 정함)
+    # event_rules: [{"kind": "half"|"block", "tz", "start": time|None, "end": time|None, "reason"}]
+    def _windows(self, now, kind: str) -> list[dict]:
+        out = []
+        for w in getattr(self, "event_rules", None) or []:
+            if w["kind"] != kind:
+                continue
+            t = now.astimezone(w["tz"]).time().replace(tzinfo=None)
+            if (w["start"] is None or t >= w["start"]) and (w["end"] is None or t < w["end"]):
+                out.append(w)
+        return out
+
+    def event_factor_now(self) -> float:
+        return 0.5 if self._windows(self.clock.now(), "half") else 1.0
 
     def initial_stop(self, sig: EntrySignal, entry: float, sec_type: str = "STOCK") -> float:
         r = self.r
@@ -214,7 +228,7 @@ class RiskManager:
         if t["risk"] > 0 and stop and price > stop:
             risk_qty = math.floor(self.capital * t["risk"] / (price - stop))
             qty = min(qty, risk_qty)
-        f = self.size_factor * getattr(self, "event_factor", 1.0)
+        f = self.size_factor * self.event_factor_now() * getattr(self, "vol_factor", 1.0)
         if f < 1.0 and qty > 1:
             qty = max(1, math.floor(qty * f))
         return max(0, qty)
@@ -378,5 +392,6 @@ class RiskManager:
             "pause_reason": self.pause_reason,
             "positions": len(self.pf.positions), "max_positions": self.tier()["max_positions"],
             "tier": self.tier(), "size_factor": self.size_factor, "slow_reason": self.slow_reason,
-            "event_factor": getattr(self, "event_factor", 1.0), "event_reason": getattr(self, "event_reason", ""),
+            "event_factor": self.event_factor_now(), "event_reason": getattr(self, "event_reason", ""),
+            "vol_factor": getattr(self, "vol_factor", 1.0), "vol_reason": getattr(self, "vol_reason", ""),
         }

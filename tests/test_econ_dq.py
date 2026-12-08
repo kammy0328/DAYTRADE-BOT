@@ -88,7 +88,7 @@ def test_rules_off_keeps_names_without_effect(settings, data_dir):
     e = Engine(settings, clock=SimClock(datetime(2027, 1, 14, 8, 0, tzinfo=KST), manual=True))
     try:
         e._apply_events()
-        assert e.events_today["names"] and e.risk.event_factor == 1.0 and not e.events_today["rules_on"]
+        assert e.events_today["names"] and e.risk.event_rules == [] and not e.events_today["rules_on"]
     finally:
         e.db.close()
 

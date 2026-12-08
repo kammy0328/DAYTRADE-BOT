@@ -68,6 +68,12 @@ def candidates(market: str) -> dict[str, dict]:
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning},
             # 경제 일정 규칙(수량 절반·FOMC 전 정리)을 끈 기본 전략: 일정 있는 날만 결과가 달라져 규칙 검증용
             "ev_off": {"risk.event_rules": False},
+            # 같은 일정에 규칙만 다르게: 발표 직후 30분만 쉼 / 발표 직후 60분만 절반
+            "ev_open_skip": {"risk.event_mode": "open_skip"},
+            "ev_open_half": {"risk.event_mode": "open_half"},
+            # 변동성 큰 날: 지수 1분 변동성(최근 30분)이 기준을 넘는 동안 수량 절반
+            "vol_half": {"risk.vol_scale": True, "risk.vol_cap": 0.0010},
+            "vol_half_tight": {"risk.vol_scale": True, "risk.vol_cap": 0.0007},
             **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
 
 

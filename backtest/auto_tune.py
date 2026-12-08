@@ -29,6 +29,9 @@ MIN_DAYS = 20          # 이만큼 쌓이기 전에는 기본 전략 유지
 # 예전 기준(2%p)은 세 데이터(토스 실데이터 22일·리플레이 미국 19일·국내 20일)에서 한 번도 교체하지 못했고,
 # 새 기준은 같은 데이터에서 손해 없이 토스 실데이터 구간 +0.37% → +0.83% (교체 1회).
 SWITCH_MARGIN = 0.01
+# 교체 신뢰도: 날짜를 다시 뽑아(부트스트랩) 기본보다 나을 확률. 몇 날 우연히 이긴 후보로 바꾸지 않게
+CONF_MIN = 0.80
+CONF_MIN_DAYS = 8          # 기본과 결과가 다른 날이 이보다 적으면 판단하지 않는다
 BROKEN = -0.03         # 기본 전략이 이 이하 + 모든 후보 손실 → 관망
 KEEP_DAYS = 40
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
@@ -37,6 +40,10 @@ MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규
 LABELS = {
     "mom_base": "모멘텀 돌파 (기본)",
     "ev_off": "기본 · 경제 일정 규칙 끔",
+    "ev_open_skip": "기본 · 일정 발표 직후 30분 쉼",
+    "ev_open_half": "기본 · 일정 발표 직후 60분 절반",
+    "vol_half": "기본 · 변동성 큰 동안 절반",
+    "vol_half_tight": "기본 · 변동성 큰 동안 절반 (민감)",
     "mom_classic": "모멘텀 돌파 (예전 기본값)",
     "mom_classic_exit": "모멘텀 돌파 (일반 청산)",
     "mom_staged": "모멘텀 돌파 + 단계별 청산",
@@ -129,7 +136,7 @@ def calibrate_from_paper(market: str, db, day: str) -> dict | None:
             "penalty_ticks": cal["penalty_ticks"], "changed": cal["penalty_ticks"] != used}
 
 
-CHALLENGER_SKIP = {"ev_off"}   # 규칙 검증용 후보는 리플레이로만 비교 (후보 페이퍼 자리는 다른 전략에)
+CHALLENGER_SKIP = {"ev_off", "ev_open_skip", "ev_open_half"}   # 규칙 검증용 후보는 리플레이로만 비교 (후보 페이퍼 자리는 다른 전략에)
 
 
 def challenger(market: str) -> dict | None:
@@ -322,6 +329,20 @@ class AutoTuner:
             return f"최근 {len(keys)}일 모든 전략 리플레이가 0건"
         return ""
 
+    @staticmethod
+    def confidence(mat: dict, k: str, keys: list[str]) -> tuple[float, int]:
+        """기본 대비 후보의 날짜별 차이를 2,000번 다시 뽑아 합계가 + 인 비율 (같은 입력이면 같은 값)."""
+        import random
+        base, row = mat.get(DEFAULT, {}), mat.get(k, {})
+        diffs = [row.get(d, 0.0) - base.get(d, 0.0) for d in keys]
+        n_diff = sum(1 for x in diffs if abs(x) > 1e-9)
+        if not diffs or n_diff == 0:
+            return 0.0, n_diff
+        rng = random.Random(7)
+        n = len(diffs)
+        win = sum(1 for _ in range(2000) if sum(rng.choice(diffs) for _ in range(n)) > 0)
+        return win / 2000, n_diff
+
     def decide(self, mat: dict[str, dict[str, float]]) -> dict:
         keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
         sums = {k: sum(row.get(d, 0.0) for d in keys) for k, row in mat.items()}
@@ -340,11 +361,19 @@ class AutoTuner:
             rivals = {k: v for k, v in sums.items() if k != DEFAULT and v > 0 and v >= base + SWITCH_MARGIN
                       and halves(k)[0] >= b1 and halves(k)[1] >= b2
                       and all(d in mat.get(k, {}) for d in keys)}        # 같은 날들로 계산된 후보끼리만 비교
-            best = max(rivals, key=rivals.get) if rivals else None
+            conf = {k: self.confidence(mat, k, keys) for k in rivals}
+            weak = {k for k, (c, nd) in conf.items() if c < CONF_MIN or nd < CONF_MIN_DAYS}
+            strong = {k: v for k, v in rivals.items() if k not in weak}
+            best = max(strong, key=strong.get) if strong else None
             if best:
                 pick = best
-                why = (f"최근 {len(keys)}일 {label(best)} {rivals[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% "
-                       f"(차이 {SWITCH_MARGIN * 100:.0f}%p 이상, 앞·뒤 절반 모두 우세) → 교체")
+                why = (f"최근 {len(keys)}일 {label(best)} {strong[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% "
+                       f"(차이 {SWITCH_MARGIN * 100:.0f}%p 이상, 앞·뒤 절반 모두 우세, 신뢰도 {conf[best][0] * 100:.0f}%) → 교체")
+            elif rivals:
+                k = max(rivals, key=rivals.get)
+                c, nd = conf[k]
+                why = (f"최근 {len(keys)}일 {label(k)} {rivals[k] * 100:+.2f}% 가 더 높지만 신뢰도 {c * 100:.0f}% "
+                       f"(다른 날 {nd}일) 로 우연일 수 있어 기본 유지 (기준 {CONF_MIN * 100:.0f}%·{CONF_MIN_DAYS}일)")
             elif base <= BROKEN and all(v <= 0 for v in sums.values()):
                 pick = None
                 why = f"최근 {len(keys)}일 모든 전략 손실 (기본 {base * 100:+.2f}%) → 관망"

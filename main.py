@@ -585,6 +585,13 @@ class Runner:
             except (OSError, ValueError):
                 pass
         out["review"] = self._review_view()
+        out["slip"] = {}
+        for m in (getattr(self, "engines", {}) or {}):
+            try:
+                b = _json.loads((DATA_DIR / f"entry_slip_{m.lower()}.json").read_text(encoding="utf-8"))
+                out["slip"][m] = {"strict": b.get("strict", []), "stats": b.get("stats", {})}
+            except (OSError, ValueError):
+                pass
         try:
             out["dq"] = _json.loads((DATA_DIR / "data_quality.json").read_text(encoding="utf-8")).get("days", [])[-20:]
         except (OSError, ValueError):
@@ -621,6 +628,10 @@ class Runner:
                 self._dq_record(m, e, day)
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").warning("%s 데이터 품질 기록 실패", m, exc_info=True)
+            try:
+                self._entry_slip(m, e, day)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("%s 시간대별 체결 기록 실패", m, exc_info=True)
             if not r:
                 continue
             for x in (self.paper_engines.get(m), self.cand_engines.get(m)):   # 페이퍼 체결에 바로 반영
@@ -701,6 +712,25 @@ class Runner:
         if not self._review_view().get("key"):
             return
         await self.run_review()
+
+    def _entry_slip(self, m: str, e, day: str) -> None:
+        """실거래 매수 체결의 불리함을 시간대별로 쌓고(최근 30거래일), 나쁜 시간대를 정한다 (다음 장부터 진입 조건을 좁힘)."""
+        import json as _json
+        from execution.insights import entry_slip_day, strict_buckets
+        path = DATA_DIR / f"entry_slip_{m.lower()}.json"
+        try:
+            body = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            body = {"days": {}}
+        got = entry_slip_day(DATA_DIR / "journal" / f"{m.lower()}_live_{day}.jsonl", e.tz)
+        if got:
+            body.setdefault("days", {})[day] = got
+        body["days"] = {d: body["days"][d] for d in sorted(body.get("days", {}))[-30:]}
+        old = set(body.get("strict") or [])
+        body["strict"], body["stats"] = strict_buckets(body["days"])
+        path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        if set(body["strict"]) != old:
+            e.log("info", "체결이 나쁜 시간대 (다음 장부터 진입 조건 좁힘): " + (", ".join(body["strict"]) or "없음"), "risk")
 
     def _dq_record(self, m: str, e, day: str) -> None:
         """장 마감 뒤 하루 한 번: 실시간 시세 끊김, 보유 중 빈 1분봉, API 오류·한도 초과, 시계 차이 (최근 30일)."""
