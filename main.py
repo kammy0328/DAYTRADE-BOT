@@ -470,6 +470,18 @@ class Runner:
         # 전체 자산 기록 (실제 계좌, 입출금 추정 제외)
         from execution.asset_track import AssetTracker
         self.assets = self.ui.assets = AssetTracker(DATA_DIR)
+        # 코인 현물·선물 탭: 전략 자동 선택 · 가상 매매 · 조건을 넘으면 실거래(현물) · 스스로 진단
+        from coin.lanes import CryptoHub
+
+        def _assets_total():
+            nv = getattr(self.assets, "now_view", None) or {}
+            return nv.get("total")
+
+        def _lane_notify(text: str):
+            asyncio.ensure_future(self._tg_send("LANE", [text]))
+        self.crypto = self.ui.crypto = CryptoHub(DATA_DIR, {"BTC": self.coin_fut, "ETH": self.coin_fut_eth},
+                                                 notify=_lane_notify, assets_fn=_assets_total, keys_fn=lambda: self._secrets)
+        self.crypto.start()
         self.ui.extras = self._extras
         alloc_task = asyncio.create_task(self._alloc_loop())
         while True:
@@ -485,6 +497,7 @@ class Runner:
         await self.coin.stop()
         await self.coin_fut.stop()
         await self.coin_fut_eth.stop()
+        await self.crypto.stop()
         await self.ui.stop()
 
     async def _alloc_loop(self) -> None:

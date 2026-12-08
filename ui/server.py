@@ -206,6 +206,10 @@ class UIServer:
         self.app.router.add_get("/api/trade", self.trade_api)
         self.app.router.add_post("/api/review", self.review_api)
         self.app.router.add_post("/api/ask", self.ask_api)
+        self.app.router.add_get("/api/lane", self.lane_api)
+        self.app.router.add_post("/api/lane", self.lane_api)
+        self.app.router.add_get("/api/upbit", self.upbit_api)
+        self.app.router.add_post("/api/upbit", self.upbit_api)
         self.app.router.add_get("/api/paper", self.paper_api)
         self.app.router.add_post("/api/paper", self.paper_api)
         self.app.router.add_get("/api/telegram", self.telegram)
@@ -358,6 +362,56 @@ class UIServer:
             return web.json_response({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
         return web.Response(text=_dumps(await self.on_review(True)), content_type="application/json")
 
+    async def lane_api(self, req: web.Request) -> web.Response:
+        """코인 현물·선물 탭: 보기(GET k=spot|fut) · 다시 계산 · 운용 몫(POST)."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        hub = getattr(self, "crypto", None)
+        if hub is None:
+            return web.json_response({"ok": False, "msg": "아직 준비 중입니다"})
+        if req.method == "GET":
+            ln = hub.spot if req.query.get("k") == "spot" else hub.fut
+            return web.Response(text=_dumps(ln.view()), content_type="application/json")
+        body = await req.json()
+        ln = hub.spot if body.get("k") == "spot" else hub.fut
+        act = body.get("action")
+        if act == "retune":
+            asyncio.ensure_future(hub.retune(force=True))
+            return web.json_response({"ok": True, "msg": "다시 계산을 시작했습니다 (처음엔 기록을 받느라 몇 분)"})
+        if act == "share":
+            try:
+                v = float(body.get("value"))
+            except (TypeError, ValueError):
+                return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
+            if not 0.01 <= v <= 0.5:
+                return web.json_response({"ok": False, "msg": "1% ~ 50% 사이로 넣으세요"})
+            ln.st["share"], ln.st["capital"] = v, 0.0
+            ln.ensure_capital()
+            ln.save()
+            return web.json_response({"ok": True})
+        return web.json_response({"ok": False, "msg": "알 수 없는 요청"})
+
+    async def upbit_api(self, req: web.Request) -> web.Response:
+        """설정 > 업비트: 상태 · 키 저장(Windows 암호화) · 연결 확인."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        hub = getattr(self, "crypto", None)
+        if req.method == "GET" or hub is None:
+            up = getattr(hub, "upbit", None)
+            return web.json_response({"ok": True, "ready": bool(up and up.ready), "verified": bool(hub and hub.upbit_ok),
+                                      "access": (up.access[:4] + "…") if up and up.access else ""})
+        body = await req.json()
+        if body.get("action") == "test":
+            return web.json_response(await hub.check_upbit())
+        a, sct = str(body.get("access") or "").strip(), str(body.get("secret") or "").strip()
+        if not (20 <= len(a) <= 100 and 20 <= len(sct) <= 100) or any(ch.isspace() for ch in a + sct):
+            return web.json_response({"ok": False, "msg": "키 형식이 이상합니다 (공백 없이 그대로 붙여 넣으세요)"})
+        r = await self.gate.save_keys({"upbit_access_key": a, "upbit_secret_key": sct}, str(body.get("password") or ""))
+        if not r["ok"]:
+            return web.json_response(r)
+        hub.set_keys(a, sct)
+        return web.json_response(await hub.check_upbit())
+
     async def ask_api(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
@@ -441,7 +495,9 @@ class UIServer:
             return web.Response(status=403)
         from coin.overview import build_overview
         # 실거래 옆 페이퍼도 전략별 현황에 넣는다 (자금 배분 판단은 실거래만 봄)
-        ov = build_overview(self._all_engines(), self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])
+        hub = getattr(self, "crypto", None)
+        ov = build_overview(self._all_engines(), self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f],
+                            lanes=(hub.spot, hub.fut) if hub is not None else None)
         ov["alloc"] = self.alloc.view() if self.alloc is not None else {"items": []}
         extras = getattr(self, "extras", None)
         if extras is not None:

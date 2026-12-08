@@ -276,6 +276,32 @@
   </div>
 </section>
 
+<section class="coin lane" id="lane" hidden aria-label="코인 현물·선물 자동매매">
+  <div class="coin-top lane-top">
+    <div class="cc cc-main">
+      <div class="cc-h"><b id="lnTitle">코인 현물</b><span class="muted" id="lnStatus">연결 중</span></div>
+      <div class="cc-v" id="lnEq">-</div>
+      <div class="cc-s" id="lnSub"></div>
+    </div>
+    <div class="cc ln-coin" id="lnBTC"></div>
+    <div class="cc ln-coin" id="lnETH"></div>
+    <div class="cc"><div class="cc-h"><b>운용 몫</b><button type="button" class="ver" id="lnShare">바꾸기</button></div>
+      <div class="cc-v sm" id="lnCap">-</div><div class="cc-s" id="lnCapSub"></div></div>
+  </div>
+  <div class="coin-mid lane-mid">
+    <section class="panel"><div class="panel-head"><h2>전략 검증 · 워크포워드</h2>
+      <span><span class="muted" id="lnTune"></span> <button type="button" class="ver" id="lnRetune">다시 계산</button></span></div>
+      <div class="ln-tune" id="lnTuneBody"><p class="muted">계산 결과를 기다리는 중</p></div>
+      <p class="muted ln-rule">매년 초 그 전 2년 성적으로 설정을 고르고 그다음 해에 적용해 봅니다. 두 해 모두 이익이고 낙폭 25% 미만일 때만 실제 매매 후보입니다. 하루 한 번 새 기록으로 다시 계산합니다.</p></section>
+    <section class="panel"><div class="panel-head"><h2>진단 · 자동 조치</h2></div><div class="ln-doc" id="lnDoctor"></div></section>
+  </div>
+  <div class="coin-low">
+    <section class="panel"><div class="panel-head"><h2>거래 기록</h2><span class="muted" id="lnCount"></span></div>
+      <ul class="history coin-tr" id="lnTrades"><li class="empty">아직 거래가 없습니다.</li></ul></section>
+    <section class="panel"><div class="panel-head"><h2>최근 일</h2></div><ul class="history ln-log" id="lnLog"></ul></section>
+  </div>
+</section>
+
 <section class="coin" id="coin" hidden aria-label="코인 김치프리미엄">
   <div class="coin-top">
     <div class="cc cc-main">
@@ -515,6 +541,14 @@
       <label class="set-row"><span>시작 암호</span><input id="aiPw" type="password" autocomplete="off" placeholder="키를 바꿀 때만"></label>
       <p class="muted set-hint" id="aiHint"></p>
       <div class="sv-btns"><button type="button" class="btn arm wide" id="aiSave">저장</button><button type="button" class="btn ghost" id="aiTest">연결 확인</button></div>
+    </section>
+    <section class="set-sec" id="upSec">
+      <h4>업비트 · 코인 현물 실거래 <span class="sv-badge" id="upBadge">확인 중</span></h4>
+      <p>코인 현물 탭은 키가 없어도 가상 매매로 돕니다. 키를 넣으면, 워크포워드를 통과한 코인을 가상 매매 14일 뒤 자동으로 실거래로 올립니다 (운용 몫과 업비트 원화 잔고 중 작은 값, 봇이 산 수량만 팝니다). 업비트에서 키를 만들 때 '자산 조회·주문 조회·주문하기'만 켜고, 이 PC 의 공인 IP 를 등록하세요. 출금 권한은 켜지 마세요.</p>
+      <label class="set-row"><span>Access Key</span><input id="upAccess" type="password" autocomplete="off" spellcheck="false"></label>
+      <label class="set-row"><span>Secret Key</span><input id="upSecret" type="password" autocomplete="off" spellcheck="false"></label>
+      <p class="muted set-hint" id="upHint"></p>
+      <div class="sv-btns"><button type="button" class="btn arm wide" id="upSave">저장</button><button type="button" class="btn ghost" id="upTest">연결 확인</button></div>
     </section>
     <section class="set-sec" id="pvSec">
       <h4>페이퍼 (항상 켜짐 · 실거래와 따로)</h4>

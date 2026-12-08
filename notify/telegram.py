@@ -20,7 +20,7 @@ log = logging.getLogger("telegram")
 ICON = {
     "SUMMARY": "📊", "WEEKLY": "🗓", "BRIEF": "🔔", "REPORT": "📋", "COMPARE": "🔍",
     "ALLOC": "💰", "ASSET": "📉", "SAVE": "🪙", "ARM": "▶️", "HALT": "⏯",
-    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏸", "FILL_GAP": "⚖️",
+    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏸", "FILL_GAP": "⚖️", "LANE": "📈",
 }
 WARN = {"IP_BLOCKED", "TOKEN", "WS_DOWN", "CLOCK", "SAFE_MODE", "REJECT_PAUSE", "SELFCHECK", "WAKE", "ODD_FILL", "STALL"}
 _LABEL = re.compile(r"^\[(국내|미국|코인|장기)[^\]]*\]\s*")

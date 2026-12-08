@@ -25,7 +25,26 @@ def _paper_row(key: str, label: str, snap: dict, state: str, note: str) -> dict:
             "capital": snap.get("notional", 0.0), "days": sorted(days.items())}
 
 
-def build_overview(engines: dict, kimp, fut) -> dict:
+def _lane_rows(lanes) -> list[dict]:
+    """코인 현물·선물 탭: 코인마다 한 줄 (가상·실거래 표시)."""
+    out = []
+    for ln in lanes or ():
+        try:
+            v = ln.view()
+        except Exception:  # noqa: BLE001
+            continue
+        for c, x in v["coins"].items():
+            pos = x.get("pos")
+            snap = {"status": "실시간" if not v.get("error") else v["status"], "pos": pos, "total": x["total"],
+                    "all_trades": ln.st["coins"][c]["trades"], "notional": x.get("equity") or 0.0}
+            row = _paper_row(f"L{v['kind'][0].upper()}_{c}", f"{c} {'현물' if v['kind'] == 'spot' else '선물'}", snap,
+                             (("매수 보유" if pos["side"] > 0 else "매도 보유") if pos else "대기 중"), x["label"])
+            row["kind"] = "live" if x["mode"] == "live" else "paper"
+            out.append(row)
+    return out
+
+
+def build_overview(engines: dict, kimp, fut, lanes=None) -> dict:
     fx = None
     us = engines.get("US")
     if us is not None and getattr(us, "fx_krw", None):
@@ -59,6 +78,7 @@ def build_overview(engines: dict, kimp, fut) -> dict:
         rows.append(_paper_row("FUT" if coin == "BTC" else f"FUT_{coin}", {"BTC": "비트코인 선물", "ETH": "이더리움 선물"}.get(coin, f"{coin} 선물"),
                                s, ("매수 보유" if pos["side"] > 0 else "매도 보유") if pos else "대기 중",
                                "개인 쏠림 역추세 · 48시간 보유"))
+    rows += _lane_rows(lanes)
     kr = engines.get("KR")
     sv = getattr(kr, "saver", None) if kr is not None else None
     if sv is not None:

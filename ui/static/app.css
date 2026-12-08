@@ -1275,3 +1275,23 @@ body.sw-out .sit, body.sw-out .notice { opacity: 0; transform: translateX(calc(v
 .mkt button[data-m="KR"], .mkt button[data-m="US"] { min-width: 160px; }
 .mkt button[data-m="COIN"] { min-width: 126px; }
 .mkt button[data-m="HOLD"] { min-width: 93px; }
+/* 코인 현물·선물 탭 */
+body.lane-on .sit, body.lane-on .runway, body.lane-on .notice, body.lane-on .grid, body.lane-on .lower { display: none; }
+body.lane-on .bar-mid .chip { display: none; }
+body.vw-out .lane { opacity: 0; transform: translateX(calc(var(--dir, 1) * -18px)); }
+body.view-in .lane { opacity: 0; transform: translateX(calc(var(--dir, 1) * 18px)); transition: none; }
+.lane { transition: opacity .25s ease, transform .3s var(--ease); }
+.lane-top { grid-template-columns: minmax(300px, 1.3fr) 1.3fr 1.3fr 1fr; }
+.ln-coin .cc-v { font-size: 22px; }
+.ln-badge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--raise-2); color: var(--ink-2); }
+.ln-badge.live { background: var(--up); color: #000; }
+.ln-coin .ln-pos { margin-top: 6px; font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
+.ln-coin .ln-pro { margin-top: 4px; font-size: 12px; color: var(--ink-3); }
+.ln-tune { display: grid; gap: 10px; padding: 4px 0 6px; }
+.ln-tune .tr { display: grid; grid-template-columns: 64px 1fr; gap: 6px 10px; font-size: 12.5px; align-items: baseline; }
+.ln-tune .tr b { color: var(--ink); } .ln-tune .fam { color: var(--ink-2); line-height: 1.6; }
+.ln-tune .fam .ok { color: #2fbf71; font-weight: 650; } .ln-tune .fam .no { color: var(--ink-3); }
+.ln-rule { font-size: 11.5px; margin: 6px 0 0; }
+.ln-doc { display: grid; gap: 10px; font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
+.ln-doc b { color: var(--ink); }
+.ln-log li { font-size: 12px; color: var(--ink-2); }

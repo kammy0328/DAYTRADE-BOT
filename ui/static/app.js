@@ -116,8 +116,8 @@
     const base = (S.states || {})[S.market];
     // 실거래 | 페이퍼 | 후보 는 국내·미국 화면에서만. 전체·장기 투자는 시장 하나가 아니라 숨기고,
     // 코인은 토스에 코인 주문이 없어 항상 가상 매매라 '코인 페이퍼' 표시만 (누를 수 없음)
-    const seg = !!(base && base.mode === "live") && !["coin", "hold", "dash"].includes(S.view);
-    m.hidden = seg || S.view === "hold" || S.view === "dash";
+    const seg = !!(base && base.mode === "live") && !["coin", "hold", "dash", "cspot", "cfut"].includes(S.view);
+    m.hidden = seg || ["hold", "dash", "cspot", "cfut"].includes(S.view);
     m.disabled = S.view === "coin";
     $("#mseg").hidden = !seg;
     if (seg) {
@@ -1210,7 +1210,7 @@
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.offsetParent !== null) return;
     const k = e.key;
-    if (["coin", "dash", "hold"].includes(S.view) && !["0", "1", "2", "3", "4", "ArrowLeft", "ArrowRight", "?"].includes(k)) return;
+    if (["coin", "dash", "hold", "cspot", "cfut"].includes(S.view) && !["0", "1", "2", "3", "4", "ArrowLeft", "ArrowRight", "?"].includes(k)) return;
     if (k === "ArrowDown" || k === "j") { e.preventDefault(); moveSel(1); }
     else if (k === "ArrowUp" || k === "k") { e.preventDefault(); moveSel(-1); }
     else if (k === "Home") { e.preventDefault(); moveSel(0, "home"); }
@@ -1248,7 +1248,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); mmRefresh(); pvRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -1308,6 +1308,27 @@
   // ------------------------------------------------------------ 설정 → AI · 재료 (Claude API, DART, 네이버, SEC)
   const aiPost = (body) => fetch(`/api/intel?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+  // 업비트 (코인 현물 실거래)
+  const upPost = (body) => fetch(`/api/upbit?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+  function upSay(msg, bad) { $("#upHint").textContent = msg || ""; $("#upHint").className = "muted set-hint" + (bad ? " warn" : msg ? " good" : ""); }
+  async function upRefresh() {
+    const r = await fetch(`/api/upbit?t=${T}`).then((x) => x.json()).catch(() => null);
+    if (!r) return;
+    $("#upBadge").textContent = r.verified ? "연결됨" : r.ready ? "확인 필요" : "미설정"; $("#upBadge").className = "sv-badge" + (r.verified ? " on" : "");
+    $("#upAccess").placeholder = r.access ? `저장됨 ${r.access} (바꿀 때만 입력)` : "";
+    $("#upTest").hidden = !r.ready;
+  }
+  $("#upSave").addEventListener("click", async () => {
+    const b = $("#upSave"); b.disabled = true; upSay("저장하고 확인하는 중…");
+    const r = await upPost({ access: $("#upAccess").value.trim(), secret: $("#upSecret").value.trim() });
+    b.disabled = false; $("#upAccess").value = ""; $("#upSecret").value = "";
+    upSay(r.msg, !r.ok); upRefresh();
+  });
+  $("#upTest").addEventListener("click", async () => {
+    const b = $("#upTest"); b.disabled = true; upSay("확인하는 중…");
+    const r = await upPost({ action: "test" }); b.disabled = false; upSay(r.msg, !r.ok); upRefresh();
+  });
   function aiSay(msg, bad) { $("#aiHint").textContent = msg || ""; $("#aiHint").className = "muted set-hint" + (bad ? " warn" : msg ? " good" : ""); }
   async function aiRefresh() {
     const r = await fetch(`/api/intel?t=${T}`).then((x) => x.json()).catch(() => null);
@@ -1688,7 +1709,7 @@
     if (!cb) {
       cb = document.createElement("button");
       cb.dataset.m = "COIN"; cb.setAttribute("role", "tab");
-      cb.innerHTML = '<i class="live on"></i><span>코인</span><small></small>';
+      cb.innerHTML = '<i class="live on"></i><span>김프</span><small></small>';
       cb.title = "비트코인 김치프리미엄 · 김프 헤지 페이퍼";
       cb.addEventListener("click", () => showView("coin"));
     }
@@ -1738,6 +1759,21 @@
       b.setAttribute("aria-label", `${m.label}${isP ? " 페이퍼" : ""} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`);
       b.title = `${m.label}${isP ? " 페이퍼" : ""} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
     }
+    // 코인 현물·선물 (전략 자동 선택 · 가상 매매 → 조건을 넘으면 실거래)
+    const lanes = [["CSPOT", "cspot", "코인 현물"], ["CFUT", "cfut", "코인 선물"]].map(([key, view, label]) => {
+      let lb = box.querySelector(`button[data-m="${key}"]`);
+      if (!lb) {
+        lb = document.createElement("button");
+        lb.dataset.m = key; lb.setAttribute("role", "tab");
+        lb.innerHTML = `<i class="live on"></i><span>${label}</span><small></small>`;
+        lb.addEventListener("click", () => showView(view));
+      }
+      lb.classList.toggle("on", S.view === view);
+      lb.setAttribute("aria-selected", S.view === view);
+      const ls = (L.tabs || {})[view];
+      if (ls) { lb.querySelector("small").textContent = ls.text; lb.querySelector(".live").classList.toggle("open", ls.live); lb.title = ls.title; }
+      return lb;
+    });
     let hb = box.querySelector('button[data-m="HOLD"]');
     if (!hb) {
       hb = document.createElement("button");
@@ -1754,7 +1790,8 @@
     hb.querySelector("small").textContent = sv0 && sv0.shares ? `${sv0.shares}주` : "";
     hb.title = `장기 투자 · ${sv0 && sv0.on ? "모으기 켜짐" : "모으기 꺼짐"} (단타와 따로 집계)`;
     // 코인·장기 탭은 항상 맨 뒤. 이미 그 자리면 다시 붙이지 않는다 (다시 붙이면 마우스를 올린 상태가 풀려 깜빡임)
-    if (hb.previousElementSibling !== cb || box.lastElementChild !== hb) { box.appendChild(cb); box.appendChild(hb); }
+    const tail = [cb, ...lanes, hb];
+    if (tail.some((el, i) => box.children[box.children.length - tail.length + i] !== el)) tail.forEach((el) => box.appendChild(el));
     if (document.activeElement && box.contains(document.activeElement) && !document.activeElement.classList.contains("on")) document.activeElement.blur();
     movePill(false);
   }
@@ -1762,15 +1799,15 @@
   let switchSeq = 0;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function switchMarket(m) {
-    if (["coin", "dash", "hold"].includes(S.view)) {    // 코인·전체·장기 탭에서 주식 탭으로
+    if (["coin", "dash", "hold", "cspot", "cfut"].includes(S.view)) {    // 코인·전체·장기 탭에서 주식 탭으로
       const from = S.view, b = document.body, calm0 = reduceMotion();
       const seq0 = ++viewSeq;
       S.view = "stock";
       b.style.setProperty("--dir", tabPos(m) > tabPos(from) ? 1 : -1);
       if (m === S.market) renderTabs();
       if (!calm0) { b.classList.add("vw-out"); await sleep(170); b.classList.remove("vw-out"); if (seq0 !== viewSeq) return; }
-      b.classList.remove("coin-on", "dash-on", "hold-on");   // 장기 탭 표시도 꼭 끈다 (빠지면 주식 화면이 계속 숨음)
-      $("#coin").hidden = true; $("#dash").hidden = true; $("#hold").hidden = true;
+      b.classList.remove("coin-on", "dash-on", "hold-on", "lane-on");   // 장기 탭 표시도 꼭 끈다 (빠지면 주식 화면이 계속 숨음)
+      $("#coin").hidden = true; $("#dash").hidden = true; $("#hold").hidden = true; $("#lane").hidden = true;
       if (m === S.market) {
         if (S.snap) renderTop(S.snap);
         if (!calm0) { b.classList.add("sw-in"); void b.offsetWidth; requestAnimationFrame(() => b.classList.remove("sw-in")); }
@@ -1912,7 +1949,7 @@
   const sWon = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.round(Math.abs(v)).toLocaleString("ko-KR") + "원";
   const C = { chart: null, line: null, lines: [], data: null, n: 0 };
   // 탭 순서 (전체 · 국내 · 미국 · 코인 · 장기 투자): 오른쪽 탭으로 가면 화면이 왼쪽으로 밀려 나간다
-  const tabPos = (x) => x === "dash" ? 0 : x === "coin" ? 100 : x === "hold" ? 101
+  const tabPos = (x) => x === "dash" ? 0 : x === "coin" ? 100 : x === "cspot" ? 101 : x === "cfut" ? 102 : x === "hold" ? 103
     : 1 + Math.max(0, (S.markets || []).map((y) => y.market).indexOf(x));
   let viewSeq = 0;
   async function showView(v) {
@@ -1929,17 +1966,97 @@
       b.classList.remove("vw-out");
       if (seq !== viewSeq) return;                     // 그 사이 다른 탭을 눌렀으면 그쪽이 그린다
     }
+    const lane = v === "cspot" || v === "cfut";
     b.classList.toggle("coin-on", v === "coin"); b.classList.toggle("dash-on", v === "dash"); b.classList.toggle("hold-on", v === "hold");
+    b.classList.toggle("lane-on", lane);
     b.classList.add("view-in");
-    $("#coin").hidden = v !== "coin"; $("#dash").hidden = v !== "dash"; $("#hold").hidden = v !== "hold";
+    $("#coin").hidden = v !== "coin"; $("#dash").hidden = v !== "dash"; $("#hold").hidden = v !== "hold"; $("#lane").hidden = !lane;
     renderTabs();
     if (S.snap) renderTop(S.snap);
     if (v === "coin") { initCoinChart(); if (C.data) renderCoin(C.data, true); pollCoin(); }
     if (v === "dash") { initDashChart(); if (D.data) renderDash(D.data, true); pollDash(); }
     if (v === "hold") { initHoldChart(); H.key = ""; svDisarm(); svDirty = false; svRefresh(true); pollPlan(); }
+    if (lane) { L.data = null; pollLane(); }
     void b.offsetWidth;
     requestAnimationFrame(() => b.classList.remove("view-in"));
   }
+
+  // ------------------------------------------------------------ 코인 현물·선물 탭
+  const L = { data: null, tabs: {} };
+  const laneKind = () => (S.view === "cspot" ? "spot" : "fut");
+  const lkrw = (v) => (v == null ? "-" : Math.round(v).toLocaleString("ko-KR") + "원");
+  const pcs = (v, d = 2) => (v == null ? "-" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(d) + "%");
+  async function pollLane() {
+    for (const k of ["spot", "fut"]) {                      // 탭 글자(실거래 여부·누적)는 늘 갱신
+      const d = await fetch(`/api/lane?t=${T}&k=${k}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (!d || !d.coins) continue;
+      const cs = Object.values(d.coins);
+      const live = cs.some((c) => c.mode === "live");
+      const net = cs.reduce((a, c) => a + (c.total.net_krw || 0), 0);
+      L.tabs[k === "spot" ? "cspot" : "cfut"] = { live, text: (live ? "실거래 " : "가상 ") + (net ? (net > 0 ? "+" : "−") + Math.abs(Math.round(net / 1000)).toLocaleString() + "천" : ""),
+        title: `${d.label} · ${live ? "일부 실거래" : "가상 매매"}` };
+      if (laneKind() === k && (S.view === "cspot" || S.view === "cfut")) { L.data = d; renderLane(d); }
+    }
+    renderTabsSoon();
+  }
+  setInterval(pollLane, 6000);
+  function renderLane(d) {
+    $("#lnTitle").textContent = d.label;
+    $("#lnStatus").textContent = d.error ? `${d.status} · ${d.error}` : d.status;
+    const cs = d.coins;
+    const eq = Object.values(cs).reduce((a, c) => a + (c.equity || 0), 0);
+    const net = Object.values(cs).reduce((a, c) => a + (c.total.net_krw || 0), 0);
+    $("#lnEq").textContent = lkrw(eq);
+    $("#lnSub").innerHTML = `누적 <b class="${net > 0 ? "up" : net < 0 ? "down" : ""}">${lkrw(net).replace(/^(\d)/, net > 0 ? "+$1" : "$1")}</b> · `
+      + Object.entries(cs).map(([c, v]) => `${c} ${v.mode === "live" ? "실거래" : "가상"}`).join(" · ");
+    for (const [c, v] of Object.entries(cs)) {
+      const el = $("#ln" + c);
+      const p = v.pos;
+      const side = p ? (p.side > 0 ? "매수" : "매도") : "";
+      const left = p ? (p.left_s > 3600 ? `${Math.round(p.left_s / 3600)}시간` : `${Math.round(p.left_s / 60)}분`) : "";
+      el.innerHTML = `<div class="cc-h"><b>${c}</b><span class="ln-badge ${v.mode === "live" ? "live" : ""}">${v.mode === "live" ? "실거래" : "가상"}</span></div>`
+        + `<div class="cc-v">${v.price ? Number(v.price).toLocaleString("ko-KR", { maximumFractionDigits: d.kind === "spot" ? 0 : 2 }) : "-"}</div>`
+        + `<div class="cc-s">${escapeHtml(v.label)}${v.eligible ? "" : " · <i>실거래 후보 아님</i>"}</div>`
+        + `<div class="ln-pos">${p ? `${side} ${Number(p.px).toLocaleString()} → <b class="${p.net_pct >= 0 ? "up" : "down"}">${pcs(p.net_pct)}</b> · 남은 ${left}<br><small>${escapeHtml(p.why || "")}</small>`
+          : "보유 없음 · 조건이 맞으면 들어갑니다"}</div>`
+        + `<div class="ln-pro">${escapeHtml(v.promote.why)} · 누적 ${v.total.n}회 ${lkrw(v.total.net_krw)}</div>`;
+    }
+    $("#lnCap").textContent = lkrw(d.capital);
+    $("#lnCapSub").textContent = `내 자산의 ${Math.round(d.share * 100)}% · 코인마다 절반` + (d.kind === "spot" ? (d.upbit ? " · 업비트 연결됨" : " · 업비트 키 없음 (가상만)") : " · 선물은 가상 매매");
+    $("#lnTune").textContent = d.tune_status + (d.tune_at ? ` · ${new Date(d.tune_at * 1000).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : "");
+    $("#lnTuneBody").innerHTML = Object.entries(cs).map(([c, v]) => {
+      const t = v.tune;
+      if (!t) return `<div class="tr"><b>${c}</b><span class="fam no">아직 계산 전: 연구 결과 기본값으로 가상 매매</span></div>`;
+      const fams = Object.values(t.families).map((f) => `<div><span class="${f.eligible ? "ok" : "no"}">${f.eligible ? "후보" : "탈락"}</span> ${escapeHtml(f.label)} · `
+        + f.oos.map((x, i) => `${i ? "올해" : "작년"} ${pcs(x.net, 1)} (낙폭 ${(x.mdd * 100).toFixed(0)}%, ${x.n}회)`).join(" · ")
+        + `<br><small>${escapeHtml(f.pick)} · 4년 ${pcs(f.full.net, 0)} · 낙폭 ${(f.full.mdd * 100).toFixed(0)}%</small></div>`).join("");
+      return `<div class="tr"><b>${c}</b><div class="fam">${fams || "평가할 기록 부족"}</div></div>`;
+    }).join("");
+    $("#lnDoctor").innerHTML = Object.entries(cs).map(([c, v]) => {
+      const x = v.doctor;
+      return `<div><b>${c} · ${x ? escapeHtml(x.verdict) : "아직 진단 전"}</b><br>${x ? escapeHtml(x.action) : "하루 한 번 최근 30일 실제 결과와 같은 기간 백테스트를 비교합니다"}</div>`;
+    }).join("");
+    const trs = Object.entries(cs).flatMap(([c, v]) => v.trades.map((t) => ({ ...t, c }))).sort((a, b) => b.t_out - a.t_out).slice(0, 30);
+    $("#lnCount").textContent = `${trs.length}건`;
+    $("#lnTrades").innerHTML = trs.length ? trs.map((t) => `<li><span>${new Date(t.t_out * 1000).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>`
+      + `<span>${t.c} ${t.side > 0 ? "매수" : "매도"} ${t.live ? "<b>실거래</b>" : "가상"} · ${escapeHtml(t.why)}</span>`
+      + `<span class="${t.net_pct >= 0 ? "up" : "down"}">${pcs(t.net_pct)} · ${lkrw(t.net_krw)}</span></li>`).join("")
+      : '<li class="empty">아직 거래가 없습니다. 조건이 맞으면 들어갑니다.</li>';
+    $("#lnLog").innerHTML = (d.log || []).map((x) => `<li><span>${new Date(x.t * 1000).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span><span>${escapeHtml(x.m)}</span></li>`).join("")
+      || '<li class="empty">아직 기록이 없습니다.</li>';
+  }
+  $("#lnRetune").addEventListener("click", async () => {
+    const r = await fetch(`/api/lane?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ k: laneKind(), action: "retune" }) }).then((x) => x.json()).catch(() => null);
+    if (r) toast(r.msg || (r.ok ? "시작했습니다" : "실패"), !r.ok);
+  });
+  $("#lnShare").addEventListener("click", async () => {
+    const cur = L.data ? Math.round(L.data.share * 100) : 5;
+    const v = prompt("내 자산 중 이 탭에 쓸 몫 (%)", String(cur));
+    if (v == null) return;
+    const r = await fetch(`/api/lane?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ k: laneKind(), action: "share", value: Number(v) / 100 }) }).then((x) => x.json()).catch(() => null);
+    if (r) toast(r.ok ? "바꿨습니다" : r.msg, !r.ok);
+    pollLane();
+  });
 
   // ------------------------------------------------------------ 전체 현황 (주식 + 코인)
   const D = { chart: null, lines: {}, data: null, key: "" };

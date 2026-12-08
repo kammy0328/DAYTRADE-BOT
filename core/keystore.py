@@ -14,7 +14,8 @@ import sys
 from pathlib import Path
 
 KEYS = ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id", "allowed_ip",
-        "anthropic_api_key", "dart_api_key", "naver_client_id", "naver_client_secret")
+        "anthropic_api_key", "dart_api_key", "naver_client_id", "naver_client_secret",
+        "upbit_access_key", "upbit_secret_key")
 _ENTROPY = b"daytrade-bot-keys-v1"
 
 
