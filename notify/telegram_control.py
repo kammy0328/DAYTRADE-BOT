@@ -20,7 +20,8 @@ HELP = ("단타봇 원격 조작\n"
         "/status 오늘 손익·보유 종목·상태\n"
         "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
         "/go 자동 매매 시작\n"
-        "/close 보유 포지션 전부 시장가 종료 (60초 안에 /confirm 필요)")
+        "/close 보유 포지션 전부 시장가 종료 (60초 안에 /confirm 필요)\n"
+        "그 밖의 글은 봇에게 묻기로 답합니다 (예: 지금 왜 안 사?). /new 대화 새로 시작")
 
 
 class TelegramControl:
@@ -28,6 +29,7 @@ class TelegramControl:
         self.token = token
         self.chat_id = str(chat_id).strip()
         self.engines = engines
+        self.on_ask = None            # async (q, clear) -> dict: 명령이 아닌 글은 '봇에게 묻기'로 (Runner 가 설정)
         self.base = api_base or f"https://api.telegram.org/bot{token}"
         self._sf = session_factory or (lambda: aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)))
         self._session: aiohttp.ClientSession | None = None
@@ -102,15 +104,37 @@ class TelegramControl:
     async def handle(self, msg: dict) -> str | None:
         chat = str((msg.get("chat") or {}).get("id", ""))
         text = (msg.get("text") or "").strip()
-        if chat != self.chat_id or not text.startswith("/"):
+        if chat != self.chat_id or not text:
             return None                                  # 등록 안 된 대화는 답도 하지 않음
         if msg.get("date", 0) < self._started - 5:
             return None
+        if not text.startswith("/") or text.split()[0].split("@")[0].lower() in ("/ask", "/q", "/new"):
+            if self.on_ask is None:
+                return None
+            cmd0 = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+            q = text.split(None, 1)[1] if cmd0 in ("/ask", "/q") and len(text.split(None, 1)) > 1 else ("" if cmd0 else text)
+            # 답이 오래 걸릴 수 있어 따로 돌린다 (그동안 /stop 같은 명령도 받게)
+            asyncio.ensure_future(self._ask(q, cmd0 == "/new"))
+            return "(묻기)"
         cmd = text.split()[0].split("@")[0].lower()
         out = await self._dispatch(cmd)
         if out:
             await self.reply(out)
         return out
+
+    async def _ask(self, q: str, clear: bool) -> None:
+        try:
+            if clear:
+                await self.on_ask("", True)
+                await self.reply("대화를 새로 시작합니다. 궁금한 걸 그냥 보내세요.")
+                return
+            if not q.strip():
+                await self.reply("물어볼 내용을 함께 보내세요. 예: 지금 왜 안 사?")
+                return
+            r = await self.on_ask(q, False)
+            await self.reply(r.get("answer") if r.get("ok") else f"답을 받지 못했습니다: {r.get('msg')}")
+        except Exception as e:  # noqa: BLE001
+            log.warning("텔레그램 묻기 실패 %r", e)
 
     async def _all(self, cmd: str) -> None:
         for e in self.engines.values():

@@ -255,7 +255,13 @@ class Engine:
 
     def _is_busy(self) -> bool:
         """무거운 계산을 피해야 하는 때: 장중이거나 개장 준비(개장 20~30분 전)부터."""
-        return self.phase == Phase.PREOPEN or self._is_market_hours()
+        # self.phase 는 첫 시계 틱 전에는 아직 '장 마감'이라, 시작 직후 다른 시장 계산이 장중에 시작됐다 (12-09 01:10).
+        # 시각으로 바로 계산한다
+        try:
+            ph = self.schedule.phase(self.clock.now())
+        except Exception:  # noqa: BLE001
+            ph = self.phase
+        return ph in (Phase.PREOPEN, Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY, Phase.LIQUIDATION)
 
     def last_price(self, symbol: str) -> float | None:
         ser = self.candles.series.get(symbol)

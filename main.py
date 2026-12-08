@@ -689,13 +689,17 @@ class Runner:
                     for e in (getattr(self, "engines", {}) or {}).values())
         return {**v, "key": ready, "running": bool(getattr(self, "_review_running", False))}
 
+    async def _tg_ask(self, q: str, clear: bool) -> dict:
+        return await self.handle_ask({"q": q, "clear": clear, "src": "tg"})
+
     async def handle_ask(self, body: dict) -> dict:
         """화면 '봇에게 묻기': 지금 상태를 모아 Claude 에게 묻는다. 주문·설정은 건드리지 않는다."""
         from intel.ask import Asker, build_context
-        if not hasattr(self, "_asker"):
-            self._asker = Asker()
+        if not hasattr(self, "_askers"):
+            self._askers = {}
+        asker = self._askers.setdefault(body.get("src") or "ui", Asker())   # 화면과 텔레그램은 대화를 따로 기억
         if body.get("clear"):
-            self._asker.clear()
+            asker.clear()
             return {"ok": True, "answer": ""}
         claude = next((c for c in (getattr(getattr(e, "intel", None), "claude", None)
                                    for e in (getattr(self, "engines", {}) or {}).values()) if c is not None and c.ready), None)
@@ -706,7 +710,7 @@ class Runner:
         self._asking = True
         try:
             ctx = build_context(self, DATA_DIR)          # 엔진 상태를 읽으므로 같은 스레드에서 (가볍다)
-            return await self._asker.ask(claude, str(body.get("q") or ""), ctx)
+            return await asker.ask(claude, str(body.get("q") or ""), ctx)
         finally:
             self._asking = False
 
@@ -958,6 +962,7 @@ class Runner:
         from notify.telegram_control import TelegramControl
         sec = next(iter(self.settings_by_market.values())).secrets
         tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
+        tg.on_ask = self._tg_ask
         if tg.enabled and mode in ("paper", "live"):
             tg.start()
             await tg.reply(f"단타봇이 {MODE_KO[mode]} 모드로 시작됐습니다. /help 로 원격 명령을 볼 수 있습니다.\n"
@@ -1278,6 +1283,7 @@ class Runner:
             await self._tg.stop()
             from notify.telegram_control import TelegramControl
             self._tg = TelegramControl(token, chat, self.engines)
+            self._tg.on_ask = self._tg_ask
             if self.settings.mode in ("paper", "live"):
                 self._tg.start()
         logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))

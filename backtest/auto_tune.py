@@ -197,6 +197,9 @@ def label(name: str | None) -> str:
         return "관망"
     if name in LABELS:
         return LABELS[name]
+    if name.startswith("miss_"):
+        from backtest import missed_candidates
+        return missed_candidates.labels().get(name, name)
     if name.startswith("ai_"):
         from backtest import ai_candidates
         for m in ("KR", "US"):
@@ -311,6 +314,9 @@ class AutoTuner:
             # 새로 넣은 후보가 지난 날짜 기록이 없으면 그 기간을 다시 받아 같은 날들로 비교한다
             missing = any(any(d not in mat.get(c, {}) for d in window) for c in cands)
             n = FIRST_DAYS + 2 if len(have) < MIN_DAYS else (len(window) + 2 if missing else 3)
+            while self.busy is not None and self.busy():       # 시세 받기도 토스 API 를 많이 써서 장중엔 기다린다
+                self.status = "다른 시장이 장중이라 전략 계산을 잠시 멈췄습니다 (장이 끝나면 이어서)"
+                await asyncio.sleep(30)
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n)
             days: list[date] = ds.days()

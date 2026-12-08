@@ -63,7 +63,7 @@ def candidates(market: str) -> dict[str, dict]:
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
                    "mom_morning": {"strategy.entry_window_end": "11:30"}})
-    from backtest import ai_candidates
+    from backtest import ai_candidates, missed_candidates
     return {**_BASE_CANDIDATES, **extra,
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning},
             # 경제 일정 규칙(수량 절반·FOMC 전 정리)을 끈 기본 전략: 일정 있는 날만 결과가 달라져 규칙 검증용
@@ -78,6 +78,7 @@ def candidates(market: str) -> dict[str, dict]:
             # 더 긴 기간에서 다시 겨루게 한다 (자동 판단 신뢰도 80%를 넘을 때만 바뀜)
             "rvol2": {"scanner.min_rvol": 2.0},
             "rvol2_pb": {"strategy.name": "pullback", "scanner.min_rvol": 2.0},
+            **missed_candidates.active(market),          # 막힌 신호가 자꾸 올랐던 조건만 한 단계 낮춘 후보
             **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
 
 

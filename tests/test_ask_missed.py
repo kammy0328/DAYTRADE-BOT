@@ -115,3 +115,49 @@ def test_day_check_text(settings, clock, tmp_path, monkeypatch):
         assert "장 마감 점검" in txt and "신호: 1번 · 막힘 1번 (RVOL 부족 1)" in txt and "내일 전략" in txt
     finally:
         e.db.close()
+
+
+def test_missed_candidates_only_when_blocked_signals_kept_rising(tmp_path):
+    from backtest import missed_candidates as mc
+    recs = [{"day": f"2026-11-{d:02d}", "block": "RVOL 부족", "first": "target" if i % 4 else "stop", "close_after": 0.004,
+             "t": f"2026-11-{d:02d}T10:0{i}"} for d in range(1, 7) for i in range(4)]
+    (tmp_path / "missed_us.json").write_text(json.dumps({"recs": recs}), encoding="utf-8")
+    assert mc.active("US", tmp_path) == {"miss_rvol15": {"scanner.min_rvol": 1.5}}      # 24번 중 목표 먼저 18 · 손절 먼저 6
+    recs = [{**r, "first": "stop"} for r in recs]
+    (tmp_path / "missed_us.json").write_text(json.dumps({"recs": recs}), encoding="utf-8")
+    assert mc.active("US", tmp_path) == {}                                                # 손절 먼저가 많으면 넣지 않음
+
+
+async def test_telegram_plain_text_goes_to_ask():
+    import asyncio
+    import time
+    from notify.telegram_control import TelegramControl
+    tg = TelegramControl("t", "1", {})
+    sent, asked = [], []
+
+    async def reply(t):
+        sent.append(t)
+
+    async def on_ask(q, clear):
+        asked.append((q, clear))
+        return {"ok": True, "answer": "시장 필터가 잠겨 있습니다"}
+    tg.reply, tg.on_ask = reply, on_ask
+    now = int(time.time())
+    assert await tg.handle({"chat": {"id": 1}, "text": "지금 왜 안 사?", "date": now}) == "(묻기)"
+    assert await tg.handle({"chat": {"id": 2}, "text": "남의 대화", "date": now}) is None
+    await tg.handle({"chat": {"id": 1}, "text": "/new", "date": now})
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert asked == [("지금 왜 안 사?", False), ("", True)] and "시장 필터가 잠겨 있습니다" in sent
+
+
+def test_is_busy_uses_clock_not_stale_phase(settings, clock):
+    from core.clock import Phase
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)                 # clock: 평일 10:00 KST
+    try:
+        e.phase = Phase.CLOSED                         # 첫 틱 전 상태
+        assert e._is_busy()
+    finally:
+        e.db.close()
