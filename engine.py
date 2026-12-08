@@ -852,6 +852,14 @@ class Engine:
             return
         if self._inv_try_at and (now - self._inv_try_at).total_seconds() < 60:
             return
+        if r.inverse_cooldown_min:                       # 방금 판 인버스를 곧바로 다시 사지 않게 (휩쏘 방지)
+            last = max((t.exit_time for t in self.pf.trades if t.symbol in inv), default=None)
+            if last is not None and (now - last).total_seconds() < r.inverse_cooldown_min * 60:
+                return
+        if r.inverse_min_drop:                           # 지수가 실제로 내린 날만 (20이평 아래에 잠깐 머문 정도로는 사지 않음)
+            ch = [i.change for i in self.regime.indices.values() if i.price]
+            if not ch or min(ch) > -r.inverse_min_drop:
+                return
         self._inv_try_at = now
         sym = inv[0]
         ser = self.candles.series.get(sym)

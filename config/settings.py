@@ -145,6 +145,8 @@ class RegimeSettings:
     inverse_wait_min: int = 15
     inverse_trail_atr: float = 4.0         # hold: 고점 - 1분 ATR × k 로 따라 올라가는 스톱
     inverse_max_entries: int = 3           # hold: 하루 최대 진입 횟수
+    inverse_cooldown_min: int = 0          # hold: 인버스를 판 뒤 이 시간(분) 동안은 다시 사지 않음 (0 = 바로 다시 살 수 있음)
+    inverse_min_drop: float = 0.0          # hold: 지수가 당일 이만큼 이상 내렸을 때만 인버스 (0 = 잠금만 보면 됨)
 
 
 @dataclass
