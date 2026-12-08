@@ -47,7 +47,10 @@ _BASE_CANDIDATES: dict[str, dict] = {
 }
 
 
-def candidates(market: str) -> dict[str, dict]:
+def candidates(market: str, lane: str = "") -> dict[str, dict]:
+    if lane == "penny":
+        from config.penny import penny_candidates
+        return penny_candidates(market)
     morning = [["09:05", "10:15"]] if market == "KR" else [["09:35", "10:45"]]
     extra = ({"mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0},
               # 국내 20거래일 리플레이: 감시 등락률 상한 12% → 20% 면 +8.07% → +9.91%, 앞·뒤 절반 모두 나음, 낙폭 1.25 → 0.91%
@@ -84,11 +87,14 @@ def candidates(market: str) -> dict[str, dict]:
             **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
 
 
-def make_settings(market: str, overrides: dict, base: Settings | None = None) -> Settings:
+def make_settings(market: str, overrides: dict, base: Settings | None = None, lane: str = "") -> Settings:
     s = base or Settings()
     if base is None:
         s.market = market
         s.apply_market_defaults()
+        if lane:
+            from config.penny import apply_lane          # 실제 엔진(load_settings)과 같은 순서: 시장 → 탭 → 후보
+            apply_lane(s, lane)
     s.mode = "paper"
     s.risk.catastrophe_stop = False
     s.notify.telegram_enabled = False
@@ -181,14 +187,15 @@ async def build_matrix(ds, market: str, days: list[date], candidates: dict[str, 
     return matrix
 
 
-def write_active(market: str, pick: str | None, score: float, lookback: int, for_day: str) -> Path:
-    path = DATA_DIR / f"active_params_{market.lower()}.json"
+def write_active(market: str, pick: str | None, score: float, lookback: int, for_day: str, lane: str = "",
+                 extra: dict | None = None) -> Path:
+    path = DATA_DIR / f"active_params_{market.lower()}{'_' + lane if lane else ''}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     from backtest.auto_tune import MATRIX_VERSION
     body = {"market": market, "for_day": for_day, "generated_at": datetime.now().isoformat(timespec="seconds"),
             "matrix_v": MATRIX_VERSION,           # 어떤 비교 방식으로 정했는지 (방식이 바뀌면 다시 계산)
             "lookback_days": lookback, "pick": pick, "score": score,
-            "trade": pick is not None, "params": candidates(market).get(pick, {}) if pick else {}}
+            "trade": pick is not None, "params": candidates(market, lane).get(pick, {}) if pick else {}, **(extra or {})}
     path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 

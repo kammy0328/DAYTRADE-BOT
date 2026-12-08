@@ -208,6 +208,8 @@ class UIServer:
         self.app.router.add_post("/api/ask", self.ask_api)
         self.app.router.add_get("/api/lane", self.lane_api)
         self.app.router.add_post("/api/lane", self.lane_api)
+        self.app.router.add_get("/api/penny", self.penny_api)
+        self.app.router.add_post("/api/penny", self.penny_api)
         self.app.router.add_get("/api/upbit", self.upbit_api)
         self.app.router.add_post("/api/upbit", self.upbit_api)
         self.app.router.add_get("/api/paper", self.paper_api)
@@ -338,6 +340,8 @@ class UIServer:
             return (self.paper or {}).get(k[:-2])
         if k.endswith("_C"):
             return (getattr(self, "cand", None) or {}).get(k[:-2])
+        if k.endswith("_N"):                 # 동전주 탭
+            return self._penny_engines().get(k[:-2])
         if k in self.engines:
             return self.engines[k]
         return next(iter(self.engines.values()))
@@ -349,10 +353,15 @@ class UIServer:
                                    content_type="application/json")
         return e
 
+    def _penny_engines(self) -> dict:
+        pl = getattr(self, "penny", None)
+        return dict(getattr(pl, "engines", None) or {})
+
     def _all_engines(self) -> dict:
         out = dict(self.engines)
         out.update({f"{m}_P": e for m, e in (self.paper or {}).items()})
         out.update({f"{m}_C": e for m, e in (getattr(self, "cand", None) or {}).items()})
+        out.update({f"{m}_N": e for m, e in self._penny_engines().items()})
         return out
 
     async def review_api(self, req: web.Request) -> web.Response:
@@ -390,6 +399,28 @@ class UIServer:
             ln.save()
             return web.json_response({"ok": True})
         return web.json_response({"ok": False, "msg": "알 수 없는 요청"})
+
+    async def penny_api(self, req: web.Request) -> web.Response:
+        """동전주 탭: 상태 보기 (GET) · 총자산 중 쓸 몫 (POST {m, share})."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        pl = getattr(self, "penny", None)
+        if pl is None:
+            return web.json_response({"ok": False, "msg": "토스 연결 뒤에 켜집니다"})
+        if req.method == "GET":
+            return web.Response(text=_dumps({m: pl.view(m) for m in ("KR", "US")}), content_type="application/json")
+        body = await req.json()
+        try:
+            share = float(body.get("share"))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
+        m = str(body.get("m") or "KR").upper().replace("_N", "")
+        if m not in ("KR", "US"):
+            return web.json_response({"ok": False, "msg": "시장을 알 수 없습니다"})
+        r = pl.set_share(m, share)
+        if r.get("ok"):
+            asyncio.ensure_future(pl.ensure())
+        return web.json_response(r)
 
     async def upbit_api(self, req: web.Request) -> web.Response:
         """설정 > 업비트: 상태 · 키 저장(Windows 암호화) · 연결 확인."""
@@ -462,6 +493,10 @@ class UIServer:
                 "mode": e.mode, "paper_on": m in (self.paper or {}), "cand_on": m in (self.cand or {}),
                 "cand_label": ((self.cand or {}).get(m).cand or {}).get("label") if m in (self.cand or {}) else None}
                for m, e in self.engines.items()]
+        for m, e in self._penny_engines().items():          # 동전주 탭: 국내·미국 뒤에
+            out.append({"market": f"{m}_N", "label": f"{e.prof.label} 동전주", "phase": e.phase.value,
+                        "open": e._is_market_hours(), "mode": e.mode, "paper_on": False, "cand_on": False,
+                        "penny": True, "base": m, "lane": e.lane_info() if e.lane_info is not None else None})
         return web.Response(text=_dumps(out), content_type="application/json")
 
     async def coin_view(self, req: web.Request) -> web.Response:
@@ -545,7 +580,10 @@ class UIServer:
         if cmd not in ALLOWED_CMDS:
             return web.json_response({"ok": False, "msg": "지원하지 않는 명령"})
         if body.get("market") == "all":      # 킬스위치·포지션 종료는 국내·미국 동시에
-            rs = [await e.command(cmd, body.get("arg")) for e in self.engines.values()]
+            eng = list(self.engines.values())
+            if cmd == "close_all":           # 실제 계좌 보유 정리: 실거래로 올라간 동전주 탭도 같이
+                eng += [e for e in self._penny_engines().values() if getattr(e, "lane_live", False)]
+            rs = [await e.command(cmd, body.get("arg")) for e in eng]
             res = {"ok": all(r.get("ok") for r in rs)}
         else:
             res = await self._engine(body.get("market")).command(cmd, body.get("arg"))

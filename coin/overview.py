@@ -58,7 +58,9 @@ def build_overview(engines: dict, kimp, fut, lanes=None) -> dict:
         r = e.risk.to_dict()
         cu = e.db.cumulative()
         cand = (getattr(e, "cand", None) or {}) if getattr(e, "variant", "") == "cand" else {}
-        rows.append({"key": m, "label": f"{e.prof.label} 주식" + (f" · 후보 {cand.get('label', '')}" if cand else ""), "kind": e.mode, "running": not r["manual_pause"],
+        penny = getattr(e, "variant", "") == "penny"
+        name = f"{e.prof.label} 동전주" if penny else f"{e.prof.label} 주식"
+        rows.append({"key": m, "label": name + (f" · 후보 {cand.get('label', '')}" if cand else ""), "kind": e.mode, "running": not r["manual_pause"],
                      "state": getattr(e, "_sit_head", "") or e.phase.label, "note": e.auto_label() if hasattr(e, "auto_label") else "",
                      "today": r["pnl"] * k, "open": r["unrealized"] * k, "cum": cu["net"] * k, "trades": cu["trades"], "wins": cu["wins"],
                      "positions": r["positions"], "capital": r["capital"] * k, "usd": mk != "KR", "fx_missing": mk != "KR" and not fx,

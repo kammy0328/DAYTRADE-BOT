@@ -4,8 +4,9 @@
   const T = window.UI_TOKEN;
   // 통화별 숫자 표기 (국내: 원 정수 / 미국: $ 소수 2자리)
   const isUSD = () => S.cur === "USD";
+  // 미국 $1 미만(동전주)은 0.0001 단위 호가라 소수 4자리까지
   const won = (v) => (v == null || isNaN(v) ? "-" : isUSD()
-    ? Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    ? Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: Math.abs(v) < 1 && v !== 0 ? 4 : 2 })
     : Math.round(v).toLocaleString("ko-KR"));
   const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + (isUSD() ? "$" : "") + won(Math.abs(v));
   const money = (v) => (isUSD() ? "$" + won(v) : won(v) + "원");
@@ -44,9 +45,9 @@
   const candOn = (m) => !!mkInfo(m).cand_on || !!(S.cstates || {})[m];
   const view = (m = S.market) => { const v = S.pv[m]; return v === true ? "paper" : v || "live"; };
   const vk = (m = S.market) => { const v = view(m); return v === "paper" && paperOn(m) ? m + "_P" : v === "cand" && candOn(m) ? m + "_C" : m; };
-  const sk = (s) => (s && s.shadow ? s.market + (s.variant === "cand" ? "_C" : "_P") : s && s.market);
+  const sk = (s) => (s && s.shadow ? s.market + (s.variant === "cand" ? "_C" : s.variant === "penny" ? "_N" : "_P") : s && s.market);
   const isShadowKey = (k) => /_[PC]$/.test(k || "");
-  const mkName = (k) => (k.startsWith("US") ? "미국" : "국내") + (k.endsWith("_P") ? " 페이퍼" : k.endsWith("_C") ? " 후보" : "");
+  const mkName = (k) => (k.startsWith("US") ? "미국" : "국내") + (k.endsWith("_P") ? " 페이퍼" : k.endsWith("_C") ? " 후보" : k.endsWith("_N") ? " 동전주" : "");
   let toastT = null;
   function toast(msg, bad) {
     const t = document.getElementById("miniToast");
@@ -116,7 +117,7 @@
     const base = (S.states || {})[S.market];
     // 실거래 | 페이퍼 | 후보 는 국내·미국 화면에서만. 전체·장기 투자는 시장 하나가 아니라 숨기고,
     // 코인은 토스에 코인 주문이 없어 항상 가상 매매라 '코인 페이퍼' 표시만 (누를 수 없음)
-    const seg = !!(base && base.mode === "live") && !["coin", "hold", "dash", "cspot", "cfut"].includes(S.view);
+    const seg = !!(base && base.mode === "live") && !["coin", "hold", "dash", "cspot", "cfut"].includes(S.view) && !S.market.endsWith("_N");
     m.hidden = seg || ["hold", "dash", "cspot", "cfut"].includes(S.view);
     m.disabled = S.view === "coin";
     $("#mseg").hidden = !seg;
@@ -198,11 +199,13 @@
     hb.setAttribute("aria-pressed", String(halted));
     // 버튼은 이 탭 시장 것만: 다른 시장 상태·모드는 위쪽 탭에 이미 보인다
     $("#runLabel").textContent = s.shadow ? "자동매매 중" : halted ? "자동매매 시작" : "자동매매 중지";
-    $("#runSub").textContent = s.shadow ? "페이퍼는 항상 켜짐" : halted ? `${mk} 정지됨` : "";
+    $("#runSub").textContent = s.variant === "penny" ? (s.mode === "live" ? "동전주 실거래" : "동전주 가상 매매")
+      : s.shadow ? "페이퍼는 항상 켜짐" : halted ? `${mk} 정지됨` : "";
     $("#runSub").hidden = !$("#runSub").textContent;
     hb.classList.toggle("always", !!s.shadow);
     hb.disabled = !!s.shadow;
-    hb.title = s.shadow ? "페이퍼는 알고리즘 개선용 기록을 위해 항상 자동 매매로 돌아갑니다"
+    hb.title = s.variant === "penny" ? "동전주 탭은 항상 자동 매매입니다. 가상 매매로 검증을 넘으면 저절로 실거래로 올라갑니다"
+      : s.shadow ? "페이퍼는 알고리즘 개선용 기록을 위해 항상 자동 매매로 돌아갑니다"
       : halted ? `${mk} 자동 매매 시작 (다른 시장은 그 탭에서 따로 켭니다)` : `${mk} 자동 매매 정지: 신규 매수 중단, 보유 종목은 손절·익절대로 계속 관리`;
     const held = s.shadow ? (s.positions || []).length
       : Object.values(S.states || {}).reduce((a, st) => a + ((st && st.positions) || []).length, 0) || (s.positions || []).length;
@@ -218,10 +221,16 @@
         prog = m ? ` · 다음 전략 계산 ${m[1]}/${m[2]}` : st.includes("시세") ? " · 다음 전략용 시세 받는 중" : " · 다음 전략 계산 중";
       }
       au.textContent = (s.auto.trade ? `전략: ${s.auto.label}` : "전략: 오늘은 관망") + prog;
-      au.title = (s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략") + (s.auto.compare ? `\n\n실제 vs 리플레이\n${s.auto.compare}` : "");
+      const dc = s.auto.doctor;
+      au.title = (s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략") + (s.auto.compare ? `\n\n실제 vs 리플레이\n${s.auto.compare}` : "")
+        + (dc && dc.verdict ? `\n\n자동 진단: ${dc.verdict}\n${dc.text}\n→ ${dc.action}` : "");
+      au.classList.toggle("warn", !!(dc && ["신호를 놓침", "체결 차이", "시장 국면"].includes(dc.verdict)));
       au.classList.toggle("busy", !!s.auto.tuning);
     }
     const notes = [];
+    if (s.lane && s.lane.text) notes.push(s.lane.text);
+    const dc0 = s.auto && s.auto.doctor;
+    if (dc0 && ["신호를 놓침", "체결 차이", "시장 국면"].includes(dc0.verdict)) notes.push(`자동 진단: ${dc0.verdict} → ${dc0.action}`);
     if (s.status) notes.push(s.status);
     if (halted) notes.push("자동 매매가 정지 상태입니다. 손익 아래 '자동매매 시작'을 누르면 매수를 시작합니다.");
     if (s.risk.auto_hold) notes.push(s.risk.auto_hold);
@@ -1649,7 +1658,7 @@
   });
   $("#btnReport").addEventListener("click", () => {
     const day = $("#reportDay").textContent || "";
-    $("#reportTitle").textContent = `${day} ${S.market === "US" ? "미국" : "국내"} 매매 보고서`;
+    $("#reportTitle").textContent = `${day} ${mkName(S.market)} 매매 보고서`;
     $("#reportFrame").src = `/api/report?t=${T}&m=${vk()}${day ? "&day=" + day : ""}`;
     $("#reportDialog").showModal();
   });
@@ -1677,7 +1686,7 @@
   $("#btnClose").addEventListener("click", () => $("#closeDialog").showModal());
   $("#closeDialog").addEventListener("close", (e) => {
     if (e.target.returnValue !== "ok") return;
-    if (vk() !== S.market) api("close_all");             // 페이퍼·후보를 보고 있으면 그쪽 가상 보유만
+    if (vk() !== S.market || S.market.endsWith("_N")) api("close_all");   // 페이퍼·후보·동전주 탭이면 그쪽 보유만
     else apiAll("close_all");
   });
 
@@ -1753,6 +1762,7 @@
       const run = b.querySelector(".run");
       // 지금 보고 있는 쪽을 항상 글자로: 실거래 · 페이퍼 · 후보 (실거래가 꺼져 있으면 '실거래 꺼짐')
       const kind = k.endsWith("_C") ? "후보" : k.endsWith("_P") ? "페이퍼"
+        : m.penny ? (st && st.mode === "live" ? "실거래" : "가상")
         : st && st.mode === "live" ? "실거래" : st && st.mode === "demo" ? "데모" : "페이퍼";
       run.textContent = !isP && haltedM ? `${kind} 꺼짐` : kind; run.hidden = false;
       b.classList.toggle("closed-mkt", !open);
@@ -1908,7 +1918,7 @@
     applyLoaded(s);
   }
   function applyLoaded(s) {
-    if (s.market && s.market !== S.market) return;
+    if (s.market && sk(s) !== vk()) return;           // 다른 탭(시장·페이퍼·동전주)의 늦게 온 응답은 버린다
     S.cur = s.currency || "KRW";
     if (S.chart) S.chart.applyOptions({ localization: { priceFormatter: (p) => won(p) } });
     $("#log").innerHTML = "";
@@ -1937,7 +1947,7 @@
   setInterval(async () => {
     if (!S.market || document.body.classList.contains("sw-out")) return;
     const s = await fetch(`/api/snapshot?t=${T}&m=${vk()}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    if (!s || s.market !== S.market) return;
+    if (!s || sk(s) !== vk()) return;
     renderReport(s.report); renderHistory(s.history); S.lastSnap = s; renderMoney(s);
   }, 15000);
 
@@ -2568,7 +2578,7 @@
         el = document.createElement("div"); el.className = "drow"; el.dataset.k = r.key; el.tabIndex = 0;
         el.style.animationDelay = i * 50 + "ms";
         el.innerHTML = `<span class="dn"><b></b><small></small></span><span class="ds"><i></i><span></span></span><span><b class="v td"></b><small class="sub tdo"></small></span><span><b class="v cm"></b></span><span><b class="v tr"></b><small class="sub wr"></small></span><span><b class="v cp"></b></span>`;
-        const go = () => (r.key === "KR" || r.key === "US" ? openMarket(r.key, "live")
+        const go = () => (r.key === "KR" || r.key === "US" || /^(KR|US)_N$/.test(r.key) ? openMarket(r.key, "live")
           : /^(KR|US)_P$/.test(r.key) ? openMarket(r.key.slice(0, -2), "paper")
           : /^(KR|US)_C$/.test(r.key) ? openMarket(r.key.slice(0, -2), "cand") : r.key === "SAVE" ? showView("hold") : showView("coin"));
         el.addEventListener("click", go);
@@ -2936,6 +2946,13 @@
     setInterval(checkUpdate, 5 * 60 * 1000);
     initChart();
     S.markets = await fetch(`/api/markets?t=${T}`).then((r) => r.json());
+    // 동전주 탭은 토스 연결 뒤 조금 늦게 켜진다: 시장 목록을 30초마다 다시 받아 새 탭을 붙인다
+    setInterval(async () => {
+      const m = await fetch(`/api/markets?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (Array.isArray(m) && m.length && (m.length !== S.markets.length || m.some((x, i) => x.market !== S.markets[i].market))) {
+        S.markets = m; renderTabs();
+      } else if (Array.isArray(m) && m.length) S.markets = m;
+    }, 30000);
     // 장이 열려 있는 시장을 먼저 보여준다
     let saved = null;
     try { saved = localStorage.getItem("dtb.market"); } catch (e) { /* 저장소 없음 */ }

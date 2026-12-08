@@ -56,12 +56,15 @@ class _Series:
         self.bars = bars
         self.ts = [b["t"] for b in bars]
         self.cum_amt: list[float] = []
-        acc, cur_day = 0.0, None
+        self.cum_vol: list[float] = []
+        acc, vol, cur_day = 0.0, 0.0, None
         for b in bars:
             if b["t"].date() != cur_day:
-                acc, cur_day = 0.0, b["t"].date()
+                acc, vol, cur_day = 0.0, 0.0, b["t"].date()
             acc += b["c"] * b["v"]
+            vol += b["v"]
             self.cum_amt.append(acc)
+            self.cum_vol.append(vol)
         self.by_time = {b["t"]: b for b in bars}
         self.day_close: dict = {}
         self.day_ohlc: dict = {}
@@ -116,13 +119,15 @@ class ReplayMarket(MarketDataClient):
             if not pc:
                 continue
             last = ser.bars[i]["c"]
-            out.append([sym, last, pc, ser.cum_amt[i]])
+            out.append([sym, last, pc, ser.cum_amt[i], ser.cum_vol[i]])
         if kind == "TOP_GAINERS":
             out.sort(key=lambda x: x[1] / x[2], reverse=True)
+        elif kind == "MARKET_TRADING_VOLUME":
+            out.sort(key=lambda x: x[4], reverse=True)
         else:
             out.sort(key=lambda x: x[3], reverse=True)
-        return [RankingItem(i + 1, s, last, pc, last / pc - 1, 0.0, amt)
-                for i, (s, last, pc, amt) in enumerate(out[:count])]
+        return [RankingItem(i + 1, s, last, pc, last / pc - 1, vol, amt)
+                for i, (s, last, pc, amt, vol) in enumerate(out[:count])]
 
     async def get_stocks(self, symbols):
         return {s: StockInfo(s, self.ds.names.get(s, s), "", "STOCK", s.endswith("0") if s[:1].isdigit() else True)

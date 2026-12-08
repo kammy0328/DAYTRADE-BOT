@@ -70,6 +70,8 @@ def static_reject(info: StockInfo | None, price: float, amount: float, sc) -> st
         return "우선주"
     if price < sc.min_price:
         return "저가주"
+    if sc.max_price and price > sc.max_price:
+        return "가격대 밖"
     if amount < sc.min_trading_amount:
         return "거래대금 미달"
     if info.symbol in sc.exclude_symbols:

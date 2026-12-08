@@ -116,6 +116,7 @@ class ScannerSettings:
     interval_s: int = 20
     watch_slots: int = 20             # WS 구독 슬롯 (보유 종목은 별도로 항상 유지)
     min_price: int = 1000             # 동전주 제외
+    max_price: float = 0.0            # 이 가격보다 비싸면 제외 (0 = 상한 없음). 동전주 탭이 가격대를 나눌 때
     min_trading_amount: int = 5_000_000_000   # 당일 거래대금 최소 50억
     change_min: float = 0.02          # +2%
     change_max: float = 0.12          # +12%
@@ -285,6 +286,7 @@ class IntelSettings:
 class Settings:
     mode: str = "demo"               # demo | paper | live
     market: str = "KR"               # KR | US
+    lane: str = ""                   # "" = 기본 단타, "penny" = 동전주 탭 (가격대·후보·파일이 따로)
     secrets: Secrets = field(default_factory=Secrets)
     api: ApiSettings = field(default_factory=ApiSettings)
     schedule: ScheduleSettings = field(default_factory=ScheduleSettings)
@@ -302,6 +304,11 @@ class Settings:
     db_path: str = str(DATA_DIR / "daytrade.sqlite3")
 
     # ---- helpers ----
+    @property
+    def fkey(self) -> str:
+        """시장별 파일 이름 조각: kr · us · kr_penny · us_penny"""
+        return self.market.lower() + (f"_{self.lane}" if self.lane else "")
+
     def t(self, key: str) -> time:
         return _t(getattr(self.schedule, key))
 
@@ -400,7 +407,7 @@ def _apply_active_params(s: "Settings", body: dict | None = None, use_file: bool
     if body is None:
         if not use_file:
             return False
-        path = DATA_DIR / f"active_params_{s.market.lower()}.json"
+        path = DATA_DIR / f"active_params_{s.fkey}.json"
         if not path.exists():
             return False
         try:
@@ -445,7 +452,7 @@ def set_env_value(path: Path, key: str, value: str) -> None:
 
 
 def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR",
-                  active: dict | bool = True) -> Settings:
+                  active: dict | bool = True, lane: str = "") -> Settings:
     """active: True 면 자동 판단 결과(active_params)를 적용, dict 면 그 결정(pick·params)을 대신 적용 (후보 전략 페이퍼)."""
     """market='US' 면 미국 기본값을 깔고, 환경변수는 US_ 접두(예: US_RISK_CAPITAL)를 우선 적용한다."""
     if load_dotenv is not None:
@@ -478,12 +485,17 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
         s.scanner.exclude_symbols = [x.strip() for x in excl.split(",") if x.strip()]
     if s.market != "KR":
         s.db_path = str(DATA_DIR / f"daytrade_{s.market.lower()}.sqlite3")
+    if lane:
+        # 동전주 탭: 환경변수(메인 단타용 가격 하한 등)보다 나중에 덮어써 가격대가 섞이지 않게
+        from config.penny import apply_lane
+        apply_lane(s, lane)
+        s.db_path = str(DATA_DIR / f"daytrade_{s.fkey}.sqlite3")
     # 전략·청산 값은 자동 판단(active_params)이 정한다. 예전 화면 설정(user_settings.json)은 더 이상 적용하지 않음
     if not _apply_active_params(s, active if isinstance(active, dict) else None, use_file=bool(active)):
         s.apply_strategy_preset()
     # 실거래 체결 측정으로 보정한 페이퍼·리플레이 체결 불리함 (틱)
     try:
-        calib = json.loads((DATA_DIR / f"exec_calib_{s.market.lower()}.json").read_text(encoding="utf-8"))
+        calib = json.loads((DATA_DIR / f"exec_calib_{s.fkey}.json").read_text(encoding="utf-8"))
         s.risk.fill_penalty_ticks = int(calib.get("penalty_ticks", 0))
     except (OSError, ValueError):
         pass

@@ -421,6 +421,8 @@ class Runner:
         self.ui.on_ask = self.handle_ask
         self.paper_engines: dict[str, Engine] = {}
         self.cand_engines: dict[str, Engine] = {}     # 후보 전략 페이퍼 (자동 판단 표의 2등을 실시간으로)
+        from execution.penny_lane import PennyLanes
+        self.penny = self.ui.penny = PennyLanes(self, DATA_DIR)   # 동전주 탭 (국내·미국): 가상 매매 → 조건 통과 시 실거래
         self._paper_lock = asyncio.Lock()
         self._shared = None
         from config.settings import _env as _cfg_env
@@ -1071,6 +1073,7 @@ class Runner:
         await (self._tg or tg).stop()
         self._tg = None
         self.ui.attach({})
+        await self.penny.stop_all()
         for m in list(self.cand_engines):
             await self._stop_cand(m)
         for m in list(self.paper_engines):
@@ -1543,6 +1546,7 @@ class Runner:
                     logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켜지 못했습니다 (5분 뒤 다시)", m, exc_info=True)
             for m, e in self.engines.items():          # 자동 제외를 풀면 페이퍼들도 바로 따라가게
                 e._shadows = [x for x in (self.paper_engines.get(m), self.cand_engines.get(m)) if x is not None]
+        await self.penny.ensure()
         for c in self._coins():
             if c.paused:                   # 예전 버전에서 꺼 둔 코인 페이퍼도 다시 켠다
                 c.set_paused(False)

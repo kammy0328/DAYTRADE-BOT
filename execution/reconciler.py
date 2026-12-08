@@ -56,6 +56,8 @@ class Reconciler:
         return base
 
     ignore: set = set()        # 주문 테스트 중인 종목: 잔고 대조·인수에서 제외
+    skip = None                # 같은 계좌의 다른 엔진(동전주 탭 실거래)이 표시한 종목을 주는 함수: 대조·인수에서 제외
+    adopt_only = None          # 이 함수가 주는 종목만 인수 (동전주 탭 실거래: 자기 표시 종목만)
 
     async def run(self) -> dict:
         now = self.clock.now()
@@ -80,6 +82,9 @@ class Reconciler:
 
         # 진행 중 주문이 있는 종목은 체결 반영 지연 가능성이 있어 수량 비교에서 제외
         busy = {o.symbol for o in self.om.active_orders()} | set(self.ignore)
+        if self.skip is not None:
+            busy |= set(self.skip())
+        only = set(self.adopt_only()) if self.adopt_only is not None else None
 
         # 2) 봇 포지션 수량 비교
         for sym, p in list(self.pf.positions.items()):
@@ -95,7 +100,7 @@ class Reconciler:
                     p.qty = bq
         # 3) 브로커에는 있는데 봇 장부에 없는 '봇 몫' 수량 (재시작 직후 등) → 인수
         for sym, q in broker_qty.items():
-            if sym in self.pf.positions or sym in busy:
+            if sym in self.pf.positions or sym in busy or (only is not None and sym not in only):
                 continue
             bq = self.pf.bot_qty_from_broker(sym, q)
             if bq > 0:

@@ -56,15 +56,22 @@ def _reason_kind(reason: str) -> str:
 
 class Engine:
     def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None, shadow: bool = False,
-                 variant: str = "paper"):
+                 variant: str = "paper", lane_live: bool = False):
         self.s = settings
         # shadow: 실거래 엔진 옆에서 따로 도는 페이퍼 엔진. 시세 연결만 같이 쓰고 주문·자동 판단·알림·장기 모으기는 하지 않는다
         # variant: "paper" = 지금 전략 페이퍼, "cand" = 후보 전략 페이퍼 (DB·일지를 따로 쓴다)
         self.shadow = bool(shadow)
         self.variant = variant if self.shadow else ""
+        # 동전주 탭이 실거래로 올라간 경우: 시세 배선·알림은 탭(shadow)처럼, 주문·잔고는 실제 계좌 (메인 단타와 종목 표시로 나눔)
+        self.lane_live = bool(lane_live and self.shadow and self.variant == "penny")
+        from execution.claims import MAIN
+        self.claim_owner = f"{self.variant}:{settings.market}" if self.lane_live else MAIN
+        self._claim_grace: dict[str, float] = {}
+        self.cash_reserve = lambda: 0.0       # Runner: 메인 단타 실거래는 동전주 실거래 몫(아직 안 쓴 돈)을 빼고 굴린다
+        self.lane_info = None                 # Runner: 동전주 탭 상태 (화면 표시용)
         self.cand: dict | None = None         # 후보 전략 정보 (variant cand)
         if self.shadow:
-            settings.mode = "paper"
+            settings.mode = "live" if self.lane_live else "paper"
         self.peer = None                      # shadow 일 때 같은 시장의 실거래 엔진 (환율·주문가능 표시만 빌려 씀)
         self.mode = settings.mode
         self.market = settings.market
@@ -122,11 +129,21 @@ class Engine:
                                name_of=self.scanner.name)
         self.rec = Reconciler(settings, self.trading, self.pf, self.om, self.risk, clock, self.db, self.events,
                               name_of=self.scanner.name)
+        if self.mode == "live":
+            from execution.claims import claims
+            if self.lane_live:       # 동전주 실거래: 자기 표시 종목만 인수 (메인 단타 보유를 가져오지 않게)
+                self.rec.adopt_only = lambda: claims().mine(self.claim_owner, self.market)
+            else:                    # 메인 단타: 동전주 탭이 표시한 종목은 대조·인수에서 뺀다
+                self.rec.skip = lambda: claims().others(MAIN, self.market)
 
         # 배선 (토스 클라이언트를 국내·미국 엔진이 공유하면 시장별로 등록)
         if self.shadow:
             self._tap = f"{self.variant}:{self.market}"
             self.md.add_follower(self._tap, self.market, on_tick=self._on_tick, on_reconnected=self._on_ws_reconnected)
+            if self.lane_live:
+                # 표시된 종목의 주문·조건주문 알림은 이 엔진으로 (나머지는 메인 단타로)
+                self.md.add_owner(self.claim_owner, on_order_update=self.om.on_broker_update,
+                                  on_conditional_update=self._on_conditional)
         elif isinstance(self.md, TossClient):
             self.md.register(self.market, on_tick=self._on_tick, on_reconnected=self._on_ws_reconnected,
                              on_alert=self._alert, is_market_hours=self._is_market_hours,
@@ -144,7 +161,7 @@ class Engine:
         self.om.on_exit_filled = lambda sym: (self._schedule_cat_sync(sym), self._refresh_chart_marks(sym))
         self.om.on_position_closed = self._on_position_closed
         self.om.on_alert = self._alert
-        self.om.estimate_costs = self.mode == "live" and not self.shadow   # 토스 체결 알림의 수수료·세금 0 → 요율로 추정
+        self.om.estimate_costs = self.mode == "live" and (not self.shadow or self.lane_live)   # 토스 체결 알림의 수수료·세금 0 → 요율로 추정
         self.om.on_slippage = self._on_slippage
         from storage.journal import Journal
         self.journal = Journal(self._journal_dir(), self.market, self.mode, self.tz,
@@ -169,7 +186,7 @@ class Engine:
         if isinstance(self.md, TossClient):
             self.om.get_book = self.md.get_orderbook
         self._slip: dict[str, list[float]] = {}
-        self._today_pick = settings.wf_pick or "mom_base"
+        self._today_pick = settings.wf_pick or ("pn_base" if settings.lane == "penny" else "mom_base")
         self.last_compare = ""
         self.rec.on_alert = self._alert
 
@@ -204,7 +221,8 @@ class Engine:
             from execution.saver import Saver
             self.saver = Saver(self.db)
         self.tuner = None
-        if self.mode in ("paper", "live") and isinstance(self.md, TossClient) and not self.shadow:
+        # 자동 판단: 실제 앱 엔진 + 동전주 탭 (동전주는 가상이어도 자기 후보를 따로 겨룬다)
+        if self.mode in ("paper", "live") and isinstance(self.md, TossClient) and (not self.shadow or self.variant == "penny"):
             from backtest.auto_tune import AutoTuner
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
@@ -314,10 +332,14 @@ class Engine:
             parts = [f"{k_ko} {d[k]['ticks']:+.1f}틱" for k, k_ko in (("entry", "진입"), ("exit", "청산"))
                      if d and d.get(k) and d[k].get("ticks") is not None]
             return " / ".join(parts) or "체결 없음"
+        doc = rep.get("doctor") or {}
+        self._doctor = doc or self.__dict__.get("_doctor")
         txt = (f"{day} 실제 {rep['actual_pct'] * 100:+.2f}% ({rep['actual_trades']}회) · "
                f"같은 날 리플레이 {rep['replay_pct'] * 100:+.2f}% ({rep['replay_trades'] or 0}회) · "
                f"차이 {rep['gap'] * 100:+.2f}%p\n체결 불리함: 실제 {sl(rep['live_slip'])}, 리플레이 {sl(rep['replay_slip'])}"
-               + (f"\n리플레이 체결 보정 {rep['penalty_ticks']}틱 적용 중" if rep.get("penalty_ticks") else ""))
+               + (f"\n리플레이 체결 보정 {rep['penalty_ticks']}틱 적용 중" if rep.get("penalty_ticks") else "")
+               + (f"\n가상 결과가 리플레이보다 꾸준히 나빠 체결 보정을 {rep['lane_bump']}틱으로 올렸습니다" if rep.get("lane_bump") else "")
+               + (f"\n진단: {doc['verdict']} · {doc['text']} → {doc['action']}" if doc.get("verdict") not in (None, "기록 부족") else ""))
         self.last_compare = txt
         self.journal.write(self.clock.now(), "compare", **rep)
         from storage.day_report import write_day_report
@@ -325,24 +347,54 @@ class Engine:
         self.log("info", "실제 vs 리플레이: " + txt.replace("\n", " · "))
         self.notifier.fire("COMPARE", "실제 vs 리플레이\n" + txt, 0)
 
+    def doctor_view(self) -> dict | None:
+        """자동 진단 (최근 실제 vs 리플레이). 비교 기록은 장 마감 뒤에만 늘어나므로 한 번 읽어 두고 비교 때 갱신."""
+        if self.tuner is None:
+            return None
+        d = self.__dict__.get("_doctor")
+        if d is None:
+            from backtest.auto_tune import _read_calib
+            from backtest.doctor import diagnose
+            try:
+                cal = _read_calib(self.tuner.calib_path)
+                d = diagnose(cal.get("history") or [], int(cal.get("penalty_ticks", 0) or 0))
+            except Exception:  # noqa: BLE001
+                d = {}
+            self._doctor = d
+        return d or None
+
     def _apply_auto_hold(self) -> None:
         if not self.s.wf_trade:
             self.risk.auto_hold = "자동 판단: 최근 성적이 모든 전략에서 기준 미달이라 오늘은 관망"
         elif self.risk.auto_hold.startswith("자동 판단"):
             self.risk.auto_hold = ""
 
+    def _fkey(self) -> str:
+        """파일 이름 조각: kr · us · kr_penny (동전주 탭은 자동 판단 파일을 따로 쓴다)"""
+        s = getattr(self, "s", None)
+        return getattr(s, "fkey", None) or self.market.lower()
+
+    def _default_pick(self) -> str:
+        return "pn_base" if getattr(getattr(self, "s", None), "lane", "") == "penny" else "mom_base"
+
     def auto_label(self) -> str:
         from backtest.auto_tune import label
-        return label(self.s.wf_pick) if self.s.wf_pick or not self.s.wf_trade else "모멘텀 돌파 (기본)"
+        if self.s.wf_pick or not self.s.wf_trade:
+            return label(self.s.wf_pick)
+        return label(self._default_pick()) if getattr(self.s, "lane", "") else "모멘텀 돌파 (기본)"
 
     def reload_profile(self) -> None:
         """자동 판단 결과(active_params)를 다시 읽어 전략·청산 설정을 통째로 교체. 포지션이 없을 때만."""
         from config.settings import load_settings
-        fresh = load_settings(self.s.mode, market=self.market)
-        exempt = set(self.s.risk.tax_exempt)          # 실행 중 모은 거래세 면제 종목은 유지
+        fresh = load_settings(self.s.mode, market=self.market, lane=getattr(self.s, "lane", ""))
+        # 실행 중 정해진 값은 유지: 거래세 면제 종목 · 토스에서 받은 실제 수수료율 · 페이퍼/동전주의 가상 운용 금액
+        keep = {"tax_exempt": set(self.s.risk.tax_exempt), "commission_rate": self.s.risk.commission_rate}
+        if self.shadow:
+            keep.update(capital=self.s.risk.capital, capital_max=False)
         for sec in ("strategy", "risk", "scanner", "regime"):
             getattr(self.s, sec).__dict__.update(vars(getattr(fresh, sec)))
-        self.s.risk.tax_exempt = exempt
+        for k, v in keep.items():
+            setattr(self.s.risk, k, v)
         self._sync_inverse()
         self.s.wf_pick, self.s.wf_trade = fresh.wf_pick, fresh.wf_trade
         self.strategy = make_strategy(self.s)
@@ -350,7 +402,7 @@ class Engine:
         self._apply_auto_hold()
         self._profile_dirty = False
         if not self._is_market_hours():
-            self._today_pick = self.s.wf_pick or "mom_base"
+            self._today_pick = self.s.wf_pick or self._default_pick()
         self.log("info", f"자동 판단 적용: {self.auto_label()}")
 
     def _maybe_start_tune(self, reason: str) -> None:
@@ -451,7 +503,7 @@ class Engine:
         from config.settings import DATA_DIR
         import json as _json
         try:
-            gen = datetime.fromisoformat(_json.loads((DATA_DIR / f"active_params_{self.market.lower()}.json")
+            gen = datetime.fromisoformat(_json.loads((DATA_DIR / f"active_params_{self._fkey()}.json")
                                                      .read_text(encoding="utf-8"))["generated_at"])
         except (OSError, ValueError, KeyError):
             return False
@@ -465,7 +517,7 @@ class Engine:
         """자동 판단을 다시 해야 하나: 결정이 20시간 넘었거나, 앱 업데이트로 비교 방식(표 버전)이 바뀌었을 때."""
         from config.settings import DATA_DIR
         import json as _json
-        p = DATA_DIR / f"active_params_{self.market.lower()}.json"
+        p = DATA_DIR / f"active_params_{self._fkey()}.json"
         try:
             act = _json.loads(p.read_text(encoding="utf-8"))
             gen = datetime.fromisoformat(act["generated_at"])
@@ -475,7 +527,7 @@ class Engine:
             from backtest.auto_tune import MATRIX_VERSION
             if act.get("matrix_v") != MATRIX_VERSION:
                 return True        # 결정이 예전 비교 방식으로 나온 것 (계산 도중 저장된 표만 새 방식이어도 다시 계산)
-            v = _json.loads((DATA_DIR / f"wf_matrix_{self.market.lower()}.json").read_text(encoding="utf-8")).get("v")
+            v = _json.loads((DATA_DIR / f"wf_matrix_{self._fkey()}.json").read_text(encoding="utf-8")).get("v")
             if v != MATRIX_VERSION:
                 return True        # 예: 1.1.43 의 국내 지수 수정처럼 비교 방식이 바뀐 뒤에는 다음 장 전에 다시 계산
         except (OSError, ValueError):
@@ -489,6 +541,10 @@ class Engine:
         self._stopping = True
         if self.shadow:
             self.md.remove_follower(self._tap)
+            if self.lane_live:
+                self.md.remove_owner(self.claim_owner)
+                self._claim_grace = {}
+                self._claim_sync()                   # 보유가 남아 있으면 표시도 남긴다 (다시 켤 때 메인이 가져가지 않게)
         self._cache_index_bars(force=True)       # 종료 직전까지의 지수 분봉도 남긴다
         if self._snap_task and not self._snap_task.done():
             self._snap_task.cancel()
@@ -821,7 +877,7 @@ class Engine:
         ser = self.candles.series.get(sym)
         w = self.scanner.watch.get(sym)
         now = self.clock.now()
-        f = {"strategy": self.s.strategy.name, "pick": self.s.wf_pick or "mom_base", "phase": self.phase.value,
+        f = {"strategy": self.s.strategy.name, "pick": self.s.wf_pick or self._default_pick(), "phase": self.phase.value,
              "regime": self.regime.lock_reason or ""}
         if w:
             f.update(rank=w.rank, change=w.change, amount=w.amount, score=w.score)
@@ -1062,6 +1118,8 @@ class Engine:
         g = sit["groups"]
         lines: list[dict] = []
         mode_ko = {"live": "실거래", "paper": "페이퍼(가상)", "demo": "데모"}.get(self.mode, self.mode)
+        if getattr(self, "variant", "") == "penny":
+            mode_ko = "동전주 " + ("실거래" if self.mode == "live" else "가상 매매")
         on = "" if r.get("manual_pause") else " · 자동 매매 켜짐"      # 꺼져 있으면 한 줄 요약(head)이 이미 말한다
         ph = "" if sit["head"].startswith(self.phase.label) else f" · {self.phase.label}"
         lines.append({"k": "상태", "t": f"{self.prof.label} {mode_ko}{on}{ph}. {sit['head']}."})
@@ -1399,7 +1457,8 @@ class Engine:
                  or self.scanner.entry_block_reason(sym, now)
                  or ("" if inv else self._rank_block(sym))
                  or regime_block
-                 or self.regime.symbol_blocked(sym))
+                 or self.regime.symbol_blocked(sym)
+                 or self._lane_block(sym))
         if not block:
             await self.scanner.refresh_warnings(sym, force=True)
             block = self.scanner.entry_block_reason(sym, self.clock.now())
@@ -1424,6 +1483,8 @@ class Engine:
         except BrokerError as e:
             self.log("warn", f"매수가능금액 조회 실패: {e.code}")
             return
+        if self.mode == "live":
+            bp = max(0.0, bp - float(self.cash_reserve() or 0.0))     # 동전주 탭 실거래 몫은 남겨 둔다
         sec = self.scanner.security_type(sym)
         stop = self.risk.initial_stop(sig, sig.price, sec)
         if sym in self.risk.hold_symbols and sig.stop_hint:
@@ -1439,6 +1500,33 @@ class Engine:
         self._entry_meta[sym] = {**feats, "sig_px": sig.price, "why": sig.reason, "stop": stop, "qty": qty}
         self.log("info", f"{name} 진입 신호 — {sig.reason}, {qty}주, 손절 {fmt_px(sym, stop)}", "signal")
         await self.om.submit_entry(sig, qty, stop)
+
+    def _lane_block(self, sym: str) -> str:
+        """같은 계좌를 쓰는 두 실거래 엔진(메인 단타 ↔ 동전주 탭)이 같은 종목을 잡지 않게."""
+        if self.mode != "live" or not isinstance(self.trading, TossClient):
+            return ""
+        from execution.claims import MAIN, claims
+        c = claims()
+        if self.lane_live:
+            peer = self.peer
+            if peer is not None and (sym in peer.pf.positions or peer.om.active_order(sym) is not None):
+                return "메인 단타가 거래 중인 종목"
+            if not c.claim(self.claim_owner, self.market, sym):
+                return "다른 탭이 거래 중인 종목"
+            self._claim_grace[sym] = self.clock.monotonic()       # 주문 전에 표시 (첫 체결 알림부터 이 엔진으로)
+            return ""
+        o = c.owner(self.market, sym)
+        return "동전주 탭이 거래 중인 종목" if o and o != MAIN else ""
+
+    def _claim_sync(self) -> None:
+        """보유·미체결 종목만 표시로 남긴다 (매수 신호 직후 30초는 주문 준비 중일 수 있어 유지)."""
+        if not self.lane_live:
+            return
+        from execution.claims import claims
+        now = self.clock.monotonic()
+        self._claim_grace = {k: t for k, t in self._claim_grace.items() if now - t < 30}
+        keep = set(self.pf.positions) | {o.symbol for o in self.om.active_orders()} | set(self._claim_grace)
+        claims().set(self.claim_owner, self.market, keep)
 
     def _on_conditional(self, data: dict) -> None:
         co = data.get("conditionalOrder") or {}
@@ -1719,7 +1807,7 @@ class Engine:
         self._slip = {}
         if self._profile_dirty and not self.pf.positions:
             self.reload_profile()
-        self._today_pick = self.s.wf_pick or "mom_base"
+        self._today_pick = self.s.wf_pick or self._default_pick()
 
     async def _start_liquidation(self) -> None:
         self._liq_started = True
@@ -1955,6 +2043,8 @@ class Engine:
         while True:
             await asyncio.sleep(5)
             self._persist_state()
+            if self.lane_live:
+                self._claim_sync()
 
     async def _ui_loop(self) -> None:
         while True:
@@ -2378,7 +2468,7 @@ class Engine:
         """실제 토스 계좌 주문가능금액과 환율을 주기적으로 조회 (화면 표시·운용 금액 확인용)."""
         if not isinstance(self.md, TossClient):
             return
-        while self.shadow:
+        while self.shadow and not self.lane_live:
             # 실거래 옆 페이퍼: 계좌는 조회하지 않는다. 환율만 실거래 엔진 값을 빌리고, 주문가능은 가상 현금
             peer = self.peer
             if peer is not None:
@@ -2447,6 +2537,7 @@ class Engine:
     def _avail_capital(self, bp: float) -> float:
         """봇이 굴릴 수 있는 최대 금액: 실거래는 주문가능 + 봇이 산 종목 평가액, 페이퍼는 실제 주문가능."""
         if self.mode == "live":
+            bp = max(0.0, bp - float(self.cash_reserve() or 0.0))      # 동전주 탭 실거래 몫은 빼고
             return bp + sum((p.last_price or p.avg_price) * p.qty for p in self.pf.positions.values())
         return bp
 
@@ -2468,7 +2559,10 @@ class Engine:
 
     def set_capital(self, amount) -> dict:
         if self.shadow:
-            return self._set_shadow_capital(amount)
+            r = self._set_shadow_capital(amount)
+            if self.variant == "penny" and r.get("ok"):
+                self.db.kv_set("lane_manual_capital", True)      # 직접 정한 금액은 총자산 비율로 다시 덮지 않는다
+            return r
         from config.settings import ENV_PATH, set_env_value
         mkey = "RISK_CAPITAL_MAX" if self.market == "KR" else "US_RISK_CAPITAL_MAX"
         bp = self.account.get("buying_power")
@@ -2642,7 +2736,8 @@ class Engine:
             "auto": {"label": self.auto_label(), "trade": self.s.wf_trade,
                      "tuning": bool(self._tune_task and not self._tune_task.done()),
                      "status": self.tuner.status if self.tuner else "데모 모드는 기본 전략으로 움직입니다",
-                     "pending": self._profile_dirty, "compare": self.last_compare},
+                     "pending": self._profile_dirty, "compare": self.last_compare, "doctor": self.doctor_view()},
+            "lane": self.lane_info() if self.lane_info is not None else None,
             "trades_today": len(self.pf.trades),
         }
         if not light:

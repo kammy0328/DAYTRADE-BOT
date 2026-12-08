@@ -101,6 +101,7 @@ class TossClient(MarketDataClient, TradingClient):
         self.on_alert: Callable[[str, str], None] | None = None
         self._handlers: dict[str, dict] = {}   # 시장별 콜백 (국내·미국 엔진이 클라이언트 하나를 공유)
         self._followers: dict[str, dict] = {}  # 실거래 옆 페이퍼 엔진: 같은 연결로 시세만 받는다 (주문·잔고 이벤트 없음)
+        self._owners: dict[str, dict] = {}     # 동전주 탭 실거래: 표시한 종목의 주문 알림 받을 곳
         self.err_counts: dict[str, int] = {}   # API 오류 (코드별, 데이터 품질 기록용. 기록할 때 비운다)
         self.retry_429 = 0                     # 한도 초과로 기다린 횟수
         self._market_hours_fns: list[Callable[[], bool]] = []
@@ -136,6 +137,20 @@ class TossClient(MarketDataClient, TradingClient):
     # ------------------------------------------------------------------ 페이퍼 엔진 (실거래와 따로, 시세만 공유)
     def add_follower(self, key: str, market: str, on_tick=None, on_reconnected=None) -> None:
         self._followers[key] = {"market": market, "tick": on_tick, "reconn": on_reconnected, "list": [], "subs": set()}
+
+    def add_owner(self, owner: str, on_order_update=None, on_conditional_update=None) -> None:
+        """같은 계좌의 두 번째 실거래 엔진(동전주 탭): 이 엔진이 표시한 종목의 주문 알림은 여기로 보낸다."""
+        self._owners[owner] = {"order": on_order_update, "cond": on_conditional_update}
+
+    def remove_owner(self, owner: str) -> None:
+        self._owners.pop(owner, None)
+
+    def _owner_cb(self, market: str, symbol: str, key: str):
+        if not self._owners or not symbol:
+            return None
+        from execution.claims import claims
+        h = self._owners.get(claims().owner(market, symbol) or "")
+        return (h or {}).get(key)
 
     def remove_follower(self, key: str) -> None:
         if self._followers.pop(key, None) is not None:
@@ -554,8 +569,17 @@ class TossClient(MarketDataClient, TradingClient):
         if self.trading_enabled and self.account_seq:
             acct = [self.account_seq]
             budget -= 2
-        kr = self._codes("KR")[:budget]
-        us = self._codes("US")[:max(0, budget - len(kr))]
+        # 한도(100)는 국내·미국 합계: 지금 열려 있는 쪽을 먼저 채운다 (동전주 탭까지 켜지면 닫힌 시장 감시 종목이 자리를 먹지 않게)
+        from datetime import datetime as _dt
+        from core.market import MARKETS
+        now = _dt.now(MARKETS["KR"].tz)
+        kr_first = now.weekday() < 5 and 7 <= now.hour < 17
+        if kr_first:
+            kr = self._codes("KR")[:budget]
+            us = self._codes("US")[:max(0, budget - len(kr))]
+        else:
+            us = self._codes("US")[:budget]
+            kr = self._codes("KR")[:max(0, budget - len(us))]
         if kr:
             decl.append({"type": "trade:kr", "codes": kr})
         if us:
@@ -715,12 +739,14 @@ class TossClient(MarketDataClient, TradingClient):
             elif topic.startswith("personal:order:"):
                 if data.get("order"):
                     u = parse_order(data["order"], data.get("event", ""))
-                    cb = self._h(market_of(u.symbol), "order", self.on_order_update)
+                    cb = self._owner_cb(market_of(u.symbol), u.symbol, "order") \
+                        or self._h(market_of(u.symbol), "order", self.on_order_update)
                     if cb:
                         cb(u)
             elif topic.startswith("personal:conditional-order:"):
                 sym = (data.get("conditionalOrder") or {}).get("symbol", "")
-                cb = self._h(market_of(sym) if sym else "KR", "cond", self.on_conditional_update)
+                cb = self._owner_cb(market_of(sym), sym, "cond") if sym else None
+                cb = cb or self._h(market_of(sym) if sym else "KR", "cond", self.on_conditional_update)
                 if cb:
                     cb(data)
         elif ftype == "subscriptions":

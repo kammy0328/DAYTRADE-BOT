@@ -5,7 +5,6 @@ import hmac
 import json
 import time
 
-import pytest
 
 from coin import strategies as S
 

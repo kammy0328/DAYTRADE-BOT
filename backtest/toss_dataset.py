@@ -21,6 +21,10 @@ MARKETS_OF = {"KR": ("KOSPI", "KOSDAQ"), "US": ("NYSE", "NASDAQ", "AMEX")}
 
 INDEX_PROXY = {"KOSPI": "069500", "KOSDAQ": "229200"}   # KODEX 200 · KODEX 코스닥150
 
+# 같은 날 같은 시장 전 종목 일봉은 한 번만 받는다 (메인 단타 계산 뒤 이어서 도는 동전주 탭 계산이 다시 받지 않게)
+_DAILY: dict[tuple, tuple] = {}          # (시장, 날짜) → (받은 시각, 받은 일봉 수, 종목, 일봉)
+_DAILY_TTL = 2 * 3600                    # 메모리를 오래 잡지 않게 (미국 전 종목 일봉은 100MB 가 넘을 수 있다)
+
 
 def proxy_index_bars(bars: dict, prev_close: dict, ipc: dict, days: list) -> dict[str, list[dict]]:
     """지수 분봉 대용: 지수 ETF 분봉 × (지수 전일 종가 / ETF 전일 종가). 등락률과 이평 위치가 지수와 거의 같다."""
@@ -40,34 +44,60 @@ def proxy_index_bars(bars: dict, prev_close: dict, ipc: dict, days: list) -> dic
         out[ix] = rows
     return out
 
+async def _fetch_daily(cli, market: str, n_days: int, progress=lambda *_: None) -> tuple[dict, dict]:
+    """전 종목(보통주, 스팩 제외) 목록과 일봉."""
+    syms: dict[str, str] = {}
+    for ex in MARKETS_OF[market]:
+        res = await cli._request("GET", "/api/v1/stocks/all", "STOCK_ALL",
+                                 params={"market": ex, "securityType": "STOCK", "commonShare": "true"})
+        for r in res or []:
+            if "스팩" not in r.get("name", "") and "ACQUISITION" not in r.get("name", "").upper():
+                syms[r["symbol"]] = r.get("name", r["symbol"])
+    progress(f"종목 {len(syms)}개 일봉 조회 중")
+    daily: dict[str, list[dict]] = {}
+    sem = asyncio.Semaphore(8)
+
+    async def fd(s):
+        async with sem:
+            try:
+                daily[s] = await cli.get_daily_candles(s, n_days + 20)
+            except BrokerError:
+                pass
+    await asyncio.gather(*(fd(s) for s in syms))
+    return syms, daily
+
+
 async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print,
-                          cli: TossClient | None = None, include_today: bool = False) -> ReplayDataset:
-    """cli 를 넘기면 실행 중인 엔진의 클라이언트를 같이 쓴다 (토큰은 클라이언트당 1개만 유효하므로 새로 만들면 안 됨)."""
+                          cli: TossClient | None = None, include_today: bool = False,
+                          band: tuple | None = None, min_amount: float = 0.0) -> ReplayDataset:
+    """cli 를 넘기면 실행 중인 엔진의 클라이언트를 같이 쓴다 (토큰은 클라이언트당 1개만 유효하므로 새로 만들면 안 됨).
+    band=(하한, 상한): 동전주 탭처럼 전일 종가가 그 가격대인 종목만 그날 유니버스에 넣는다 (min_amount: 그날 거래대금 하한)."""
     own = cli is None
     if own:
         cli = TossClient(settings, trading_enabled=False)
         await cli.start()
-    db = LoggerDB(settings.db_path.replace(".sqlite3", "_cache.sqlite3"), "cache")
+    src = settings.db_path
+    if getattr(settings, "lane", ""):
+        # 동전주 탭도 메인 단타의 분봉 캐시를 같이 쓴다 (같은 종목·지수 분봉을 두 번 받지 않게)
+        from config.settings import DATA_DIR as _DD
+        src = str(_DD / ("daytrade.sqlite3" if market == "KR" else f"daytrade_{market.lower()}.sqlite3"))
+    db = LoggerDB(src.replace(".sqlite3", "_cache.sqlite3"), "cache")
     tz = settings.profile.tz
     try:
-        syms: dict[str, str] = {}
-        for ex in MARKETS_OF[market]:
-            res = await cli._request("GET", "/api/v1/stocks/all", "STOCK_ALL",
-                                     params={"market": ex, "securityType": "STOCK", "commonShare": "true"})
-            for r in res or []:
-                if "스팩" not in r.get("name", "") and "ACQUISITION" not in r.get("name", "").upper():
-                    syms[r["symbol"]] = r.get("name", r["symbol"])
-        progress(f"종목 {len(syms)}개 일봉 조회 중")
-        daily: dict[str, list[dict]] = {}
+        import time as _time
+        for k in [k for k, v in _DAILY.items() if _time.time() - v[0] >= _DAILY_TTL]:
+            del _DAILY[k]
+        key = (market, datetime.now(tz).date().isoformat())
+        hit = _DAILY.get(key)
+        if hit is not None and _time.time() - hit[0] < _DAILY_TTL and hit[1] >= n_days + 20:
+            syms, daily = dict(hit[2]), dict(hit[3])
+            progress(f"종목 {len(syms)}개 일봉: 오늘 받은 것 다시 씀")
+        else:
+            syms, daily = await _fetch_daily(cli, market, n_days, progress)
+            for k in [k for k in _DAILY if k[0] == market]:
+                del _DAILY[k]
+            _DAILY[key] = (_time.time(), n_days + 20, dict(syms), dict(daily))
         sem = asyncio.Semaphore(8)
-
-        async def fd(s):
-            async with sem:
-                try:
-                    daily[s] = await cli.get_daily_candles(s, n_days + 20)
-                except BrokerError:
-                    pass
-        await asyncio.gather(*(fd(s) for s in syms))
         all_days = sorted({c["t"].date() for v in daily.values() for c in v})
         today = datetime.now(tz).date()
         days = [d for d in all_days if d < today or (include_today and d == today)][-n_days:]
@@ -78,6 +108,10 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                 for a, b in zip(rows, rows[1:]):
                     if b["t"].date() == d:
                         prev_close[(s, d)] = a["c"]
+                        if band is not None and not (band[0] <= a["c"] <= band[1]):
+                            continue                  # 전일 종가 기준 (그날 값을 쓰면 미래를 보는 셈)
+                        if b["c"] * b["v"] < min_amount:
+                            continue
                         vals.append((b["c"] * b["v"], s))
             vals.sort(reverse=True)
             universe[d] = [s for _, s in vals[:top_n]]

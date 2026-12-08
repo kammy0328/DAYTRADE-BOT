@@ -59,6 +59,8 @@ LABELS = {
     "scalp_tight": "스캘핑 (+0.6% 익절 / -0.4% 손절)",
     "scalp_wide": "스캘핑 (+1.0% 익절 / -0.5% 손절)",
 }
+from config.penny import PENNY_LABELS as _PL  # noqa: E402
+LABELS.update(_PL)
 
 
 PAPER_CALIB_MIN = 20      # 체결가 비교(매수·매도 각각)가 이만큼(같은 거래 10쌍) 쌓이면 페이퍼 비교로 체결 보정
@@ -214,8 +216,10 @@ class AutoTuner:
     def __init__(self, settings, client=None, dataset_builder=None):
         self.s = settings
         self.market = settings.market
+        self.lane = getattr(settings, "lane", "")
+        self.key = settings.fkey if hasattr(settings, "fkey") else self.market.lower()
         self.cli = client
-        self.path = DATA_DIR / f"wf_matrix_{self.market.lower()}.json"
+        self.path = DATA_DIR / f"wf_matrix_{self.key}.json"
         self.status = ""
         self.running = False
         self.last_result: dict | None = None
@@ -247,7 +251,7 @@ class AutoTuner:
     # ------------------------------------------------------------------ 체결 보정
     @property
     def calib_path(self):
-        return DATA_DIR / f"exec_calib_{self.market.lower()}.json"
+        return DATA_DIR / f"exec_calib_{self.key}.json"
 
     def penalty_ticks(self) -> int:
         try:
@@ -288,9 +292,19 @@ class AutoTuner:
             pen = max(0, min(5, round(sum(need) / len(need))))
         cal = _read_calib(self.calib_path)
         cal.update({"market": self.market, "replay_pen": pen, "history": hist})
+        if self.lane and not live:
+            # 가상 매매 탭(동전주): 가상 결과가 리플레이보다 꾸준히 나쁘면 리플레이가 낙관적 → 체결 보정 +1틱
+            from backtest.doctor import lane_bump
+            nb = lane_bump(hist, cal)
+            if nb is not None:
+                cal["replay_pen"] = nb
+                cal["lane_bump_day"] = day
+                rep["lane_bump"] = nb
         cal["penalty_ticks"] = _final_pen(cal)
         _write_calib(self.calib_path, cal)
         rep["penalty_ticks"] = cal["penalty_ticks"]
+        from backtest.doctor import diagnose
+        rep["doctor"] = diagnose(hist, int(cal["penalty_ticks"]))
         return rep
 
     # ------------------------------------------------------------------ 실행
@@ -298,6 +312,11 @@ class AutoTuner:
         if self._build is not None:
             return await self._build(n_days)
         from backtest.toss_dataset import build_from_toss
+        if self.lane:     # 동전주: 그날 전일 종가가 가격대 안이고 거래대금이 기준 이상인 종목 중 상위
+            sc = self.s.scanner
+            return await build_from_toss(self.s, self.market, n_days, top_n=80, progress=lambda *_: None, cli=self.cli,
+                                         include_today=True, band=(sc.min_price, sc.max_price or 1e18),
+                                         min_amount=sc.min_trading_amount * 0.5)
         return await build_from_toss(self.s, self.market, n_days, progress=lambda *_: None,
                                      cli=self.cli, include_today=True)
 
@@ -309,7 +328,7 @@ class AutoTuner:
             mat, detail = body.get("matrix", {}), body.get("detail", {})
             if body and (body.get("penalty", 0) != pen or body.get("v") != MATRIX_VERSION):
                 mat, detail = {}, {}     # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산
-            cands = candidates(self.market)
+            cands = candidates(self.market, self.lane)
             have = sorted({d for row in mat.values() for d in row})
             window = have[-min(LOOKBACK, max(len(have), MIN_DAYS)):]
             # 새로 넣은 후보가 지난 날짜 기록이 없으면 그 기간을 다시 받아 같은 날들로 비교한다
@@ -336,6 +355,8 @@ class AutoTuner:
                 def _wait_note(on: bool, run_note=run_note):
                     self.status = "다른 시장이 장중이라 전략 계산을 잠시 멈췄습니다 (장이 끝나면 이어서)" if on else run_note
                 kw = {"busy": self.busy, "on_wait": _wait_note} if self.busy is not None else {}
+                if self.lane:
+                    kw["lane"] = self.lane
                 per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, todo, **kw)
                 drow = detail.setdefault(name, {})
                 for d, v in per_day.items():
@@ -346,7 +367,7 @@ class AutoTuner:
                         row[d] = v
                 self.save(mat, detail, pen)
             mat = {k: v for k, v in self.load().items() if k in cands}
-            res = self.decide(mat)
+            res = self.decide_lane(mat) if self.lane else self.decide(mat)
             warn = self.sanity(detail, mat)
             if warn:
                 res["anomaly"] = warn
@@ -425,6 +446,73 @@ class AutoTuner:
         return self.last_result
 
 
+LANE_MIN_DAYS = 5          # 탭(동전주) 자동 판단: 이만큼 쌓이기 전에는 기본 후보로 가상 매매
+
+
+def lane_stats(mat: dict, keys: list[str]) -> dict:
+    """후보마다: 합계·앞/뒤 절반·이익일 비율·'합계가 + 일 확률'(날짜를 다시 뽑아 2,000번)·최대 낙폭 (일 수익률 누적)."""
+    import random
+    out = {}
+    h = len(keys) // 2
+    for k, row in mat.items():
+        if not keys or not all(d in row for d in keys):
+            continue
+        vals = [row[d] for d in keys]
+        rng = random.Random(11)
+        n = len(vals)
+        conf = sum(1 for _ in range(2000) if sum(rng.choice(vals) for _ in range(n)) > 0) / 2000 if any(vals) else 0.0
+        eq = pk = mdd = 0.0
+        for v in vals:
+            eq += v
+            pk = max(pk, eq)
+            mdd = max(mdd, pk - eq)
+        out[k] = {"sum": sum(vals), "first": sum(vals[:h]), "second": sum(vals[h:]), "conf": conf, "mdd": mdd,
+                  "days": n, "active_days": sum(1 for v in vals if abs(v) > 1e-12)}
+    return out
+
+
+def lane_eligible(st: dict, days: int) -> bool:
+    """실거래 후보 조건: 20거래일 이상, 합계 +, 앞·뒤 절반 모두 +, 우연일 확률 20% 미만, 거래한 날 8일 이상."""
+    return (days >= MIN_DAYS and st["sum"] > 0 and st["first"] > 0 and st["second"] > 0
+            and st["conf"] >= CONF_MIN and st["active_days"] >= CONF_MIN_DAYS)
+
+
+def _decide_lane(self, mat: dict[str, dict[str, float]]) -> dict:
+    """동전주 같은 탭: 검증된 기본 전략이 없으므로 '기본 유지'가 아니라 후보끼리 겨룬다.
+    - 조건(lane_eligible)을 넘는 후보가 있으면 그중 1등 → 실거래 후보 (proven)
+    - 없으면 최근 성적 1등으로 가상 매매만 계속 (기록을 쌓아 실제·리플레이 차이를 진단하기 위해)"""
+    from config.penny import DEFAULT_PICK
+    default = DEFAULT_PICK.get(self.lane, "pn_base")
+    keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+    st = lane_stats(mat, keys)
+    ranking = [(label(k), round(v["sum"] * 100, 2)) for k, v in sorted(st.items(), key=lambda x: -x[1]["sum"])[:5]]
+    ok = {k: v for k, v in st.items() if lane_eligible(v, len(keys))}
+    if ok:
+        pick, proven = max(ok, key=lambda k: ok[k]["sum"]), True
+        v = ok[pick]
+        why = (f"최근 {len(keys)}일 {label(pick)} {v['sum'] * 100:+.2f}% (앞 {v['first'] * 100:+.2f}% · 뒤 {v['second'] * 100:+.2f}%, "
+               f"신뢰도 {v['conf'] * 100:.0f}%) → 실거래 후보")
+    elif len(keys) < LANE_MIN_DAYS or not st:
+        pick, proven = default, False
+        why = f"성적 쌓는 중 ({len(keys)}/{MIN_DAYS}거래일). 기본 후보로 가상 매매만 합니다"
+    else:
+        pick, proven = max(st, key=lambda k: st[k]["sum"]), False
+        v = st[pick]
+        why = (f"최근 {len(keys)}일 검증을 넘은 전략이 없습니다 (1등 {label(pick)} {v['sum'] * 100:+.2f}%, "
+               f"신뢰도 {v['conf'] * 100:.0f}%). 가상 매매로만 기록을 쌓습니다")
+    pv = st.get(pick) or {}
+    write_active(self.market, pick, pv.get("sum", 0.0), len(keys), "next", lane=self.lane,
+                 extra={"proven": proven, "replay_mdd": pv.get("mdd", 0.0), "conf": pv.get("conf", 0.0)})
+    self.last_result = {"pick": pick, "label": label(pick), "trade": True, "proven": proven, "days": len(keys),
+                        "ranking": ranking, "why": why}
+    self.status = f"다음 거래일: {label(pick)} · {why}"
+    log.info("%s %s 자동 판단: %s", self.market, self.lane, self.status)
+    return self.last_result
+
+
+AutoTuner.decide_lane = _decide_lane
+
+
 def _hold(busy, on_wait=None, step: float = 15.0) -> None:
     """다른 시장이 장중(또는 곧 개장)이면 무거운 계산을 멈추고 기다린다. 계산 스레드가 CPU 를 잡아
     실시간 매매·화면이 느려지는 것을 막는다 (같은 프로그램이라 파이썬 GIL 을 나눠 쓴다)."""
@@ -439,7 +527,7 @@ def _hold(busy, on_wait=None, step: float = 15.0) -> None:
         on_wait(False)
 
 
-def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_wait=None) -> dict[str, float]:
+def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_wait=None, lane: str = "") -> dict[str, float]:
     """별도 스레드의 별도 이벤트 루프에서 리플레이 (실시간 엔진·화면이 멈추지 않게). 하루 끝날 때마다 busy 를 확인."""
     import threading
     from backtest.market_replay import run_replay
@@ -447,7 +535,7 @@ def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_
     old_name, th.name = th.name, f"replay-{market}"       # 로그 필터가 이 스레드의 가상 매매 기록을 거른다
 
     async def go():
-        r = await run_replay(lambda: make_settings(market, ov), ds, days, progress=lambda *_: _hold(busy, on_wait))
+        r = await run_replay(lambda: make_settings(market, ov, lane=lane), ds, days, progress=lambda *_: _hold(busy, on_wait))
         return {x["day"]: {"ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip")} for x in r["per_day"]}
     try:
         return asyncio.run(go())
