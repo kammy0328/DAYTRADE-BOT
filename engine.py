@@ -145,6 +145,11 @@ class Engine:
             self.risk.manual_pause = not bool(resume)
             if resume:
                 self.db.kv_set(f"resume_running:{self.market}", False, shared=True)
+        self.saver = None
+        self._saver_px_at = 0.0
+        if self.interactive and self.market == "KR":
+            from execution.saver import Saver
+            self.saver = Saver(self.db)
         self.tuner = None
         if self.mode in ("paper", "live") and isinstance(self.md, TossClient):
             from backtest.auto_tune import AutoTuner
@@ -951,6 +956,11 @@ class Engine:
                     log.debug("governor: %r", e)
             if self.phase not in (Phase.CLOSED, Phase.AFTER):
                 await self._regime_step()
+            if self.saver is not None:
+                try:
+                    await self._saver_tick()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("saver tick: %r", e)
             # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다
             if self.interactive and self.regime.need_display:
                 try:
@@ -1097,9 +1107,140 @@ class Engine:
             # 매도 체결이 잔고 조회에 반영될 시간을 준 뒤 대조 제외를 푼다
             asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
 
+    # ------------------------------------------------------------------ 대기 자금 모으기 (기본 꺼짐)
+    SAVER_DEMO_PX = {"069500": 58_000.0, "360750": 24_500.0, "411060": 31_000.0}
+
+    async def _saver_price(self, sym: str) -> float | None:
+        fn = getattr(self.md, "get_orderbook", None)
+        if fn is not None:
+            try:
+                book = await fn(sym)
+                if book and book.get("ask"):
+                    return float(book["ask"])
+            except BrokerError:
+                pass
+        return self.last_price(sym) or (self.SAVER_DEMO_PX.get(sym) if self.mode == "demo" else None)
+
+    async def _saver_tick(self) -> None:
+        sv = self.saver
+        if sv is None or self.phase not in (Phase.TRADING, Phase.NO_NEW_ENTRY):
+            return
+        now = self.clock.now()
+        day, sym = now.date().isoformat(), sv.st["symbol"]
+        if sv.st["shares"] > 0 and self.clock.monotonic() >= self._saver_px_at:      # 평가액 갱신 (5분마다)
+            self._saver_px_at = self.clock.monotonic() + 300
+            px = await self._saver_price(sym)
+            if px:
+                sv.st["px"] = px
+        if not sv.due(day, now.time()):
+            return
+        if self.risk.manual_pause or (self.mode == "live" and not self.risk.armed):
+            sv.skip(day, "자동 매매가 꺼져 있어 기다리는 중", done=False)
+            return
+        if sym in self.pf.positions or self.om.active_order(sym) is not None:
+            sv.skip(day, "봇이 같은 종목을 거래 중이라 기다리는 중", done=False)
+            return
+        sv.busy = True
+        try:
+            sv.fund(day)
+            ask = await self._saver_price(sym)
+            if not ask:
+                sv.skip(day, "가격을 받지 못해 잠시 뒤 다시 시도", done=False)
+                return
+            qty = sv.plan(ask)
+            if qty <= 0:
+                sv.skip(day, f"1주({fmt_px(sym, ask)})가 될 때까지 모으는 중 · 지금 {fmt_money(self.market, sv.st['carry'])}")
+                return
+            if self.mode != "live" or not isinstance(self.trading, TossClient):
+                sv.filled(day, qty, ask, qty * ask * 0.00015)            # 페이퍼·데모: 가상 체결
+                self.log("info", f"모으기(가상): {sv.st['name']} {qty}주 · {fmt_px(sym, ask)}", "save")
+                self.journal.write(now, "save_buy", s=sym, qty=qty, px=ask, paper=True)
+                return
+            try:
+                bp = await self.trading.get_buying_power(market=self.market)
+            except BrokerError as e:
+                sv.skip(day, f"주문가능금액 조회 실패 ({e.code}), 잠시 뒤 다시 시도", done=False)
+                return
+            qty = min(qty, int(bp // (ask * 1.01)))
+            if qty <= 0:
+                sv.skip(day, f"주문가능금액이 부족해 오늘은 건너뜀 ({fmt_money(self.market, bp)})")
+                return
+            self.rec.ignore = set(self.rec.ignore) | {sym}
+            try:
+                try:
+                    oid = await self.trading.place_order(new_client_id("sav"), sym, Side.BUY, qty, OrderType.MARKET, None)
+                except BrokerError as e:
+                    sv.skip(day, f"매수 주문 거부: {e.code} {e.message}")
+                    self.log("warn", f"모으기 주문 거부: {e.code} {e.message}", "save")
+                    return
+                u, st = await self._await_order(oid)
+                got = int(getattr(u, "filled_qty", 0) or 0) if u else 0
+                if st != OrderState.FILLED:
+                    try:
+                        await self.trading.cancel_order(oid)
+                    except BrokerError:
+                        pass
+                    try:                                   # 취소 사이에 일부 체결됐을 수 있어 한 번 더 확인
+                        u = await self.trading.get_order(oid)
+                        got = int(getattr(u, "filled_qty", 0) or 0)
+                    except BrokerError:
+                        pass
+                    if st is None and u is None:
+                        # 주문 상태를 확인하지 못함: 체결됐을 수도 있으니 오늘은 다시 주문하지 않는다
+                        sv.skip(day, "주문 결과를 확인하지 못했습니다. 토스 앱에서 확인해 주세요")
+                        self.log("warn", "모으기: 주문 결과 확인 실패. 오늘은 다시 주문하지 않습니다", "save")
+                        self.notifier.fire("SAVE", f"모으기 주문 결과를 확인하지 못했습니다 ({sv.st['name']} {qty}주). 토스 앱에서 확인해 주세요", 0)
+                        return
+                if got > 0:
+                    px = u.avg_fill_price or ask
+                    self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + got       # 봇이 팔지 않는 보유분으로
+                    self.db.kv_set(f"{self.day.isoformat()}:baseline", self.pf.baseline)
+                    sv.filled(day, got, px, (u.commission or 0.0) + (u.tax or 0.0))
+                    self.log("info", f"모으기: {sv.st['name']} {got}주 매수 · {fmt_px(sym, px)} · 지금까지 {sv.st['shares']}주", "save")
+                    self.notifier.fire("SAVE", f"모으기: {sv.st['name']} {got}주 매수 {fmt_px(sym, px)} (지금까지 {sv.st['shares']}주)", 0)
+                    self.journal.write(now, "save_buy", s=sym, qty=got, px=px)
+                else:
+                    sv.skip(day, "매수가 체결되지 않아 취소했습니다. 내일 다시 삽니다")
+            finally:
+                asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
+        except Exception as e:  # noqa: BLE001
+            log.exception("saver: %r", e)
+            sv.skip(day, f"오류로 오늘은 건너뜀: {e!r}")
+        finally:
+            sv.busy = False
+
+    async def save_config(self, arg) -> dict:
+        sv = self.saver
+        if sv is None:
+            return {"ok": False, "msg": "국내 시장에서만 쓸 수 있습니다"}
+        arg = arg if isinstance(arg, dict) else {}
+        if arg.get("reset"):
+            return {**sv.reset(), "save": sv.view()}
+        sym, name = arg.get("symbol"), None
+        if sym is not None and str(sym).strip().upper() != sv.st["symbol"]:
+            sym = str(sym).strip().upper()
+            from execution.saver import PRESETS
+            name = PRESETS.get(sym)
+            if name is None:
+                try:
+                    info = await self.md.get_stocks([sym])
+                except BrokerError as e:
+                    return {"ok": False, "msg": f"종목을 확인하지 못했습니다: {e.code}"}
+                if sym not in info:
+                    return {"ok": False, "msg": f"종목을 찾을 수 없습니다 ({sym})"}
+                name = info[sym].name
+        res = sv.configure(on=arg.get("on"), symbol=sym, amount=arg.get("amount"), name=name)
+        if res.get("ok"):
+            v = sv.view()
+            self.log("info", f"모으기 설정: {'켜짐' if v['on'] else '꺼짐'} · {v['name']} · 하루 {fmt_money(self.market, v['amount'])}", "save")
+            res["save"] = v
+        return res
+
     async def command(self, cmd: str, arg=None) -> dict:
         if cmd == "test_order":
             return await self.test_order(arg)
+        if cmd == "save_config":
+            return await self.save_config(arg)
         if cmd in ("halt", "pause"):
             self.risk.manual_pause = True
             self.db.kv_set("user_halt", True, shared=True)
@@ -1329,6 +1470,7 @@ class Engine:
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
             "next_open": self.schedule.next_open(now).isoformat(),
             "risk": self.risk.to_dict(), "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
+            "save": self.saver.view() if self.saver is not None else None,
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,

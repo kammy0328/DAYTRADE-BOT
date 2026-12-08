@@ -1,0 +1,100 @@
+"""대기 자금 모으기: 하루 한 번, 1주가 될 때까지 이월, 산 주식은 봇이 건드리지 않음."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core.clock import Phase
+from core.models import Side
+from tests.test_order_test import FakeToss, data_dir  # noqa: F401
+
+KST = timezone(timedelta(hours=9))
+
+
+class Clk:
+    def __init__(self, now):
+        self._now, self._m = now, 0.0
+
+    def now(self):
+        return self._now
+
+    def monotonic(self):
+        self._m += 1.0
+        return self._m
+
+
+@pytest.fixture
+def eng(settings, data_dir):  # noqa: F811
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings)
+    e.mode = "live"
+    e.trading = e.md = FakeToss()            # 매도호가 1,305원
+    e.phase = Phase.TRADING
+    e.risk.manual_pause = False
+    e.risk.armed = True
+    e.clock = Clk(datetime(2026, 12, 9, 10, 5, tzinfo=KST))
+    yield e
+    e.db.close()
+
+
+async def test_off_by_default_places_nothing(eng):
+    assert eng.saver is not None and not eng.saver.st["on"]
+    await eng._saver_tick()
+    assert eng.trading.placed == []
+
+
+async def test_buys_once_a_day_and_keeps_shares_out_of_bot_book(eng):
+    assert (await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 3000}))["ok"]
+    await eng._saver_tick()
+    assert eng.trading.placed == [("114800", Side.BUY, 2, "MARKET")]          # 3,000원 → 1,305원 × 2주
+    v = eng.saver.view()
+    assert v["shares"] == 2 and abs(v["invested"] - (2 * 1305 + 0.2)) < 1e-6 and v["carry"] == pytest.approx(3000 - 2610.2)
+    assert eng.pf.baseline["114800"] == 2 and not eng.pf.positions            # 봇 장부에는 없음 (팔지 않음)
+    await eng._saver_tick()                                                    # 같은 날 다시 사지 않는다
+    assert len(eng.trading.placed) == 1
+    eng.clock._now += timedelta(days=1)
+    await eng._saver_tick()                                                    # 다음 날: 이월 389.8 + 3,000 → 2주
+    assert eng.trading.placed[-1] == ("114800", Side.BUY, 2, "MARKET") and eng.saver.view()["shares"] == 4
+
+
+async def test_carries_over_until_one_share(eng):
+    await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 1000})
+    await eng._saver_tick()
+    assert eng.trading.placed == [] and eng.saver.st["carry"] == 1000 and "모으는 중" in eng.saver.st["note"]
+    eng.clock._now += timedelta(days=1)
+    await eng._saver_tick()
+    assert eng.trading.placed == [("114800", Side.BUY, 1, "MARKET")]
+
+
+async def test_waits_when_paused_before_ten_or_not_armed(eng):
+    await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 3000})
+    eng.risk.manual_pause = True
+    await eng._saver_tick()
+    assert eng.trading.placed == [] and eng.saver.st["done_day"] == ""          # 오늘 몫은 남겨 둔다
+    eng.risk.manual_pause, eng.risk.armed = False, False
+    await eng._saver_tick()
+    assert eng.trading.placed == []
+    eng.risk.armed = True
+    eng.clock._now = eng.clock._now.replace(hour=9, minute=30)
+    await eng._saver_tick()
+    assert eng.trading.placed == []
+    eng.clock._now = eng.clock._now.replace(hour=10, minute=1)
+    await eng._saver_tick()
+    assert len(eng.trading.placed) == 1 and eng.saver.st["carry"] < 3000        # 기다린 동안 금액이 두 번 쌓이지 않음
+
+
+async def test_config_validation_and_symbol_lock(eng):
+    assert not (await eng.command("save_config", {"amount": 10}))["ok"]
+    assert not (await eng.command("save_config", {"symbol": "12"}))["ok"]
+    await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 3000})
+    await eng._saver_tick()
+    r = await eng.command("save_config", {"symbol": "069500"})
+    assert not r["ok"] and "이미" in r["msg"]                                    # 모은 주식이 있으면 종목을 못 바꿈
+    assert (await eng.command("save_config", {"reset": True}))["ok"] and eng.saver.view()["shares"] == 0
+
+
+async def test_paper_mode_is_virtual(eng):
+    eng.mode = "paper"
+    await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 3000})
+    await eng._saver_tick()
+    assert eng.trading.placed == [] and eng.saver.view()["shares"] == 2 and "114800" not in eng.pf.baseline

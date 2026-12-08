@@ -1,0 +1,226 @@
+"""매일 점검용 요약: PC 의 data 폴더(로그·일지·매매 DB·자동 판단 표)를 읽어 한 장으로 정리한다.
+
+    python tools/daily_review.py <data 폴더> [--days 10] [--json out.json]
+
+읽는 것: bot.log*, journal/*.jsonl, daytrade*.sqlite3 (-wal 포함), wf_matrix_*.json, active_params_*.json, coin_*paper*.json
+읽지 않는 것: vault.bin (API 키 금고). 이 파일은 절대 복사·출력하지 않는다.
+결과는 숫자 요약뿐이며 원본 로그는 저장소에 넣지 않는다.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+SWITCH_MARGIN = 0.01          # backtest/auto_tune.py 와 같은 기준: 도전자가 1%p 넘게 앞서고 앞·뒤 절반 모두 뒤지지 않을 때만 교체
+NUM = re.compile(r"[-+]?\d[\d,.:]*")
+
+
+def _pct(x: float) -> str:
+    return f"{x * 100:+.2f}%"
+
+
+def log_summary(folder: Path, out: dict, p=print) -> None:
+    files = sorted(folder.glob("bot.log*"), key=lambda f: f.stat().st_mtime)
+    if not files:
+        return p("로그 없음")
+    lv = collections.Counter()
+    msgs = {"ERROR": collections.Counter(), "WARNING": collections.Counter()}
+    first = {}
+    tb = 0
+    versions, last_ts = [], ""
+    for f in files[-3:]:
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ (\w+)\s+(\S+): (.*)", line)
+            if not m:
+                tb += line.startswith("Traceback")
+                continue
+            ts, level, src, msg = m.groups()
+            last_ts = ts
+            lv[level] += 1
+            v = re.search(r"버전 (\d+\.\d+\.\d+)|v(\d+\.\d+\.\d+)", msg)
+            if v and (v.group(1) or v.group(2)) not in versions:
+                versions.append(v.group(1) or v.group(2))
+            if level in msgs:
+                key = f"{src}: {NUM.sub('#', msg)[:110]}"
+                msgs[level][key] += 1
+                first.setdefault(key, f"{ts} {msg[:160]}")
+    p(f"## 로그 ({', '.join(f.name for f in files[-3:])}) 마지막 기록 {last_ts}")
+    p(f"줄 수: {dict(lv)} · Traceback {tb}건 · 로그에 보이는 버전: {versions[-3:] or '없음'}")
+    for level in ("ERROR", "WARNING"):
+        if msgs[level]:
+            p(f"### {level} 상위")
+            for k, n in msgs[level].most_common(8):
+                p(f"- {n}회 · {first[k]}")
+    out["log"] = {"levels": dict(lv), "tracebacks": tb, "versions": versions, "last": last_ts,
+                  "errors": msgs["ERROR"].most_common(8), "warnings": msgs["WARNING"].most_common(8)}
+
+
+def journal_summary(folder: Path, days: int, out: dict, p=print) -> None:
+    files = sorted((folder / "journal").glob("*.jsonl"))
+    if not files:
+        return
+    p("\n## 매매 일지 (신호·필터)")
+    out["journal"] = {}
+    for f in files[-days * 4:]:
+        kinds, blocks, locked, reg_n, auto = collections.Counter(), collections.Counter(), 0, 0, None
+        trading = False
+        for line in f.open(encoding="utf-8", errors="replace"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            k = r.get("k")
+            kinds[k] += 1
+            if k == "phase":
+                trading = r.get("to") in ("TRADING", "NO_NEW_ENTRY", "OPENING")
+            elif k == "regime" and trading and r.get("enabled", True):
+                reg_n += 1
+                locked += bool(r.get("locked"))
+            elif k == "signal":
+                blocks[r.get("block") or "진입"] += 1
+            elif k == "auto":
+                auto = {"pick": r.get("pick"), "trade": r.get("trade"), "days": r.get("days"), "ranking": r.get("ranking")}
+        if kinds["bar"] + kinds["signal"] + kinds["regime"] == 0:
+            continue
+        share = locked / reg_n if reg_n else None
+        p(f"- {f.stem}: 신호 {kinds['signal']}건 {dict(blocks.most_common(6))} · 시장 필터 잠김 {('%.0f%%' % (share * 100)) if share is not None else '-'}"
+          + (f" · 자동 판단 {auto['pick']} ({auto['days']}일)" if auto else ""))
+        if auto and auto.get("ranking"):
+            p("  순위: " + ", ".join(f"{n} {v:+.2f}%" for n, v in auto["ranking"][:6]))
+        out["journal"][f.stem] = {"signals": kinds["signal"], "blocks": dict(blocks), "lock_share": share, "auto": auto}
+
+
+def trades_summary(folder: Path, days: int, out: dict, p=print) -> None:
+    out["trades"] = {}
+    for db in sorted(folder.glob("daytrade*.sqlite3")):
+        if "cache" in db.name:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:                 # 읽기 전용 폴더일 수 있어 복사해서 연다 (-wal 포함)
+            for ext in ("", "-wal", "-shm"):
+                src = Path(str(db) + ext)
+                if src.exists():
+                    shutil.copy(src, Path(tmp) / src.name)
+            try:
+                con = sqlite3.connect(str(Path(tmp) / db.name))
+                con.row_factory = sqlite3.Row
+                rows = con.execute("SELECT day, mode, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, net, costs, reason "
+                                   "FROM trades ORDER BY day, exit_time").fetchall()
+                kv = {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM kv WHERE key LIKE '%saver' OR key LIKE '%user_halt%'")}
+                con.close()
+            except sqlite3.Error as e:
+                p(f"\n## 매매 기록 {db.name}: 읽지 못함 ({e})")
+                continue
+        mk = "US" if "_us" in db.name else "KR"
+        p(f"\n## 매매 기록 {mk} ({db.name}) 총 {len(rows)}건")
+        by = collections.defaultdict(list)
+        for r in rows:
+            by[(r["mode"], r["day"])].append(r)
+        recent = sorted(by)[-days * 2:]
+        for mode, day in recent:
+            rs = by[(mode, day)]
+            net = sum(r["net"] for r in rs)
+            why = collections.Counter(r["reason"] for r in rs)
+            p(f"- {day} {mode}: {len(rs)}건 · 순익 {net:+,.2f} · 이익 {sum(r['net'] > 0 for r in rs)}건 · 사유 {dict(why)}")
+        for mode in sorted({m for m, _ in by}):
+            rs = [r for (m, _), v in by.items() if m == mode for r in v]
+            net, wins = sum(r["net"] for r in rs), sum(r["net"] > 0 for r in rs)
+            reasons = collections.defaultdict(lambda: [0, 0.0])
+            for r in rs:
+                reasons[r["reason"]][0] += 1
+                reasons[r["reason"]][1] += r["net"]
+            p(f"  {mode} 전체: {len(rs)}건 · 순익 {net:+,.2f} · 승률 {wins / len(rs) * 100:.0f}% · 사유별 "
+              + ", ".join(f"{k} {n}건 {v:+,.0f}" for k, (n, v) in sorted(reasons.items(), key=lambda x: x[1][1])))
+            out["trades"][f"{mk}:{mode}"] = {"n": len(rs), "net": net, "wins": wins, "days": len({d for (m, d) in by if m == mode}),
+                                             "by_reason": {k: v for k, v in reasons.items()}}
+        for k, v in kv.items():
+            if k.endswith("saver"):
+                try:
+                    s = json.loads(v)
+                    p(f"  모으기({k.split(':')[0]}): {'켜짐' if s.get('on') else '꺼짐'} · {s.get('name')} {s.get('shares')}주 · 넣은 돈 {s.get('invested', 0):,.0f}")
+                except ValueError:
+                    pass
+
+
+def matrix_summary(folder: Path, out: dict, p=print) -> None:
+    out["matrix"] = {}
+    for f in sorted(folder.glob("wf_matrix_*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        mk = d.get("market", f.stem[-2:].upper())
+        act = {}
+        try:
+            act = json.loads((folder / f"active_params_{mk.lower()}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        pick = act.get("pick")
+        rowsd = {}
+        for name, per in (d.get("matrix") or {}).items():
+            days = sorted(per)
+            h = len(days) // 2
+            tr = sum((d.get("detail", {}).get(name, {}).get(x, {}) or {}).get("trades", 0) for x in days)
+            rowsd[name] = {"all": sum(per.values()), "a": sum(per[x] for x in days[:h]), "b": sum(per[x] for x in days[h:]),
+                           "days": len(days), "trades": tr, "last5": sum(per[x] for x in days[-5:])}
+        if not rowsd:
+            continue
+        p(f"\n## 자동 판단 표 {mk} (v{d.get('v')}, {next(iter(rowsd.values()))['days']}일) · 지금 선택: {pick} · 만든 때 {act.get('generated_at')}")
+        base = rowsd.get(pick)
+        better = []
+        for name, r in sorted(rowsd.items(), key=lambda x: -x[1]["all"]):
+            flag = ""
+            if base and name != pick and r["all"] - base["all"] > SWITCH_MARGIN and r["a"] >= base["a"] and r["b"] >= base["b"]:
+                flag = "  ← 교체 기준 충족"
+                better.append(name)
+            p(f"- {name:<16} 전체 {_pct(r['all'])} · 앞 절반 {_pct(r['a'])} · 뒤 절반 {_pct(r['b'])} · 최근 5일 {_pct(r['last5'])} · {r['trades']}건"
+              + ("  (선택)" if name == pick else flag))
+        out["matrix"][mk] = {"pick": pick, "rows": rowsd, "better": better, "generated_at": act.get("generated_at")}
+
+
+def coin_summary(folder: Path, out: dict, p=print) -> None:
+    files = sorted(folder.glob("coin_*paper*.json"))
+    if not files:
+        return
+    p("\n## 코인 페이퍼")
+    out["coin"] = {}
+    for f in files:
+        try:
+            s = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        tr = s.get("trades") or []
+        net = sum(t.get("net_krw", 0) for t in tr)
+        p(f"- {f.stem}: {len(tr)}건 · 순익 {net:+,.0f}원 · 보유 {'있음' if s.get('pos') else '없음'} · 1회 금액 {s.get('notional', 0):,.0f}원")
+        out["coin"][f.stem] = {"n": len(tr), "net": net, "pos": bool(s.get("pos"))}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("folder")
+    ap.add_argument("--days", type=int, default=10)
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    folder = Path(a.folder)
+    if not folder.is_dir():
+        print("폴더가 없습니다:", folder)
+        return 2
+    out: dict = {}
+    log_summary(folder, out)
+    journal_summary(folder, a.days, out)
+    trades_summary(folder, a.days, out)
+    matrix_summary(folder, out)
+    coin_summary(folder, out)
+    if a.json:
+        Path(a.json).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

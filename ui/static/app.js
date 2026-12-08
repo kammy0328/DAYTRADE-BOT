@@ -855,7 +855,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); svDisarm(); svDirty = false; svRefresh(true); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -879,6 +879,74 @@
     $("#tstMsg").textContent = r.msg || (r.ok ? "정상" : "실패");
     $("#tstMsg").className = "tst-msg " + (r.ok ? "ok" : "bad");
     tstRefresh();
+  });
+
+  // ------------------------------------------------------------ 설정 → 대기 자금 모으기 (국내, 기본 꺼짐)
+  const svState = () => (S.states && S.states.KR && S.states.KR.save) || null;
+  let svArm = null, svDirty = false;
+  async function svApi(arg) {
+    const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd: "save_config", arg, market: "KR" }) });
+    return r.json();
+  }
+  function svForm() {
+    const sel = $("#svSym").value;
+    return { symbol: sel === "custom" ? $("#svCustom").value.trim().toUpperCase() : sel, amount: Number(String($("#svAmt").value).replace(/[^0-9]/g, "")) };
+  }
+  function svRefresh(force) {
+    const v = svState(), sec = $("#svSec");
+    sec.hidden = !v;
+    if (!v) return;
+    const sel = $("#svSym");
+    if (!sel.options.length || force) {
+      sel.innerHTML = v.presets.map(([c, n]) => `<option value="${c}">${escapeHtml(n)} (${c})</option>`).join("") + '<option value="custom">직접 입력</option>';
+    }
+    if (force || !svDirty) {
+      const preset = v.presets.some(([c]) => c === v.symbol);
+      sel.value = preset ? v.symbol : "custom";
+      $("#svCustom").value = preset ? "" : v.symbol;
+      $("#svCustomRow").hidden = preset;
+      $("#svAmt").value = Number(v.amount).toLocaleString("ko-KR");
+      svDirty = false;
+    }
+    const live = S.states.KR.mode === "live";
+    $("#svBadge").textContent = v.on ? (live ? "켜짐 · 실제 매수" : "켜짐 · 가상") : "꺼짐";
+    $("#svBadge").className = "sv-badge" + (v.on ? " on" : "");
+    $("#svStat").textContent = v.shares
+      ? `${v.name} ${v.shares}주 · 넣은 돈 ${krw(v.invested)} · 평가 ${sWon(v.gain)}`
+      : v.carry > 0 ? `모으는 중 ${krw(v.carry)}` : "아직 없음";
+    $("#svHint").textContent = v.on ? (v.note || "다음 거래일 10시 이후에 삽니다") : live ? "켜면 실제 계좌에서 매 거래일 자동으로 매수합니다." : "페이퍼에서는 가상으로만 삽니다. 실거래에서는 따로 켜야 합니다.";
+    $("#svHint").className = "muted set-hint";
+    if (!svArm) { $("#svBtn").textContent = v.on ? "끄기" : "켜기"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
+    $("#svSave").hidden = !svDirty;
+  }
+  function svDisarm() { clearTimeout(svArm); svArm = null; }
+  ["input", "change"].forEach((ev) => ["#svSym", "#svCustom", "#svAmt"].forEach((id) => $(id).addEventListener(ev, () => {
+    svDirty = true; $("#svCustomRow").hidden = $("#svSym").value !== "custom"; $("#svSave").hidden = false; svDisarm(); svRefresh();
+  })));
+  $("#svAmt").addEventListener("blur", () => { const n = Number(String($("#svAmt").value).replace(/[^0-9]/g, "")); if (n) $("#svAmt").value = n.toLocaleString("ko-KR"); });
+  async function svSend(arg) {
+    const r = await svApi(arg).catch(() => ({ ok: false, msg: "연결 오류" }));
+    if (!r.ok) { $("#svHint").textContent = r.msg || "저장하지 못했습니다"; $("#svHint").className = "muted set-hint warn"; return false; }
+    svDirty = false;
+    if (r.save && S.states.KR) S.states.KR.save = r.save;
+    svRefresh(true);
+    return true;
+  }
+  $("#svSave").addEventListener("click", () => svSend(svForm()));
+  $("#svBtn").addEventListener("click", async () => {
+    const v = svState(), b = $("#svBtn");
+    if (!v) return;
+    if (v.on) { svDisarm(); return svSend({ on: false }); }
+    const live = S.states.KR.mode === "live", f = svForm();
+    if (live && !svArm) {                       // 실거래: 한 번 더 눌러야 켜짐
+      b.textContent = `한 번 더 누르면 매 거래일 ${f.amount.toLocaleString("ko-KR")}원씩 실제로 삽니다`;
+      b.classList.add("armed");
+      svArm = setTimeout(() => { svArm = null; b.classList.remove("armed"); svRefresh(); }, 5000);
+      return;
+    }
+    svDisarm(); b.classList.remove("armed");
+    await svSend({ ...f, on: true });
   });
 
   // 창 닫기 확인 (프로그램이 닫기를 막고 이 창을 띄움)
@@ -1108,7 +1176,7 @@
 
   // ------------------------------------------------------------ 전체 현황 (주식 + 코인)
   const D = { chart: null, lines: {}, data: null, key: "" };
-  const DCOL = ["#ececec", "#f2b33d", "#2fbf71", "#4f8cff"];
+  const DCOL = ["#ececec", "#f2b33d", "#2fbf71", "#4f8cff", "#c77dff", "#ff8fab", "#5eead4"];
   const KIND = { live: "실거래", paper: "페이퍼", demo: "데모" };
   function initDashChart() {
     const LW = window.LightweightCharts;
@@ -1146,7 +1214,7 @@
         el = document.createElement("div"); el.className = "drow"; el.dataset.k = r.key; el.tabIndex = 0;
         el.style.animationDelay = i * 50 + "ms";
         el.innerHTML = `<span class="dn"><b></b><small></small></span><span class="ds"><i></i><span></span></span><span><b class="v td"></b><small class="sub tdo"></small></span><span><b class="v cm"></b></span><span><b class="v tr"></b><small class="sub wr"></small></span><span><b class="v cp"></b></span>`;
-        const go = () => (r.key === "KR" || r.key === "US" ? switchMarket(r.key) : showView("coin"));
+        const go = () => (r.key === "KR" || r.key === "US" ? switchMarket(r.key) : r.key === "SAVE" ? $("#btnSettings").click() : showView("coin"));
         el.addEventListener("click", go);
         el.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
         box.appendChild(el);
@@ -1154,13 +1222,13 @@
       el.querySelector(".dn b").innerHTML = `${escapeHtml(r.label)}<span class="kind ${r.kind}">${KIND[r.kind] || r.kind}</span>`;
       el.querySelector(".dn small").textContent = r.note || "";
       const st = el.querySelector(".ds i");
-      st.textContent = r.running ? "실행 중" : (r.kind === "paper" ? "시세 확인 중" : "정지됨"); st.className = r.running ? "on" : "";
+      st.textContent = r.hold ? (r.running ? "켜짐" : "꺼짐") : r.running ? "실행 중" : (r.kind === "paper" ? "시세 확인 중" : "정지됨"); st.className = r.running ? "on" : "";
       el.querySelector(".ds span").textContent = r.state || "";
-      const td = el.querySelector(".td"); td.textContent = r.fx_missing ? "-" : sWon(r.today); td.className = "v td " + cls(Math.round(r.today));
-      el.querySelector(".tdo").textContent = r.positions ? `보유 ${r.positions} · 평가 ${sWon(r.open)}` : "";
+      const td = el.querySelector(".td"); td.textContent = r.fx_missing || r.hold ? "-" : sWon(r.today); td.className = "v td " + cls(Math.round(r.today));
+      el.querySelector(".tdo").textContent = r.hold ? (r.pos_text || "") : r.positions ? `보유 ${r.positions} · 평가 ${sWon(r.open)}` : "";
       const cm = el.querySelector(".cm"); cm.textContent = r.trades ? sWon(r.cum) : "-"; cm.className = "v cm " + (r.trades ? cls(Math.round(r.cum)) : "");
       el.querySelector(".tr").textContent = r.trades ? `${r.trades}회` : "-";
-      el.querySelector(".wr").textContent = r.trades ? `승률 ${Math.round((r.wins / r.trades) * 100)}%` : "";
+      el.querySelector(".wr").textContent = r.hold ? (r.trades ? "매수" : "") : r.trades ? `승률 ${Math.round((r.wins / r.trades) * 100)}%` : "";
       el.querySelector(".cp").textContent = r.capital ? wonK(r.capital) : "-";
     });
     // 누적 손익 선
@@ -1176,10 +1244,11 @@
           const d0 = new Date(pts[0].time + "T00:00:00Z"); d0.setUTCDate(d0.getUTCDate() - 1);
           pts.unshift({ time: d0.toISOString().slice(0, 10), value: 0 });
         }
-        if (!D.lines[r.key]) D.lines[r.key] = D.chart.addLineSeries({ color: DCOL[i % 4], lineWidth: 2, lineStyle: r.kind === "live" ? 0 : 2,
+        if (!D.lines[r.key]) D.lines[r.key] = D.chart.addLineSeries({ color: DCOL[i % DCOL.length], lineWidth: 2, lineStyle: r.kind === "live" ? 0 : 2,
           priceLineVisible: false, lastValueVisible: true });
+        else D.lines[r.key].applyOptions({ color: DCOL[i % DCOL.length] });
         D.lines[r.key].setData(pts);
-        if (pts.length) { any = true; lg.insertAdjacentHTML("beforeend", `<span class="lg c${i % 4}">${escapeHtml(r.label)}</span>`); }
+        if (pts.length) { any = true; lg.insertAdjacentHTML("beforeend", `<span class="lg c${i % DCOL.length}">${escapeHtml(r.label)}</span>`); }
       });
       $("#dashEmpty").hidden = any; $("#dashChart").style.visibility = any ? "visible" : "hidden";
       if (any) D.chart.timeScale().fitContent();
@@ -1257,9 +1326,11 @@
     $("#ctNet").className = cls(tt.net_krw);
     $("#ctSub").textContent = tt.n ? `${tt.n}회 · 이익 ${tt.wins}회` : "아직 거래 없음";
     $("#cnBtn").textContent = wonK(d.notional);
-    const all = (d.trades || []).map((t) => ({ ...t, kind: "k" })).concat(((d.fut && d.fut.trades) || []).map((t) => ({ ...t, kind: "f" })))
+    const futs = (d.futs || [d.fut]).filter(Boolean);
+    const all = (d.trades || []).map((t) => ({ ...t, kind: "k" }))
+      .concat(...futs.map((f) => (f.trades || []).map((t) => ({ ...t, kind: "f", coin: f.coin }))))
       .sort((a, b) => b.t_out - a.t_out).slice(0, 40);
-    $("#ctCount").textContent = all.length ? `${(tt.n || 0) + ((d.fut && d.fut.total && d.fut.total.n) || 0)}회` : "";
+    $("#ctCount").textContent = all.length ? `${(tt.n || 0) + futs.reduce((a, f) => a + ((f.total && f.total.n) || 0), 0)}회` : "";
     const key = JSON.stringify(all);
     if (C.trKey !== key) {
       C.trKey = key;
@@ -1270,13 +1341,13 @@
         all.forEach((t) => {
           const li = document.createElement("li");
           const mid = t.kind === "k" ? `김프 헤지 <small>김프 ${pc2(t.k_in)} → ${pc2(t.k_out)} · 환율 ${pc2(t.fx_pct)} · 펀딩 ${pc2(t.fund_pct)}</small>`
-            : `선물 ${t.side > 0 ? "매수" : "매도"} <small>$${Math.round(t.px_in).toLocaleString("en-US")} → $${Math.round(t.px_out).toLocaleString("en-US")} · ${escapeHtml(t.why)} · ${pc2(t.net_pct)}</small>`;
+            : `${COIN_KO[t.coin] || ""} 선물 ${t.side > 0 ? "매수" : "매도"} <small>$${Math.round(t.px_in).toLocaleString("en-US")} → $${Math.round(t.px_out).toLocaleString("en-US")} · ${escapeHtml(t.why)} · ${pc2(t.net_pct)}</small>`;
           li.innerHTML = `<span>${fmtT(t.t_in)} → ${fmtT(t.t_out)}</span><span>${mid}</span><b class="${cls(t.net_krw)}">${sWon(t.net_krw)}</b>`;
           ul.appendChild(li);
         });
       }
     }
-    renderFut(d.fut);
+    renderFut(d.futs || [d.fut]);
     // 차트
     if (C.line && d.series && (redraw || d.series.length !== C.n || !C.drawn)) {
       C.n = d.series.length; C.drawn = true;
@@ -1293,37 +1364,53 @@
       C.line.update({ time: t + 9 * 3600, value: q.k * 100 });
     }
   }
-  function renderFut(f) {
-    if (!f) return;
-    const ps = $("#fpState"), p = f.pos;
+  const COIN_KO = { BTC: "비트코인", ETH: "이더리움" };
+  function renderFut(list) {
+    list = (list || []).filter(Boolean);
+    if (!list.length) return;
+    const box = $("#futList");
     const hrs = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분` : `${Math.max(1, Math.round(s / 60))}분`);
-    if (p) {
-      ps.textContent = `${p.side > 0 ? "매수(롱)" : "매도(숏)"} 보유 · ${pc2(p.net_pct)} · ${sWon(p.net_krw)}`;
-      ps.className = "cp-state " + (p.side > 0 ? "on" : "short");
-      $("#fpWhy").textContent = `진입 $${p.px.toLocaleString("en-US", { maximumFractionDigits: 1 })} → 지금 $${p.now.toLocaleString("en-US", { maximumFractionDigits: 1 })} · ${hrs(p.left_s)} 뒤 정리 · 손절 $${p.stop_px.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
-    } else {
-      ps.textContent = "대기 중"; ps.className = "cp-state";
-      $("#fpWhy").textContent = f.error ? f.error : f.status !== "실시간" ? f.status
-        : f.hi != null ? `롱/숏 비율 ${f.ratio.toFixed(2)} · ${f.lo.toFixed(2)} 이하면 매수, ${f.hi.toFixed(2)} 이상이면 매도` : "180일 기록을 모으는 중";
-    }
-    if (f.hi != null && f.ratio != null) {
-      const vals = (f.series || []).map((x) => x[1]);
-      const lo = Math.min(f.lo, f.ratio, ...vals) , hi = Math.max(f.hi, f.ratio, ...vals), span = hi - lo || 1;
-      const x = (v) => Math.min(100, Math.max(0, ((v - lo) / span) * 100));
-      $("#fbLo").style.width = x(f.lo) + "%"; $("#fbHi").style.width = (100 - x(f.hi)) + "%";
-      const now = $("#fbNow"); now.style.left = x(f.ratio) + "%";
-      now.className = "kb-now" + (f.ratio <= f.lo ? " buy" : f.ratio >= f.hi ? " sell" : "");
-      $("#fbM").textContent = `지금 ${f.ratio.toFixed(2)}`;
-    }
-    const tt = f.total || { n: 0, net_krw: 0, wins: 0 };
-    bumpText($("#ftNet"), tt.n ? sWon(tt.net_krw) : "-"); $("#ftNet").className = cls(tt.net_krw);
-    $("#ftSub").textContent = tt.n ? `${tt.n}회 · 이익 ${tt.wins}회` : "아직 거래 없음";
-    $("#fnBtn").textContent = wonK(f.notional);
+    const usd0 = (v) => "$" + v.toLocaleString("en-US", { maximumFractionDigits: v > 10000 ? 0 : 1 });
+    list.forEach((f) => {
+      let el = box.querySelector(`[data-c="${f.coin}"]`);
+      if (!el) {
+        el = document.createElement("div"); el.className = "fut-item"; el.dataset.c = f.coin;
+        el.innerHTML = `<div class="fi-h"><b></b><span class="fi-st"></span></div><p class="muted fi-why"></p>
+          <div class="kbar" title="개인 계좌 롱/숏 비율: 최근 180일 기준에서 지금 위치"><i class="kb-zone in"></i><i class="kb-zone out sell"></i><i class="kb-now"></i></div>
+          <div class="kbar-l"><span>숏 쏠림 → 매수</span><span class="fi-m"></span><span>롱 쏠림 → 매도</span></div>`;
+        box.appendChild(el);
+      }
+      el.querySelector(".fi-h b").textContent = COIN_KO[f.coin] || f.coin;
+      const st = el.querySelector(".fi-st"), p = f.pos;
+      if (p) {
+        st.textContent = `${p.side > 0 ? "매수(롱)" : "매도(숏)"} 보유 · ${pc2(p.net_pct)} · ${sWon(p.net_krw)}`;
+        st.className = "fi-st " + (p.side > 0 ? "on" : "short");
+        el.querySelector(".fi-why").textContent = `진입 ${usd0(p.px)} → 지금 ${usd0(p.now)} · ${hrs(p.left_s)} 뒤 정리 · 손절 ${usd0(p.stop_px)}`;
+      } else {
+        st.textContent = "대기 중"; st.className = "fi-st";
+        el.querySelector(".fi-why").textContent = f.error ? f.error : f.status !== "실시간" ? f.status
+          : f.hi != null ? `롱/숏 비율 ${f.ratio.toFixed(2)} · ${f.lo.toFixed(2)} 이하면 매수, ${f.hi.toFixed(2)} 이상이면 매도` : "180일 기록을 모으는 중";
+      }
+      if (f.hi != null && f.ratio != null) {
+        const vals = (f.series || []).map((x) => x[1]);
+        const lo = Math.min(f.lo, f.ratio, ...vals), hi = Math.max(f.hi, f.ratio, ...vals), span = hi - lo || 1;
+        const x = (v) => Math.min(100, Math.max(0, ((v - lo) / span) * 100));
+        el.querySelector(".kb-zone.in").style.width = x(f.lo) + "%"; el.querySelector(".kb-zone.out").style.width = (100 - x(f.hi)) + "%";
+        const now = el.querySelector(".kb-now"); now.style.left = x(f.ratio) + "%";
+        now.className = "kb-now" + (f.ratio <= f.lo ? " buy" : f.ratio >= f.hi ? " sell" : "");
+        el.querySelector(".fi-m").textContent = `지금 ${f.ratio.toFixed(2)}`;
+      }
+    });
+    const n = list.reduce((a, f) => a + ((f.total && f.total.n) || 0), 0), net = list.reduce((a, f) => a + ((f.total && f.total.net_krw) || 0), 0);
+    const wins = list.reduce((a, f) => a + ((f.total && f.total.wins) || 0), 0);
+    bumpText($("#ftNet"), n ? sWon(net) : "-"); $("#ftNet").className = cls(net);
+    $("#ftSub").textContent = n ? `${n}회 · 이익 ${wins}회` : "아직 거래 없음";
+    $("#fnBtn").textContent = wonK(list[0].notional);
   }
   let cnWhich = "kimp";
   const openCn = (which) => {
     cnWhich = which;
-    $("#cnTitle").textContent = which === "fut" ? "비트코인 선물 페이퍼 1회 금액" : "김프 헤지 페이퍼 1회 금액";
+    $("#cnTitle").textContent = which === "fut" ? "코인 선물 페이퍼 1회 금액 (코인마다)" : "김프 헤지 페이퍼 1회 금액";
     const cur = which === "fut" ? C.data && C.data.fut && C.data.fut.notional : C.data && C.data.notional;
     $("#cnInput").value = cur || ""; $("#cnMsg").textContent = ""; $("#cnDialog").showModal();
   };

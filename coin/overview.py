@@ -48,10 +48,21 @@ def build_overview(engines: dict, kimp, fut) -> dict:
         pos = s.get("pos")
         rows.append(_paper_row("KIMP", "코인 김프 헤지", s, "보유 중" if pos else "대기 중",
                                "업비트 현물 매수 + 해외 선물 매도"))
-    if fut is not None:
-        s = fut.snapshot()
-        s["all_trades"] = fut.state["trades"]
+    futs = fut if isinstance(fut, (list, tuple)) else ([fut] if fut is not None else [])
+    for f in futs:
+        s = f.snapshot()
+        s["all_trades"] = f.state["trades"]
         pos = s.get("pos")
-        rows.append(_paper_row("FUT", "비트코인 선물", s, ("매수 보유" if pos["side"] > 0 else "매도 보유") if pos else "대기 중",
+        coin = getattr(f, "coin", "BTC")
+        rows.append(_paper_row("FUT" if coin == "BTC" else f"FUT_{coin}", {"BTC": "비트코인 선물", "ETH": "이더리움 선물"}.get(coin, f"{coin} 선물"),
+                               s, ("매수 보유" if pos["side"] > 0 else "매도 보유") if pos else "대기 중",
                                "개인 쏠림 역추세 · 48시간 보유"))
+    kr = engines.get("KR")
+    sv = getattr(kr, "saver", None) if kr is not None else None
+    if sv is not None and (sv.st["on"] or sv.st["shares"]):
+        v = sv.view()
+        rows.append({"key": "SAVE", "label": f"모으기 · {v['name']}", "kind": kr.mode if kr.mode == "live" else "paper", "hold": True,
+                     "running": v["on"], "state": v["note"] or ("켜짐" if v["on"] else "꺼짐"), "note": f"매 거래일 {v['amount']:,}원씩 사서 그대로 둠",
+                     "today": 0.0, "open": v["gain"], "cum": v["gain"], "trades": v["n"], "wins": 0, "positions": 1 if v["shares"] else 0,
+                     "pos_text": f"{v['shares']}주 · 넣은 돈 {round(v['invested']):,}원" if v["shares"] else "", "capital": v["invested"], "days": []})
     return {"fx": fx, "rows": rows, "at": time.time()}

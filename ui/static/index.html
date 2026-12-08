@@ -123,7 +123,7 @@
         <div><b>국내 주식</b><span>20거래일 +8.1%</span><small>하락장 인버스 포함 · 인버스 빼면 +2.7% · 낙폭 1.3%</small></div>
         <div><b>미국 주식</b><span>19거래일 +2.2%</span><small>낙폭 0.1%</small></div>
         <div><b>코인 김프 헤지</b><span>150일 +6~7%</span><small>환율이 12.6% 내린 기간 · 평가손 최대 -2%</small></div>
-        <div><b>비트코인 선물</b><span>4년 +115% (연 +12~52%)</span><small>1배 기준 · 낙폭 13% · 한 달에 2~3회</small></div>
+        <div><b>코인 선물 (BTC · ETH)</b><span>4년 +115% · +126%</span><small>1배 기준 · 낙폭 13% · 30% · 코인마다 한 달에 2~3회</small></div>
       </div>
       <p class="muted exp-note">전체 수익률은 전략별 수익률을 더한 값이 아니라, 전략마다 넣은 금액 비율로 평균한 값입니다. 여러 전략을 함께 돌리면 수익률이 커지기보다 손익의 출렁임이 줄어듭니다.</p>
     </section>
@@ -168,18 +168,13 @@
   <div class="coin-low">
     <section class="panel"><div class="panel-head"><h2>페이퍼 거래 기록</h2><span><button type="button" class="ver" id="btnProof">검증 결과</button> <span class="muted" id="ctCount"></span></span></div>
       <ul class="history coin-tr" id="coinTrades"><li class="empty">아직 거래가 없습니다. 조건이 맞으면 가상으로 진입합니다.</li></ul></section>
-    <section class="panel coin-pos"><div class="panel-head"><h2>비트코인 선물 · 페이퍼</h2><span class="tag">가상 매매</span></div>
-      <div class="cp-state" id="fpState">대기 중</div>
-      <p class="muted cp-why" id="fpWhy"></p>
-      <div class="kbar" id="fbar" title="개인 계좌 롱/숏 비율: 최근 180일 기준에서 지금 위치">
-        <i class="kb-zone in" id="fbLo"></i><i class="kb-zone out sell" id="fbHi"></i><i class="kb-now" id="fbNow"></i>
-      </div>
-      <div class="kbar-l"><span id="fbL">숏 쏠림 → 매수</span><span id="fbM"></span><span id="fbR">롱 쏠림 → 매도</span></div>
+    <section class="panel coin-pos"><div class="panel-head"><h2>코인 선물 · 페이퍼</h2><span class="tag">가상 매매</span></div>
+      <div id="futList"></div>
       <dl class="money cp-money">
         <div><dt>누적 손익 (가상)</dt><dd id="ftNet">-</dd><small id="ftSub"></small></div>
         <div><dt>1회 금액</dt><dd><button type="button" class="cap" id="fnBtn">-</button></dd><small>1배 기준</small></div>
       </dl>
-      <p class="muted cp-rule">개인 투자자가 한쪽으로 크게 쏠리면 반대로 들어가 48시간 뒤 정리합니다. 스캘핑이 아니라 한 달에 2~3회 매매합니다.</p>
+      <p class="muted cp-rule">비트코인·이더리움 각각, 개인 투자자가 한쪽으로 크게 쏠리면 반대로 들어가 48시간 뒤 정리합니다. 코인마다 한 달에 2~3회 매매합니다.</p>
     </section>
   </div>
 </section>
@@ -269,7 +264,7 @@
     <ul class="notes">
       <li><b>김프 헤지</b> 150일 +6~7% (8~9회, 최대 평가손 -2%). 환율이 12.6% 내린 기간이라 환율을 빼면 +9%.</li>
       <li><b>환율 위험</b> 김프 헤지는 원화 기준으로 달러를 들고 있는 것과 같아, 원화가 강해지면 손실이 납니다.</li>
-      <li><b>선물 쏠림 역추세</b> 4년 +115% (1배, 네 해 모두 +, 낙폭 13%). 설정 216가지 중 212가지가 이익.</li>
+      <li><b>선물 쏠림 역추세</b> 비트코인 4년 +115% (1배, 네 해 모두 +, 낙폭 13%), 이더리움 +126% (낙폭 30%). 설정 216가지 중 비트코인 212가지·이더리움 206가지가 이익.</li>
       <li><b>선물 스캘핑</b> 1분봉 14,112가지 설정 중 수수료를 넘긴 것이 0개. 15분봉에서 남았던 설정도 그 전 3.5년에는 모두 손실이라 넣지 않았습니다.</li>
       <li><b>그 밖에 버린 신호</b> 펀딩비 극단, 상위 트레이더 따라가기, 미결제약정 급감, 체결 쏠림: 4년 모두 수수료 뒤 손실.</li>
       <li><b>펀딩비</b> 선물 매도 쪽이 받는 이자. 최근 4년 47개월 중 44개월 플러스, 연 3~12%.</li>
@@ -321,6 +316,17 @@
 <dialog class="modal settings-dlg" id="setDialog">
   <form method="dialog">
     <h3>설정</h3>
+    <section class="set-sec" id="svSec">
+      <h4>대기 자금 모으기 <span class="sv-badge" id="svBadge">꺼짐</span></h4>
+      <p>매 거래일 오전 10시 이후에 정해 둔 금액만큼 지수·금 ETF 를 사서 그대로 둡니다. 봇은 이 주식을 팔지 않고, 단타 손익에도 넣지 않습니다. 하루 금액이 1주 값보다 적으면 모았다가 1주가 될 때 삽니다.</p>
+      <label class="set-row"><span>종목</span><select id="svSym"></select></label>
+      <label class="set-row" id="svCustomRow" hidden><span>종목 코드</span><input id="svCustom" autocomplete="off" spellcheck="false" maxlength="6" placeholder="6자리"></label>
+      <label class="set-row"><span>하루 금액 (원)</span><input id="svAmt" inputmode="numeric" autocomplete="off"></label>
+      <div class="set-row"><span>지금까지</span><b id="svStat">-</b></div>
+      <p class="muted set-hint" id="svHint"></p>
+      <div class="sv-btns"><button type="button" class="btn wide" id="svBtn">켜기</button><button type="button" class="btn ghost" id="svSave">저장</button></div>
+      <p class="muted sv-ref">과거 5년 동안 매일 1만 원씩 샀다면: KODEX 200 +102%, ACE KRX금현물 +46%, TIGER 미국S&amp;P500 +35% (가장 나빴을 때 원금 대비 -18%, -4%, -11%). 지난 성과이며 앞으로를 보장하지 않습니다. 산 만큼 단타에 쓸 주문가능금액이 줄어듭니다.</p>
+    </section>
     <section class="set-sec">
       <h4>주문 테스트</h4>
       <p>실제 계좌로 1주를 시장가로 사고, 체결되면 바로 시장가로 팝니다. 토스 주문 접수부터 체결·매도까지 실제 매매 경로가 동작하는지 확인합니다. 봇 손익과 매매 기록에는 들어가지 않습니다.</p>

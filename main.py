@@ -349,17 +349,40 @@ class Runner:
         from coin.positioning import PositioningPaper
         self.coin = KimpMonitor(DATA_DIR, fx_source=_fx)
         self.coin_fut = PositioningPaper(DATA_DIR)
-        self.ui.coin, self.ui.coin_fut = self.coin, self.coin_fut
+        self.coin_fut_eth = PositioningPaper(DATA_DIR, coin="ETH")
+        self.ui.coin, self.ui.coin_fut, self.ui.coin_fut_eth = self.coin, self.coin_fut, self.coin_fut_eth
         self.coin.start()
         self.coin_fut.start()
+        self.coin_fut_eth.start()
+        # 하루 요약 (텔레그램): 평일 16:10 에 전략별 오늘·누적 손익을 한 통으로
+        from coin.overview import build_overview
+        from notify.daily_summary import DailySummary
+        from notify.telegram import Notifier
+        self._sum_notifier = None
+
+        def _notifier():
+            m = self.settings.mode
+            if m not in ("paper", "live") or not getattr(self, "engines", None) or not self.settings.notify.daily_report:
+                return None
+            n = self._sum_notifier
+            if n is None or n.mode != m:
+                n = self._sum_notifier = Notifier(self.settings, m)
+            return n
+        self.summary = DailySummary(DATA_DIR, lambda: build_overview(getattr(self, "engines", {}), self.coin, [self.coin_fut, self.coin_fut_eth]),
+                                    _notifier)
+        sum_task = asyncio.create_task(self.summary.run())
         while True:
             switched = await self._session(mode, secrets)
             if not switched:
                 break
             mode = switched
         upd_task.cancel()
+        sum_task.cancel()
+        if self._sum_notifier is not None:
+            await self._sum_notifier.close()
         await self.coin.stop()
         await self.coin_fut.stop()
+        await self.coin_fut_eth.stop()
         await self.ui.stop()
 
     async def _session(self, mode: str, secrets: dict) -> str | None:

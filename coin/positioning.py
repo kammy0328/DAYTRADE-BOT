@@ -23,7 +23,7 @@ import aiohttp
 
 log = logging.getLogger("coin")
 
-VISION = "https://data.binance.vision/data/futures/um/daily/metrics/BTCUSDT/BTCUSDT-metrics-{d}.zip"
+VISION = "https://data.binance.vision/data/futures/um/daily/metrics/{s}USDT/{s}USDT-metrics-{d}.zip"
 BN_RATIO = "https://fapi.binance.com/futures/data/globalLongShortAccountRatio"
 OKX_TICKER = "https://www.okx.com/api/v5/market/ticker"
 WIN_H = 24 * 180
@@ -53,10 +53,13 @@ def decide(history: list[float], cur: float) -> tuple[int, float, float]:
 
 
 class PositioningPaper:
-    def __init__(self, data_dir: Path, notional: float = 1_000_000.0):
+    def __init__(self, data_dir: Path, notional: float = 1_000_000.0, coin: str = "BTC"):
+        # coin: BTC (4년 +115%, 낙폭 13%) · ETH (같은 규칙으로 +126%, 낙폭 30%, 네 해 모두 +)
+        self.coin = coin
+        sfx = "" if coin == "BTC" else f"_{coin.lower()}"          # BTC 는 예전 파일 이름 그대로 (기록 유지)
         self.dir = Path(data_dir)
-        self.path = self.dir / "coin_futures_paper.json"
-        self.cache = self.dir / "coin_ratio_cache.json"
+        self.path = self.dir / f"coin_futures_paper{sfx}.json"
+        self.cache = self.dir / f"coin_ratio_cache{sfx}.json"
         self.hours: dict[int, float] = {}       # 시각(정시, 초) → 그 시간 마지막 비율
         self.price: float | None = None
         self.status = "기록 불러오는 중"
@@ -68,6 +71,7 @@ class PositioningPaper:
         self._session: aiohttp.ClientSession | None = None
         self.levels = (float("nan"), float("nan"))
         self.cur = float("nan")
+        self._last_in_hour: dict[int, int] = {}      # 인스턴스마다 따로 (BTC·ETH 가 섞이지 않게)
 
     # ------------------------------------------------------------------ 저장
     def _load(self) -> None:
@@ -108,10 +112,9 @@ class PositioningPaper:
             self.hours[h] = ratio
         self.last_snap = max(self.last_snap, ts)
 
-    _last_in_hour: dict = {}
 
     async def _vision_day(self, d: str) -> bool:
-        async with self._session.get(VISION.format(d=d)) as r:
+        async with self._session.get(VISION.format(s=self.coin, d=d)) as r:
             if r.status != 200:
                 return False
             raw = await r.read()
@@ -147,11 +150,11 @@ class PositioningPaper:
                 return False
         got = await asyncio.gather(*(one(d) for d in need))
         self._save_cache()
-        log.info("코인 선물: 롱숏 비율 %d시간치 준비 (새로 받은 날 %d/%d)", len(self.hours), sum(got), len(need))
+        log.info("코인 선물 %s: 롱숏 비율 %d시간치 준비 (새로 받은 날 %d/%d)", self.coin, len(self.hours), sum(got), len(need))
 
     async def fetch_recent(self) -> None:
         """최근 41시간 (5분 간격): 바이낸스 선물 공개 통계. 키 필요 없음."""
-        async with self._session.get(BN_RATIO, params={"symbol": "BTCUSDT", "period": "5m", "limit": 500}) as r:
+        async with self._session.get(BN_RATIO, params={"symbol": f"{self.coin}USDT", "period": "5m", "limit": 500}) as r:
             if r.status != 200:
                 raise RuntimeError(f"HTTP {r.status}")
             rows = await r.json(content_type=None)
@@ -159,7 +162,7 @@ class PositioningPaper:
             self.add_snap(int(x["timestamp"]) // 1000, float(x["longShortRatio"]))
 
     async def fetch_price(self) -> float:
-        async with self._session.get(OKX_TICKER, params={"instId": "BTC-USDT-SWAP"}) as r:
+        async with self._session.get(OKX_TICKER, params={"instId": f"{self.coin}-USDT-SWAP"}) as r:
             d = await r.json(content_type=None)
         return float(d["data"][0]["last"])
 
@@ -184,7 +187,7 @@ class PositioningPaper:
         self.state["trades"] = self.state["trades"][-300:]
         self.state["pos"] = None
         self._save()
-        log.info("코인 선물 페이퍼 정리 (%s): %+.2f%%", why, ret * 100)
+        log.info("코인 선물 %s 페이퍼 정리 (%s): %+.2f%%", self.coin, why, ret * 100)
 
     def on_hour(self, hour: int, ts: float, px: float) -> int:
         """hour(정시, 초)가 끝난 직후 한 번: 그 시간 마지막 비율로 판단. 돌려주는 값 = 진입 방향 (0 = 없음)."""
@@ -198,7 +201,7 @@ class PositioningPaper:
         if side and self.state["pos"] is None:
             self.state["pos"] = {"t": ts, "side": side, "px": px, "ratio": self.cur, "notional": self.state["notional"],
                                  "qty": self.state["notional"] / px}
-            log.info("코인 선물 페이퍼 진입: %s · 롱숏 비율 %.2f (기준 %.2f / %.2f)", "매수" if side > 0 else "매도", self.cur, lo, hi)
+            log.info("코인 선물 %s 페이퍼 진입: %s · 롱숏 비율 %.2f (기준 %.2f / %.2f)", self.coin, "매수" if side > 0 else "매도", self.cur, lo, hi)
         else:
             side = 0
         self._save()
@@ -210,7 +213,7 @@ class PositioningPaper:
         pos = self.state["pos"]
         hi, lo = self.levels
         ks = sorted(self.hours)[-24 * 14:]
-        out = {"status": self.status, "error": self.error, "notional": self.state["notional"], "price": self.price,
+        out = {"coin": self.coin, "status": self.status, "error": self.error, "notional": self.state["notional"], "price": self.price,
                "ratio": None if self.cur != self.cur else self.cur, "hi": None if hi != hi else hi, "lo": None if lo != lo else lo,
                "last_snap": self.last_snap, "rule": {"hold_h": HOLD_S // 3600, "stop": STOP, "q": Q, "win_days": WIN_H // 24},
                "trades": tr[-30:][::-1], "series": [[k, round(self.hours[k], 4)] for k in ks],
