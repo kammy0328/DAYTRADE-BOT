@@ -2059,11 +2059,14 @@ class Engine:
         """계좌의 보유 종목 평가액 (봇이 산 것 · 장기 모으기 · 그 밖에 직접 산 것). 운용 금액 제안의 '내 자산'에 쓴다."""
         bot = set(self.pf.positions)
         saver = {i["symbol"] for i in (self.saver.view().get("basket") or [])} if self.saver is not None else set()
-        out = {"stock_value": 0.0, "stock_bot": 0.0, "stock_saver": 0.0, "stock_other": 0.0, "stock_n": 0}
+        out = {"stock_value": 0.0, "stock_bot": 0.0, "stock_saver": 0.0, "stock_other": 0.0, "stock_n": 0,
+               "stock_holds": {}, "stock_at": self.clock.now().isoformat(),   # 종목별 (수량, 지금가, 평균단가): 전체 자산 기록용
+               "stock_cash": self.account.get("buying_power")}                 # 같은 순간의 현금 (보유와 짝을 맞춰 입출금 추정이 흔들리지 않게)
         for h in holds:
             v = (h.last_price or h.avg_price) * h.qty
             if v <= 0:
                 continue
+            out["stock_holds"][h.symbol] = (h.qty, h.last_price or h.avg_price, h.avg_price)
             out["stock_value"] += v
             out["stock_n"] += 1
             key = "stock_bot" if h.symbol in bot else ("stock_saver" if h.symbol in saver else "stock_other")

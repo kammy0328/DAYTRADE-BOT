@@ -34,13 +34,14 @@ def build_overview(engines: dict, kimp, fut) -> dict:
         fx = kimp.q.fx
     rows = []
     for m, e in engines.items():
-        k = 1.0 if m == "KR" else (fx or 0.0)
+        mk = getattr(e, "market", m)
+        k = 1.0 if mk == "KR" else (fx or 0.0)
         r = e.risk.to_dict()
         cu = e.db.cumulative()
         rows.append({"key": m, "label": f"{e.prof.label} 주식", "kind": e.mode, "running": not r["manual_pause"],
                      "state": getattr(e, "_sit_head", "") or e.phase.label, "note": e.auto_label() if hasattr(e, "auto_label") else "",
                      "today": r["pnl"] * k, "open": r["unrealized"] * k, "cum": cu["net"] * k, "trades": cu["trades"], "wins": cu["wins"],
-                     "positions": r["positions"], "capital": r["capital"] * k, "usd": m != "KR", "fx_missing": m != "KR" and not fx,
+                     "positions": r["positions"], "capital": r["capital"] * k, "usd": mk != "KR", "fx_missing": mk != "KR" and not fx,
                      "days": [[d["day"], d["net"] * k] for d in reversed(e.db.daily_summary(400))]})
     if kimp is not None:
         s = kimp.snapshot()
@@ -64,7 +65,7 @@ def build_overview(engines: dict, kimp, fut) -> dict:
         bought = bool(v["last"]) and v["last"][0] == v["done_day"]
         state = "꺼짐" if not v["on"] else "오늘 매수 완료" if bought and v["done_day"] == _day(time.time()) else "매수 대기"
         rows.append({"key": "SAVE", "label": f"모으기 · {v['name']}", "kind": kr.mode, "hold": True,
-                     "running": v["on"], "state": state, "detail": v["note"] or ("거래일 10시 이후에 삽니다" if v["on"] else "장기 탭에서 켤 수 있습니다"),
+                     "running": v["on"], "state": state, "detail": v["note"] or ("거래일 10시 이후에 삽니다" if v["on"] else "장기 투자 탭에서 켤 수 있습니다"),
                      "note": f"매 거래일 {v['amount']:,}원 · 팔지 않고 모음", "value": v["value"], "invested": v["invested"],
                      "today": 0.0, "open": v["gain"], "cum": v["gain"], "trades": v["n"], "wins": 0, "positions": 1 if v["shares"] else 0,
                      "pos_text": f"{v['shares']}주 · 넣은 돈 {round(v['invested']):,}원" if v["shares"] else "", "capital": v["invested"], "days": []})

@@ -39,7 +39,7 @@
               market: null, markets: [], states: {}, logs: {}, cur: "KRW", pstates: {}, pv: {} };
   try { S.pv = JSON.parse(localStorage.getItem("dtb.pv") || "{}") || {}; } catch (e) { S.pv = {}; }
   // 실거래 옆 페이퍼: 시장마다 '실거래 | 페이퍼' 중 무엇을 보는지. 서버 쪽 키는 "KR_P" 처럼
-  const paperOn = (m) => !!((S.markets || []).find((x) => x.market === m) || {}).paper_on;
+  const paperOn = (m) => !!((S.markets || []).find((x) => x.market === m) || {}).paper_on || !!(S.pstates || {})[m];
   const vk = (m = S.market) => (S.pv[m] && paperOn(m) ? m + "_P" : m);
   const sk = (s) => (s && s.shadow ? s.market + "_P" : s && s.market);
   const mkName = (k) => (k.startsWith("US") ? "미국" : "국내") + (k.endsWith("_P") ? " 페이퍼" : "");
@@ -1616,7 +1616,7 @@
     if (!hb) {
       hb = document.createElement("button");
       hb.dataset.m = "HOLD"; hb.setAttribute("role", "tab");
-      hb.innerHTML = "<span>장기</span><small></small>";
+      hb.innerHTML = "<span>장기 투자</span><small></small>";
       hb.title = "장기 투자 · 대기 자금 모으기 (단타와 따로 집계)";
       hb.addEventListener("click", () => showView("hold"));
     }
@@ -1697,6 +1697,13 @@
       if (s) applyLoaded(s); else await loadMarket();
       renderTabs();
     } finally { pvBusy = false; }
+  }
+  // 전체 탭에서 전략 줄을 눌렀을 때: 그 시장의 실거래 또는 페이퍼 화면으로
+  async function openMarket(m, paper) {
+    S.pv[m] = !!paper;
+    try { localStorage.setItem("dtb.pv", JSON.stringify(S.pv)); } catch (e) { /* 저장소 없음 */ }
+    await switchMarket(m);
+    if (!!(S.snap && S.snap.shadow) !== (vk(m) !== m)) { clearView(); await loadMarket(); renderTabs(); }
   }
   async function paperPost(m, on) {
     const r = await fetch(`/api/paper?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
@@ -1783,6 +1790,19 @@
   const KIND = { live: "실거래", paper: "페이퍼", demo: "데모" };
   function initDashChart() {
     const LW = window.LightweightCharts;
+    if (LW && !D.achart) {                  // 전체 자산 · 넣은 돈 (두 선의 차이 = 투자로 불어난 돈)
+      D.achart = LW.createChart($("#assetChart"), {
+        autoSize: true,
+        layout: { background: { color: "#000" }, textColor: "#6b6b70", fontSize: 11, fontFamily: '"Pretendard Variable", Pretendard, sans-serif', attributionLogo: false },
+        grid: { vertLines: { visible: false }, horzLines: { color: "rgba(255,255,255,.035)" } },
+        rightPriceScale: { borderColor: "rgba(255,255,255,.08)" }, timeScale: { borderColor: "rgba(255,255,255,.08)" },
+        crosshair: { mode: 0 }, handleScroll: false, handleScale: false,
+        localization: { priceFormatter: (p) => Math.round(p / 10000).toLocaleString("ko-KR") + "만" },
+      });
+      D.aTotal = D.achart.addAreaSeries({ lineColor: "#ececec", lineWidth: 2, topColor: "rgba(236,236,236,.12)", bottomColor: "rgba(236,236,236,0)",
+        priceLineVisible: false, lastValueVisible: false });
+      D.aPrin = D.achart.addLineSeries({ color: "#6b6b70", lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
+    }
     if (D.chart || !LW) return;
     D.chart = LW.createChart($("#dashChart"), {
       autoSize: true,
@@ -1888,8 +1908,53 @@
       .then((x) => x.json()).catch(() => null);
     if (r) { if (D.data) D.data.alloc = r; renderAlloc(r); }
   });
+  const manW = (v) => {                     // 1,234만원 · 1.2억
+    const a = Math.abs(v), sg = v < 0 ? "−" : "";
+    if (a >= 1e8) return sg + (a / 1e8).toFixed(a >= 1e9 ? 1 : 2).replace(/\.?0+$/, "") + "억원";
+    if (a >= 1e4) return sg + Math.round(a / 1e4).toLocaleString("ko-KR") + "만원";
+    return sg + Math.round(a).toLocaleString("ko-KR") + "원";
+  };
+  function renderAssets(a) {
+    const box = $("#assetBand");
+    box.hidden = !a;
+    if (!a) return;
+    const now = a.now && a.now.total != null ? a.now.total : a.total;
+    $("#asTotal").textContent = now != null ? wonK(now) : "-";
+    const g = $("#asGain"), sub = $("#asSub");
+    if (!a.ready) {
+      g.textContent = "";
+      sub.textContent = now != null
+        ? "기록을 시작하는 중: 봇이 아무것도 들고 있지 않을 때(장 마감 뒤) 첫 기준점을 찍습니다"
+        : "실거래 계좌를 읽으면 표시됩니다";
+    } else {
+      const sd = a.start_day.slice(5).replace("-", "/");
+      g.innerHTML = `<span class="${cls(Math.round(a.gain))}">투자로 ${sWon(a.gain)} (${pct(a.twr)})</span><small>${sd} 시작 이후</small>`;
+      const t = new Date(a.at * 1000);
+      const hm = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+      const parts = [`시작 ${manW(a.start_total)}`];
+      if (Math.abs(a.flow) >= 1) parts.push(`입출금 ${a.flow > 0 ? "+" : ""}${manW(a.flow)} (추정, 수익에서 뺌)`);
+      parts.push(`${hm} 기준`);
+      sub.textContent = parts.join(" · ");
+      sub.title = "토스는 입출금 내역을 주지 않아서, 주가·환율·봇 손익으로 설명되지 않는 변화를 입출금으로 봅니다. 배당도 여기에 들어갈 수 있습니다."
+        + ((a.flows || []).length ? "\n최근 입출금 추정: " + a.flows.map((f) => `${new Date(f.t * 1000).toLocaleDateString("ko-KR")} ${sWon(f.amount)}`).join(", ") : "");
+    }
+    const days = a.days || [];
+    if (D.achart) {
+      const key = JSON.stringify(days);
+      if (key !== D.akey) {
+        D.akey = key;
+        D.aTotal.setData(days.map(([d, tot]) => ({ time: d, value: tot })));
+        D.aPrin.setData(days.map(([d, , pr]) => ({ time: d, value: pr })));
+        if (days.length) D.achart.timeScale().fitContent();
+      }
+    }
+    $("#assetEmpty").hidden = days.length >= 2;
+    $("#assetChart").style.visibility = days.length >= 2 ? "visible" : "hidden";
+    document.querySelector(".as-lg").hidden = days.length < 2;
+  }
   function renderDash(d, redraw) {
     renderAlloc(d.alloc);
+    renderAssets(d.assets);
     const rows = d.rows || [];
     const sum = (list, k) => list.reduce((a, r) => a + (r[k] || 0), 0);
     const live = rows.filter((r) => r.kind === "live" && !r.hold), paper = rows.filter((r) => r.kind !== "live" && !r.hold);
@@ -1916,7 +1981,8 @@
         el = document.createElement("div"); el.className = "drow"; el.dataset.k = r.key; el.tabIndex = 0;
         el.style.animationDelay = i * 50 + "ms";
         el.innerHTML = `<span class="dn"><b></b><small></small></span><span class="ds"><i></i><span></span></span><span><b class="v td"></b><small class="sub tdo"></small></span><span><b class="v cm"></b></span><span><b class="v tr"></b><small class="sub wr"></small></span><span><b class="v cp"></b></span>`;
-        const go = () => (r.key === "KR" || r.key === "US" ? switchMarket(r.key) : r.key === "SAVE" ? showView("hold") : showView("coin"));
+        const go = () => (r.key === "KR" || r.key === "US" ? openMarket(r.key, false)
+          : /^(KR|US)_P$/.test(r.key) ? openMarket(r.key.slice(0, -2), true) : r.key === "SAVE" ? showView("hold") : showView("coin"));
         el.addEventListener("click", go);
         el.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
         box.appendChild(el);

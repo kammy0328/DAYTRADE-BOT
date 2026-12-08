@@ -433,13 +433,18 @@ class Runner:
             if n is None or n.mode != m:
                 n = self._sum_notifier = Notifier(self.settings, m)
             return n
-        self.summary = DailySummary(DATA_DIR, lambda: build_overview(getattr(self, "engines", {}), self.coin, [self.coin_fut, self.coin_fut_eth]),
+        self.summary = DailySummary(DATA_DIR, lambda: build_overview({**(getattr(self, "engines", {}) or {}),
+                                                                       **{f"{m}_P": e for m, e in (getattr(self, "paper_engines", {}) or {}).items()}},
+                                                                      self.coin, [self.coin_fut, self.coin_fut_eth]),
                                     _notifier)
         sum_task = asyncio.create_task(self.summary.run())
         # 자금 배분 제안: 5분마다 점검, 새 '옮기기·경고' 제안은 텔레그램으로 하루 한 번
         from execution.allocation import Allocator
         self.alloc = self.ui.alloc = Allocator(DATA_DIR)
         self.summary.alloc = self.alloc
+        # 전체 자산 기록 (실제 계좌, 입출금 추정 제외)
+        from execution.asset_track import AssetTracker
+        self.assets = self.ui.assets = AssetTracker(DATA_DIR)
         alloc_task = asyncio.create_task(self._alloc_loop())
         while True:
             switched = await self._session(mode, secrets)
@@ -463,6 +468,10 @@ class Runner:
             try:
                 eng = getattr(self, "engines", {}) or {}
                 if eng:
+                    try:                     # 자금 배분 점검이 실패해도 자산 기록은 따로
+                        self.assets.update(eng)
+                    except Exception:  # noqa: BLE001
+                        logging.getLogger("main").warning("전체 자산 기록 실패", exc_info=True)
                     await self.alloc.refresh_market()
                     self.alloc.check(eng, self.coin, [self.coin_fut, self.coin_fut_eth])
                     applied = await self.alloc.auto_apply(eng)

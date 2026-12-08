@@ -132,12 +132,23 @@
 </section>
 
 <section class="dash" id="dash" hidden aria-label="전체 현황">
+  <section class="assets" id="assetBand" aria-label="전체 자산">
+    <div class="as-main">
+      <div class="cc-h"><b>전체 자산</b><span class="muted">실제 토스 계좌 · 국내·미국 현금과 모든 보유 주식</span></div>
+      <div class="as-v" id="asTotal">-</div>
+      <div class="as-gain" id="asGain"></div>
+      <div class="cc-s" id="asSub">계좌를 읽는 중</div>
+    </div>
+    <div class="as-chart"><div class="chart" id="assetChart"></div>
+      <div class="legend as-lg"><span class="lg c0">전체 자산</span><span class="lg as-pr">넣은 돈</span></div>
+      <p class="empty" id="assetEmpty">하루 이상 쌓이면 '전체 자산'과 '넣은 돈'이 함께 그려집니다. 두 선의 차이가 투자로 불어난 돈입니다.</p></div>
+  </section>
   <div class="dash-top">
     <div class="dt"><div class="cc-h"><b>실거래 · 오늘</b><span class="muted" id="dLiveN"></span></div>
       <div class="dt-v" id="dLiveToday">-</div><div class="cc-s">누적 <b id="dLiveCum">-</b></div></div>
     <div class="dt"><div class="cc-h"><b>페이퍼 · 오늘</b><span class="muted" id="dPaperN"></span></div>
       <div class="dt-v" id="dPaperToday">-</div><div class="cc-s">누적 <b id="dPaperCum">-</b> · 가상 매매라 실제 돈이 아닙니다</div></div>
-    <div class="dt dt-hold" id="dHoldCard" tabindex="0" title="장기 탭 열기"><div class="cc-h"><b>장기 모으기</b><span class="muted" id="dHoldN"></span></div>
+    <div class="dt dt-hold" id="dHoldCard" tabindex="0" title="장기 투자 탭 열기"><div class="cc-h"><b>장기 모으기</b><span class="muted" id="dHoldN"></span></div>
       <div class="dt-v sm" id="dHoldV">-</div><div class="cc-s" id="dHoldS">꺼져 있음</div></div>
     <div class="dt dt-info"><div class="cc-h"><b>보유</b></div><div class="dt-v sm" id="dPos">-</div><div class="cc-s" id="dFx"></div></div>
   </div>
@@ -490,7 +501,7 @@
       <div><dt>Home · End</dt><dd>첫 종목 · 마지막 종목</dd></div>
       <div><dt>← → · 1 2</dt><dd>국내 · 미국 탭</dd></div>
       <div><dt>3</dt><dd>코인 탭</dd></div>
-      <div><dt>4</dt><dd>장기 탭</dd></div>
+      <div><dt>4</dt><dd>장기 투자 탭</dd></div>
       <div><dt>0</dt><dd>전체 현황</dd></div>
       <div><dt>P</dt><dd>보유 종목 차례로 보기</dd></div>
       <div><dt>?</dt><dd>이 도움말</dd></div>

@@ -121,6 +121,7 @@ class UIServer:
         self.on_market_mode = None   # async (market, paper) -> dict (Runner 가 설정)
         self.on_paper = None         # async (market, on|None) -> dict: 실거래 옆 페이퍼 켜기·끄기 (Runner 가 설정)
         self.paper: dict = {}        # 시장 → 실거래 옆에서 따로 도는 페이퍼 엔진 (화면 키는 "KR_P" 처럼)
+        self.assets = None           # 전체 자산 기록 (Runner 가 설정)
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
         self.coin_fut = None         # coin.positioning.PositioningPaper (BTC)
@@ -351,8 +352,10 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         from coin.overview import build_overview
-        ov = build_overview(self.engines, self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])
+        # 실거래 옆 페이퍼도 전략별 현황에 넣는다 (자금 배분 판단은 실거래만 봄)
+        ov = build_overview(self._all_engines(), self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])
         ov["alloc"] = self.alloc.view() if self.alloc is not None else {"items": []}
+        ov["assets"] = self.assets.view() if self.assets is not None else None
         return web.Response(text=_dumps(ov), content_type="application/json")
 
     async def alloc_post(self, req: web.Request) -> web.Response:
