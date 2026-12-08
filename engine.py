@@ -122,6 +122,8 @@ class Engine:
         self.om.journal = self.journal
         self._entry_meta: dict[str, dict] = {}
         self._jmin = ""
+        self._flows: dict[str, tuple[float, dict | None]] = {}   # 종목별 오늘 수급 (외국인·기관·프로그램) 캐시
+        self._flow_at = 0.0
         self._near_day = None
         self._near: dict[str, int] = {}
         self._near_last: list[dict] = []
@@ -698,7 +700,7 @@ class Engine:
         for w in live_watch:
             if w["symbol"] in held_syms:
                 continue
-            item = {"symbol": w["symbol"], "name": w["name"], "change": w.get("change")}
+            item = {"symbol": w["symbol"], "name": w["name"], "change": w.get("change"), "flow": w.get("flow")}
             if w.get("block"):
                 key = w["block"].split(":")[0].strip()
                 out.setdefault(self.BLOCK_KO.get(key, key), []).append(item)
@@ -756,6 +758,48 @@ class Engine:
                  "pnl": r.get("pnl", 0.0)}
         return {"head": head, "tone": tone, "todo": todo, "market": market,
                 "groups": {"held": held, "ready": ready, "wait": wait, "out": out}, "today": today}
+
+    # ------------------------------------------------------------------ 수급 (외국인·기관·프로그램 순매수, 국내만)
+    # 지금은 '기록과 표시'만 한다. 매매 판단에 넣기 전에 실거래 신호 30건 이상에서 효과를 확인한다 (research/daily/README.md).
+    def _flow_ok(self) -> bool:
+        return self.market == "KR" and isinstance(self.md, TossClient) and hasattr(self.md, "get_flow")
+
+    async def _flow_get(self, sym: str, max_age: float = 120.0) -> dict | None:
+        if not self._flow_ok():
+            return None
+        t, v = self._flows.get(sym, (0.0, None))
+        if time.monotonic() - t < max_age:
+            return v
+        try:
+            v = await self.md.get_flow(sym)
+        except Exception as e:  # noqa: BLE001
+            log.debug("수급 조회 실패 %s: %r", sym, e)
+            v = None
+        if v:
+            ser = self.candles.series.get(sym)
+            vol = getattr(ser, "cum_vol", 0) if ser else 0
+            fi = (v.get("foreigner") or 0.0) + (v.get("institution") or 0.0)
+            v = {**v, "fi": fi, "vol": vol, "fi_ratio": round(fi / vol, 4) if vol else None,
+                 "prog_ratio": round(v["program"] / vol, 4) if vol and v.get("program") is not None else None}
+        self._flows[sym] = (time.monotonic(), v)
+        return v
+
+    async def _flow_refresh(self) -> None:
+        """감시 종목 중 필터를 통과한 상위 6개의 수급을 2분마다 갱신 (화면 표시·기록용)."""
+        if not self._flow_ok() or self.phase not in (Phase.TRADING, Phase.NO_NEW_ENTRY):
+            return
+        if self.clock.monotonic() < self._flow_at:
+            return
+        self._flow_at = self.clock.monotonic() + 120
+        syms = [w.symbol for w in self.scanner.watch.values() if not w.blocked][:6] + list(self.pf.positions)
+        for sym in dict.fromkeys(syms):
+            await self._flow_get(sym, 110)
+
+    def _flow_view(self, sym: str) -> dict | None:
+        t, v = self._flows.get(sym, (0.0, None))
+        if not v or time.monotonic() - t > 600:
+            return None
+        return {k: v.get(k) for k in ("foreigner", "institution", "program", "fi", "fi_ratio", "prog_ratio")}
 
     def _note_near(self, symbol: str, m: dict) -> None:
         """조건 하나만 모자라 사지 않은 봉: 일지에 남기고 오늘 건수를 센다 (매일 점검이 필터가 너무 빡빡한지 볼 근거)."""
@@ -866,6 +910,11 @@ class Engine:
         payload = {"ts": now.isoformat(), "symbol": sym, "name": name, "price": sig.price, "reason": sig.reason,
                    "blocked": block}
         feats = self._features(sym)
+        if self._flow_ok():                                   # 신호 때 수급을 함께 남긴다 (2초 안에 못 받으면 생략)
+            try:
+                feats["flow"] = await asyncio.wait_for(self._flow_get(sym, 60), 2.0)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                feats["flow"] = None
         self.journal.write(now, "signal", s=sym, name=name, px=sig.price, why=sig.reason, block=block,
                            stop_hint=sig.stop_hint, f=feats)
         self.events.publish("signal", payload)
@@ -1142,6 +1191,11 @@ class Engine:
                     await self._saver_tick()
                 except Exception as e:  # noqa: BLE001
                     log.debug("saver tick: %r", e)
+            if self.interactive:
+                try:
+                    await self._flow_refresh()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("flow refresh: %r", e)
             # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다
             if self.interactive and self.regime.need_display:
                 try:
@@ -1679,6 +1733,9 @@ class Engine:
                       "vwap": ser.vwap if ser and ser.cum_vol else w.vwap,
                       "rvol": (ser.rvol(now) if ser else None) or w.rvol,
                       "block": self.scanner.entry_block_reason(w.symbol, now) or self.regime.symbol_blocked(w.symbol)})
+            fv = self._flow_view(w.symbol)
+            if fv:
+                d["flow"] = fv
             if not d["block"] and ser is not None and ser.seeded and not w.held:
                 try:
                     d["wait"] = self.strategy.waiting_for(w.symbol, ser)

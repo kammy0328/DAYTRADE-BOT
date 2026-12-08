@@ -49,7 +49,10 @@ _BASE_CANDIDATES: dict[str, dict] = {
 
 def candidates(market: str) -> dict[str, dict]:
     morning = [["09:05", "10:15"]] if market == "KR" else [["09:35", "10:45"]]
-    extra = ({"mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0}} if market == "KR"
+    extra = ({"mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0},
+              # 국내 20거래일 리플레이: 감시 등락률 상한 12% → 20% 면 +8.07% → +9.91%, 앞·뒤 절반 모두 나음, 낙폭 1.25 → 0.91%
+              # (29% 까지 + 급등 제한 해제 + VWAP 3% 는 +5.94% 로 나빠짐 → 넣지 않음)
+              "mom_wide": {"scanner.change_max": 0.20}} if market == "KR"
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
                    "mom_morning": {"strategy.entry_window_end": "11:30"}})

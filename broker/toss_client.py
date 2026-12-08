@@ -287,6 +287,30 @@ class TossClient(MarketDataClient, TradingClient):
                                   params={"symbol": symbol, "interval": "1d", "count": count})
         return _candles(res, MARKETS[market_of(symbol)].tz)
 
+    async def get_flow(self, symbol: str) -> dict | None:
+        """오늘 수급 (국내만): 외국인·기관 순매수(장중 잠정, 개인은 장중 제공 안 됨)와 프로그램 순매수(장중 계속 갱신). 단위: 주."""
+        def _net(x):
+            v = (x or {}).get("netBuyVolume") if isinstance(x, dict) else None
+            return None if v is None else _f(v)
+        try:
+            inv, prog = await asyncio.gather(
+                self._request("GET", f"/api/v1/stocks/{symbol}/investor-trading", "STOCK_TRADING_TREND", params={"count": 1}),
+                self._request("GET", f"/api/v1/stocks/{symbol}/program-trades", "STOCK_TRADING_TREND", params={"count": 1}))
+        except BrokerError:
+            return None
+        today = datetime.now(MARKETS["KR"].tz).date().isoformat()
+        out: dict = {"symbol": symbol}
+        r = ((inv or {}).get("records") or [None])[0]
+        if r and str(r.get("date", ""))[:10] == today:
+            f, i = _net(r.get("foreigner")), _net(r.get("institution"))
+            out.update(foreigner=f, institution=i, at=r.get("updatedAt"))
+        p = ((prog or {}).get("records") or [None])[0]
+        if p and str(p.get("date", ""))[:10] == today:
+            a, n = _net(p.get("arbitrage")), _net(p.get("nonArbitrage"))
+            if a is not None or n is not None:
+                out["program"] = (a or 0.0) + (n or 0.0)
+        return out if len(out) > 1 else None
+
     async def get_rankings(self, kind: str = "MARKET_TRADING_AMOUNT", count: int = 100,
                            exclude_caution: bool = True, market: str = "KR") -> list[RankingItem]:
         res = await self._request("GET", "/api/v1/rankings", "RANKING", params={

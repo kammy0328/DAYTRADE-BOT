@@ -304,6 +304,15 @@
     });
     if (items.length > 8) ul.insertAdjacentHTML("beforeend", `<li class="none">외 ${items.length - 8}종목</li>`);
   }
+  // 수급: 외국인+기관 순매수(장중 잠정), 프로그램 순매수. 단위 주 → 만주
+  function flowTxt(f) {
+    if (!f || (f.fi == null && f.program == null)) return "";
+    const q = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + (Math.abs(v) >= 10000 ? (Math.abs(v) / 10000).toFixed(1) + "만" : Math.round(Math.abs(v)).toLocaleString("ko-KR")) + "주";
+    const parts = [];
+    if (f.foreigner != null || f.institution != null) parts.push(`외인·기관 ${q(f.fi || 0)}`);
+    if (f.program != null) parts.push(`프로그램 ${q(f.program)}`);
+    return parts.join(" · ");
+  }
   function renderSit(s) {
     const t = s.sit;
     if (!t) return;
@@ -319,8 +328,8 @@
       $("#sitChips").innerHTML = chips.map(([l, n, c]) => `<span class="sc ${c}${n ? "" : " zero"}">${l} <b>${n}</b></span>`).join("");
     }
     sitList($("#sitHeld"), g.held, (i) => pct(i.pnl_pct || 0, 2));
-    sitList($("#sitReady"), g.ready, (i) => i.why.replace("돌파 대기 · ", ""));
-    sitList($("#sitWait"), g.wait, (i) => i.why);
+    sitList($("#sitReady"), g.ready, (i) => [i.why.replace("돌파 대기 · ", ""), flowTxt(i.flow)].filter(Boolean).join(" · "));
+    sitList($("#sitWait"), g.wait, (i) => [i.why, flowTxt(i.flow)].filter(Boolean).join(" · "));
     const outs = Object.entries(g.out).flatMap(([why, l]) => l.map((i) => ({ ...i, why })));
     sitList($("#sitOut"), outs, (i) => i.why);
     $("#sitTodo").textContent = t.todo;
@@ -452,6 +461,8 @@
       const smt = w.block ? w.block : w.wait ? w.wait : `VWAP ${won(w.vwap)} ${w.price >= (w.vwap || 0) ? "위" : "아래"}`;
       if (sm.textContent !== smt) sm.textContent = smt;
       sm.className = w.block ? "" : w.wait && !w.wait.startsWith("돌파 대기") ? "soft" : "ready";
+      const ft = flowTxt(w.flow);
+      row.title = ft ? `오늘 수급 (장중 잠정): ${ft}` : "";
       sm.title = !w.wait ? "" : w.wait.startsWith("변동폭") ? "1분 평균 변동폭이 사고팔 때 드는 비용(수수료·세금)의 2배보다 작아 돌파가 나와도 사지 않습니다"
         : w.wait.startsWith("VWAP 과열") ? "가격이 VWAP(오늘 평균 체결가)보다 너무 높아 추격 매수하지 않습니다. 눌렸다가 다시 오를 때를 기다립니다"
         : "직전 5개 1분봉 고점을 거래량이 크게 늘면서 넘는 양봉이 나오면 삽니다";

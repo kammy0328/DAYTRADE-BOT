@@ -71,6 +71,7 @@ def journal_summary(folder: Path, days: int, out: dict, p=print) -> None:
     for f in files[-days * 4:]:
         kinds, blocks, locked, reg_n, auto = collections.Counter(), collections.Counter(), 0, 0, None
         near = collections.Counter()
+        flow = collections.Counter()
         trading = False
         for line in f.open(encoding="utf-8", errors="replace"):
             try:
@@ -86,6 +87,9 @@ def journal_summary(folder: Path, days: int, out: dict, p=print) -> None:
                 locked += bool(r.get("locked"))
             elif k == "signal":
                 blocks[r.get("block") or "진입"] += 1
+                fl = (r.get("f") or {}).get("flow")
+                if fl and fl.get("fi") is not None:              # 신호 때 수급: 외국인+기관이 순매수였는지
+                    flow["외인·기관 순매수" if fl["fi"] > 0 else "외인·기관 순매도"] += 1
             elif k == "near" and not r.get("block"):          # 필터는 통과했는데 전략 조건 하나가 모자랐던 봉
                 near[r.get("miss")] += 1
             elif k == "auto":
@@ -95,7 +99,8 @@ def journal_summary(folder: Path, days: int, out: dict, p=print) -> None:
         share = locked / reg_n if reg_n else None
         p(f"- {f.stem}: 신호 {kinds['signal']}건 {dict(blocks.most_common(6))} · 시장 필터 잠김 {('%.0f%%' % (share * 100)) if share is not None else '-'}"
           + (f" · 자동 판단 {auto['pick']} ({auto['days']}일)" if auto else "")
-          + (f" · 아깝게 놓침 {sum(near.values())}건 {dict(near.most_common())}" if near else ""))
+          + (f" · 아깝게 놓침 {sum(near.values())}건 {dict(near.most_common())}" if near else "")
+          + (f" · 신호 때 수급 {dict(flow)}" if flow else ""))
         if auto and auto.get("ranking"):
             p("  순위: " + ", ".join(f"{n} {v:+.2f}%" for n, v in auto["ranking"][:6]))
         out["journal"][f.stem] = {"signals": kinds["signal"], "blocks": dict(blocks), "lock_share": share, "auto": auto, "near": dict(near)}
