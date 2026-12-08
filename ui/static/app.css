@@ -802,3 +802,12 @@ body.view-in .coin, body.view-in .dash { opacity: 0; transform: translateX(18px)
 .coin-pos > *, .dash .panel > * { flex: none; }
 .dash .panel > .chart, .coin .panel > .chart { flex: 1; }
 .coin { grid-template-rows: auto minmax(0, 1fr) minmax(250px, 31vh); }
+
+/* 전체·코인 탭에서는 주식 전용 칩(전략·시장 필터)을 숨겨 상단을 단순하게 */
+body.coin-on .bar-mid .chip, body.dash-on .bar-mid .chip { display: none; }
+/* 전체 현황: 좁은 창에서도 금액이 줄바꿈되지 않게 */
+.drow b.v, .drow .dn b { white-space: nowrap; }
+.drow .dn small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-head, .drow { grid-template-columns: minmax(140px, 1.4fr) minmax(84px, .8fr) minmax(96px, 1fr) minmax(72px, .8fr) minmax(72px, .8fr) minmax(112px, 1fr); }
+.drow .sub { white-space: nowrap; }
+.dash-head, .drow { gap: 6px; grid-template-columns: minmax(130px, 1.4fr) minmax(78px, .8fr) minmax(84px, 1fr) minmax(52px, .7fr) minmax(64px, .8fr) minmax(104px, 1fr); }

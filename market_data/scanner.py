@@ -109,6 +109,7 @@ class Scanner:
         self.last_scan: datetime | None = None
         self.on_watch_changed = None  # async callback(list[str])
         self.forced = None            # callable → 필터와 상관없이 감시할 종목 (하락장 인버스 ETF)
+        self.price_cap = None         # callable → 살 수 있는 1주 가격 상한 (운용 금액이 작을 때 비싼 종목 제외)
 
     # ------------------------------------------------------------------ 조회
     def name(self, symbol: str) -> str:
@@ -185,10 +186,13 @@ class Scanner:
                 log.warning("종목정보 조회 실패: %s", e)
             self._mark_tax_exempt()
         cands: list[WatchItem] = []
+        cap = self.price_cap() if self.price_cap else None
         for r in ranks:
             info = self.info.get(r.symbol)
             if static_reject(info, r.last_price, r.amount, self.sc):
                 continue
+            if cap and r.last_price > cap and r.symbol not in self.held:
+                continue                      # 1주도 살 수 없는 가격: 감시 자리를 쓰지 않는다
             ser = self.candles.series.get(r.symbol)
             w = WatchItem(r.symbol, info.name, r.last_price, r.change_rate, r.amount, r.rank)
             if ser is not None and ser.seeded:

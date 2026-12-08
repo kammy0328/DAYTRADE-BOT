@@ -23,6 +23,29 @@ class KillState:
     pnl_at_trigger: float = 0.0
 
 
+
+def capital_tier(capital: float, unit: float, base_pos: int, base_weight: float, base_risk: float, base_cap: float) -> dict:
+    """자금 구간 (원 기준, unit 으로 통화 환산).
+      50만원 미만     : 1종목 · 95% · 위험 1.5%   (1주라도 살 수 있게 한 종목에 집중)
+      50만~300만원    : 2종목 · 48% · 위험 0.8%
+      300만~3,000만원 : 기본값 (2종목 · 40% · 0.5%)  ← 백테스트 기준
+      3,000만~1억원   : 3종목 · 30% · 0.4%
+      1억원 이상      : 4종목 · 22% · 0.3%
+    종목당 최대 투입금은 자금이 커지면 같이 늘리되 2,000만원에서 멈춘다 (호가가 얇은 종목에서 밀리지 않게)."""
+    c = capital / unit if unit else capital
+    if c < 500_000:
+        name, pos, w, risk = "소액", 1, 0.95, 0.015
+    elif c < 3_000_000:
+        name, pos, w, risk = "소액", 2, 0.48, 0.008
+    elif c < 30_000_000:
+        name, pos, w, risk = "기본", base_pos, base_weight, base_risk
+    elif c < 100_000_000:
+        name, pos, w, risk = "대형", 3, 0.30, 0.004
+    else:
+        name, pos, w, risk = "대형", 4, 0.22, 0.003
+    cap = base_cap if c < 30_000_000 else min(max(base_cap, capital * w), 20_000_000 * unit)
+    return {"name": name, "max_positions": pos, "weight": w, "risk": risk, "max_order": cap}
+
 class RiskManager:
     def __init__(self, settings, portfolio: Portfolio, clock):
         self.s = settings
@@ -40,6 +63,19 @@ class RiskManager:
         self.avail_capital: float | None = None   # 토스 주문가능 기준 굴릴 수 있는 금액 (모르면 None)
         self.armed = True            # live 는 UI 에서 '실거래 시작'을 눌러야 True
         self.capital_override: float | None = None
+        self.size_factor = 1.0       # 실전 성적 감속 (1.0 = 평소, 0.5 = 절반 수량)
+        self.slow_reason = ""
+
+    def update_performance(self, recent_net: float, days: int) -> bool:
+        """최근 실현 손익으로 감속 여부를 정한다. 상태가 바뀌면 True."""
+        r = self.r
+        slow = r.perf_slow_pct > 0 and days > 0 and recent_net <= -r.perf_slow_pct * self.capital
+        f = r.perf_slow_factor if slow else 1.0
+        changed = f != self.size_factor
+        self.size_factor = f
+        self.slow_reason = (f"최근 {days}거래일 실전 손익 {fmt_money(self.s.market, recent_net, signed=True)} "
+                            f"→ 매수 수량을 절반으로 줄였습니다 (회복되면 자동 복귀)") if slow else ""
+        return changed
 
     # ------------------------------------------------------------------ 기준 자본
     @property
@@ -48,6 +84,17 @@ class RiskManager:
 
     def loss_limit_krw(self) -> float:
         return -abs(self.r.daily_loss_limit) * self.capital
+
+    # ------------------------------------------------------------------ 자금 규모별 자동 조정
+    def tier(self) -> dict:
+        """운용 금액 → 보유 종목 수 · 종목당 비중 · 1회 위험 · 종목당 최대 투입금.
+        백테스트로 검증한 기준(300만~3,000만원: 2종목·40%·0.5%)은 그대로 두고, 그보다 적거나 많을 때만 바꾼다."""
+        r = self.r
+        if not getattr(r, "auto_scale", True):
+            return {"name": "수동", "max_positions": r.max_positions, "weight": r.max_weight,
+                    "risk": r.risk_per_trade, "max_order": r.max_order_krw}
+        unit = 1.0 if self.s.market == "KR" else 1.0 / 1400.0          # 미국은 달러 (1달러 ≈ 1,400원으로 구간만 나눔)
+        return capital_tier(self.capital, unit, r.max_positions, r.max_weight, r.risk_per_trade, r.max_order_krw)
 
     # ------------------------------------------------------------------ 킬 스위치
     def check_kill_switch(self) -> bool:
@@ -104,8 +151,9 @@ class RiskManager:
             return "이미 보유"
         if has_active_order:
             return "진행 중 주문"
-        if len(self.pf.positions) >= self.r.max_positions:
-            return f"최대 보유 {self.r.max_positions}종목"
+        maxpos = self.tier()["max_positions"]
+        if len(self.pf.positions) >= maxpos:
+            return f"최대 보유 {maxpos}종목"
         lim = self.s.regime.inverse_max_entries if symbol in self.hold_symbols else self.s.strategy.max_entries_per_symbol
         if self.entries_today.get(symbol, 0) >= lim:
             return f"당일 진입 {lim}회 소진"
@@ -142,12 +190,20 @@ class RiskManager:
         if price <= 0:
             return 0
         r = self.r
-        budget = min(self.capital * r.max_weight, r.max_order_krw, buying_power * 0.98)
+        t = self.tier()
+        budget = min(self.capital * t["weight"], t["max_order"], buying_power * 0.98)
         qty = math.floor(budget / (price * (1 + r.commission_rate)))
-        if r.risk_per_trade > 0 and stop and price > stop:
-            risk_qty = math.floor(self.capital * r.risk_per_trade / (price - stop))
+        if t["risk"] > 0 and stop and price > stop:
+            risk_qty = math.floor(self.capital * t["risk"] / (price - stop))
             qty = min(qty, risk_qty)
+        if self.size_factor < 1.0 and qty > 1:
+            qty = max(1, math.floor(qty * self.size_factor))
         return max(0, qty)
+
+    def max_affordable_price(self) -> float:
+        """한 종목에 넣을 수 있는 최대 금액 = 살 수 있는 1주 가격의 상한 (이보다 비싼 종목은 감시해도 못 산다)."""
+        t = self.tier()
+        return min(self.capital * t["weight"], t["max_order"]) / (1 + self.r.commission_rate)
 
     def on_entry_filled(self, symbol: str) -> None:
         self.entries_today[symbol] = self.entries_today.get(symbol, 0) + 1
@@ -301,5 +357,6 @@ class RiskManager:
             "auto_hold": self.auto_hold, "armed": self.armed,
             "paused": bool(self.paused_until and self.clock.now() < self.paused_until),
             "pause_reason": self.pause_reason,
-            "positions": len(self.pf.positions), "max_positions": self.r.max_positions,
+            "positions": len(self.pf.positions), "max_positions": self.tier()["max_positions"],
+            "tier": self.tier(), "size_factor": self.size_factor, "slow_reason": self.slow_reason,
         }

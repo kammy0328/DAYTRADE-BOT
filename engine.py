@@ -80,6 +80,7 @@ class Engine:
         self.candles = CandleBuilder()
         self.scanner = Scanner(settings, self.md, self.candles, clock, self.db, self.events)
         self.scanner.forced = self._forced_watch
+        self.scanner.price_cap = lambda: self.risk.max_affordable_price() if getattr(self, "risk", None) else None
         self.regime = RegimeFilter(settings, self.md, self.candles, clock)
         self.strategy = make_strategy(settings)
         self._tick_strategy = getattr(self.strategy, "tick_driven", False)
@@ -931,8 +932,23 @@ class Engine:
         except Exception as e:
             log.exception("inverse hold: %r", e)
 
+    def _update_governor(self) -> None:
+        """실전 성적 감속: 이 모드로 실제 체결된 최근 거래일 손익이 나쁘면 수량을 줄인다 (백테스트와 실전이 어긋날 때의 안전판)."""
+        n = self.s.risk.perf_slow_days
+        rows = self.db.daily_summary(n)
+        if self.risk.update_performance(sum(r["net"] for r in rows), len(rows)):
+            self.log("warn" if self.risk.slow_reason else "info",
+                     self.risk.slow_reason or "실전 성적 회복: 매수 수량을 평소대로 되돌렸습니다", "risk")
+
     async def _regime_loop(self) -> None:
+        gov_at = 0.0
         while True:
+            if self.interactive and self.clock.monotonic() >= gov_at:
+                gov_at = self.clock.monotonic() + 60
+                try:
+                    self._update_governor()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("governor: %r", e)
             if self.phase not in (Phase.CLOSED, Phase.AFTER):
                 await self._regime_step()
             # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다

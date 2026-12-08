@@ -24,7 +24,10 @@ log = logging.getLogger("auto_tune")
 DEFAULT = "mom_base"
 LOOKBACK = 30          # 비교 기간 (거래일)
 MIN_DAYS = 20          # 이만큼 쌓이기 전에는 기본 전략 유지
-SWITCH_MARGIN = 0.02   # 교체하려면 기본 전략보다 합계 수익이 이만큼 높아야 함
+# 교체 기준 (2026-12-08 개정): 합계가 기본보다 1%p 이상 높고, 비교 기간을 앞·뒤로 나눠도 양쪽 모두 기본 이상.
+# 예전 기준(2%p)은 세 데이터(토스 실데이터 22일·리플레이 미국 19일·국내 20일)에서 한 번도 교체하지 못했고,
+# 새 기준은 같은 데이터에서 손해 없이 토스 실데이터 구간 +0.37% → +0.83% (교체 1회).
+SWITCH_MARGIN = 0.01
 BROKEN = -0.03         # 기본 전략이 이 이하 + 모든 후보 손실 → 관망
 KEEP_DAYS = 40
 MATRIX_VERSION = 4     # 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가
@@ -181,13 +184,20 @@ class AutoTuner:
         if len(keys) < MIN_DAYS:
             why = f"성적 쌓는 중 ({len(keys)}/{MIN_DAYS}거래일). 검증된 기본 전략으로 매매합니다"
         else:
-            rivals = {k: v for k, v in sums.items() if k != DEFAULT}
-            best = max(rivals, key=rivals.get) if rivals else None
             base = sums.get(DEFAULT, 0.0)
-            if best and rivals[best] > 0 and rivals[best] >= base + SWITCH_MARGIN:
+            h = len(keys) // 2
+
+            def halves(k: str) -> tuple[float, float]:
+                row = mat.get(k, {})
+                return sum(row.get(d, 0.0) for d in keys[:h]), sum(row.get(d, 0.0) for d in keys[h:])
+            b1, b2 = halves(DEFAULT)
+            rivals = {k: v for k, v in sums.items() if k != DEFAULT and v > 0 and v >= base + SWITCH_MARGIN
+                      and halves(k)[0] >= b1 and halves(k)[1] >= b2}
+            best = max(rivals, key=rivals.get) if rivals else None
+            if best:
                 pick = best
                 why = (f"최근 {len(keys)}일 {label(best)} {rivals[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% "
-                       f"(차이 {SWITCH_MARGIN * 100:.0f}%p 이상) → 교체")
+                       f"(차이 {SWITCH_MARGIN * 100:.0f}%p 이상, 앞·뒤 절반 모두 우세) → 교체")
             elif base <= BROKEN and all(v <= 0 for v in sums.values()):
                 pick = None
                 why = f"최근 {len(keys)}일 모든 전략 손실 (기본 {base * 100:+.2f}%) → 관망"

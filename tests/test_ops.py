@@ -136,3 +136,39 @@ async def test_scanner_merges_rankings(settings, clock):
     except Exception:
         pass
     assert calls == ["MARKET_TRADING_AMOUNT", "TOP_GAINERS"]
+
+
+# ------------------------------------------------------------------ 자금 규모별 자동 조정 · 실전 성적 감속
+def test_capital_tiers():
+    from execution.risk_manager import capital_tier
+    t = capital_tier(100_000, 1.0, 2, 0.4, 0.005, 5_000_000)
+    assert (t["max_positions"], t["weight"]) == (1, 0.95)
+    t = capital_tier(2_000_000, 1.0, 2, 0.4, 0.005, 5_000_000)
+    assert (t["max_positions"], t["weight"], t["risk"]) == (2, 0.48, 0.008)
+    t = capital_tier(10_000_000, 1.0, 2, 0.4, 0.005, 5_000_000)            # 백테스트 기준 구간은 그대로
+    assert (t["max_positions"], t["weight"], t["risk"], t["max_order"]) == (2, 0.4, 0.005, 5_000_000)
+    t = capital_tier(200_000_000, 1.0, 2, 0.4, 0.005, 5_000_000)
+    assert t["max_positions"] == 4 and t["max_order"] == 20_000_000         # 종목당 투입금 상한
+    t = capital_tier(75, 1 / 1400, 2, 0.4, 0.005, 3500)                     # 미국 75달러 = 소액
+    assert (t["max_positions"], t["weight"]) == (1, 0.95)
+
+
+def test_small_capital_can_buy_one_share_and_governor_halves_size():
+    from datetime import datetime
+    from config.settings import Settings
+    from core.clock import KST, SimClock
+    from execution.portfolio import Portfolio
+    from execution.risk_manager import RiskManager
+    s = Settings(); s.market = "KR"
+    s.risk.capital = 100_000.0
+    rm = RiskManager(s, Portfolio(s), SimClock(datetime(2026, 12, 8, 10, 0, tzinfo=KST), manual=True))
+    assert rm.size(30_000, 29_600, 1e9) == 3                 # 95,000원 한도 → 3주 (예전 40% 한도로는 1주)
+    assert 94_000 < rm.max_affordable_price() < 95_000
+    s.risk.auto_scale = False
+    assert rm.size(30_000, 29_600, 1e9) == 1
+    s.risk.auto_scale = True
+    s.risk.capital = 10_000_000.0
+    full = rm.size(10_000, 9_900, 1e9)
+    assert rm.update_performance(-200_000, 5) and rm.size_factor == 0.5      # 최근 5일 -2% → 절반
+    assert rm.size(10_000, 9_900, 1e9) == full // 2 and "절반" in rm.slow_reason
+    assert rm.update_performance(-50_000, 5) and rm.size_factor == 1.0       # 회복 → 복귀

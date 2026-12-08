@@ -180,6 +180,12 @@ class RiskSettings:
     use_account_equity: bool = False  # True면 매수가능금액+봇 포지션 평가액을 기준으로
     daily_loss_limit: float = 0.025   # -2.5% 도달 시 킬 스위치
     daily_profit_lock_pct: float = 0.0  # 당일 순손익이 +x% 이상이면 신규 진입 중단(번 돈 지키기, 0=미사용)
+    # 운용 금액에 맞춰 보유 종목 수·종목당 비중·1회 위험을 자동으로 정한다 (execution/risk_manager.py: capital_tier)
+    auto_scale: bool = True
+    # 실전 성적 감속: 최근 N거래일 실현 손익 합계가 운용 금액의 -x% 이하면 매수 수량을 줄인다 (회복되면 자동 복귀)
+    perf_slow_days: int = 5
+    perf_slow_pct: float = 0.015
+    perf_slow_factor: float = 0.5
     max_positions: int = 2
     max_weight: float = 0.4           # 종목당 최대 비중
     max_order_krw: int = 5_000_000    # 종목당 최대 투입금 (원)

@@ -71,8 +71,13 @@
     const s = document.createElement("span"); s.className = "ch"; s.textContent = c; return s;
   }
   function setChar(node, c) {
-    if (node.classList.contains("digit")) node.firstChild.style.transform = `translateY(${-Number(c) * 1.12}em)`;
-    else node.textContent = c;
+    if (!node.classList.contains("digit")) { node.textContent = c; return; }
+    if (node._c === c) return;
+    // 1~2초마다 바뀌는 끝자리는 천천히 굴리면 늘 반쯤 걸쳐 보여서 읽을 수 없다 → 자주 바뀌는 자리는 빠르게
+    const now = performance.now();
+    node.firstChild.style.transitionDuration = node._t && now - node._t < 2500 ? ".12s" : "";
+    node._t = now; node._c = c;
+    node.firstChild.style.transform = `translateY(${-Number(c) * 1.12}em)`;
   }
 
   // ------------------------------------------------------------ 상단
@@ -155,6 +160,7 @@
     if (s.risk.auto_hold) notes.push(s.risk.auto_hold);
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
+    if (s.risk.slow_reason) notes.push(s.risk.slow_reason);
     const n = $("#notice");
     n.classList.toggle("show", notes.length > 0);
     if (notes.length) { const nt = notes.join("  ·  "); if ($("#noticeText").textContent !== nt) $("#noticeText").textContent = nt; }
@@ -284,7 +290,9 @@
     const set = r.capital_set != null ? r.capital_set : r.capital;
     bumpText($("#capBtn"), (r.capital_max ? "최대 · " : "") + money(set));
     const capped = r.capital < set - 1e-6;
-    $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : krw(r.capital);
+    const tr = r.tier, trTxt = tr ? `${tr.max_positions}종목 · 종목당 ${Math.round(tr.weight * 100)}%` : "";
+    $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : [trTxt, krw(r.capital)].filter(Boolean).join(" · ");
+    $("#capSub").title = tr ? `운용 금액에 맞춰 자동으로 정합니다: 최대 ${tr.max_positions}종목, 한 종목에 최대 ${Math.round(tr.weight * 100)}%, 한 번 손절 시 손실 한도 ${(tr.risk * 100).toFixed(1)}%` : "";
     $("#capSub").className = capped ? "warn" : "";
     const left = lim, right = Math.max(-lim, pnl * 1.12);
     const span = right - left || 1;
@@ -994,6 +1002,7 @@
       b.title = open ? `${m.label} 장 진행 중` : `${m.label} 장 외 시간`;
     }
     box.appendChild(cb);                    // 코인 탭은 항상 맨 뒤
+    if (document.activeElement && box.contains(document.activeElement) && !document.activeElement.classList.contains("on")) document.activeElement.blur();
     movePill(false);
   }
 
@@ -1024,6 +1033,7 @@
     S.histKey = S.reasonsKey = null;
     $("#idx").innerHTML = "";
     if (S.candle) { S.candle.setData([]); S.vwap.setData([]); if (S.candle.setMarkers) S.candle.setMarkers([]); }
+    if (S.candle) S.lines.forEach((l) => { try { S.candle.removePriceLine(l); } catch (e) { /* 이미 없음 */ } });
     S.lines = [];
     $("#chartTitle").textContent = "감시 종목을 누르면 1분봉이 보입니다";
     $("#chartTrades").textContent = "";
@@ -1144,7 +1154,7 @@
       el.querySelector(".dn b").innerHTML = `${escapeHtml(r.label)}<span class="kind ${r.kind}">${KIND[r.kind] || r.kind}</span>`;
       el.querySelector(".dn small").textContent = r.note || "";
       const st = el.querySelector(".ds i");
-      st.textContent = r.running ? "실행 중" : "정지됨"; st.className = r.running ? "on" : "";
+      st.textContent = r.running ? "실행 중" : (r.kind === "paper" ? "시세 확인 중" : "정지됨"); st.className = r.running ? "on" : "";
       el.querySelector(".ds span").textContent = r.state || "";
       const td = el.querySelector(".td"); td.textContent = r.fx_missing ? "-" : sWon(r.today); td.className = "v td " + cls(Math.round(r.today));
       el.querySelector(".tdo").textContent = r.positions ? `보유 ${r.positions} · 평가 ${sWon(r.open)}` : "";

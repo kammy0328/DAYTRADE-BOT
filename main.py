@@ -76,6 +76,35 @@ def setup_logging(settings) -> None:
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 
 
+def webview2_available() -> bool:
+    """Windows 에서 Edge WebView2 런타임이 설치돼 있는지 (레지스트리). Windows 가 아니면 True."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import winreg
+    except ImportError:
+        return True
+    key = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root, base in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node"), (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE"),
+                       (winreg.HKEY_CURRENT_USER, "Software")):
+        try:
+            with winreg.OpenKey(root, base + "\\" + key) as k:
+                v, _ = winreg.QueryValueEx(k, "pv")
+                if v and v != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def notify_box(title: str, text: str) -> None:
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, text, title, 0x40)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def dark_titlebar(win, title: str = "") -> None:
     """Windows 10/11: 제목줄을 어두운 모드 + 검은색으로 (Windows 11 은 색 지정, 10 은 어두운 모드만)."""
     if sys.platform != "win32":
@@ -580,6 +609,15 @@ class Runner:
             except ImportError:
                 print("pywebview 가 없어 기본 브라우저로 엽니다. (pip install pywebview)")
                 webbrowser.open(url)
+                self._wait()
+                return
+            if not webview2_available():
+                # WebView2 런타임이 없는 PC (일부 Windows 10): 옛 IE 엔진으로 뜨면 화면이 깨지므로 기본 브라우저로 연다
+                logging.getLogger("main").warning("Microsoft Edge WebView2 런타임이 없어 기본 브라우저로 엽니다")
+                webbrowser.open(url)
+                notify_box("단타봇", "Microsoft Edge WebView2 런타임이 없어 기본 브라우저로 화면을 엽니다.\n\n"
+                                    "전용 창으로 쓰려면 Microsoft 사이트에서 'WebView2 런타임'을 설치한 뒤 다시 실행하세요.\n"
+                                    "이 창을 닫아도 프로그램은 계속 실행되며, 브라우저 화면의 종료 버튼으로 끝낼 수 있습니다.")
                 self._wait()
                 return
             title = {"demo": "단타봇 · 데모", "paper": "단타봇 · 페이퍼", "live": "단타봇 · 실거래"}[self.settings.mode]

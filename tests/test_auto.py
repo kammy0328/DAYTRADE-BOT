@@ -90,3 +90,18 @@ async def test_kill_switch_persists_and_close_all(settings, data_dir, tmp_path):
     await e2.command("unhalt")
     assert e2.risk.manual_pause is False
     e2.db.close()
+
+
+def test_switch_needs_margin_and_both_halves(data_dir):
+    days = [d.isoformat() for d in _days(22)]
+    t = at.AutoTuner(cs.Settings(), dataset_builder=None)
+    base = {d: 0.0005 for d in days}                                             # 기본 +1.1%
+    # 합계는 +3.3% 로 훨씬 높지만 앞 절반에서는 기본보다 못함 (한 번의 큰 수익에 기댄 후보) → 유지
+    lumpy = {d: (-0.001 if i < 11 else 0.004) for i, d in enumerate(days)}
+    assert t.decide({"mom_base": base, "pb_default": lumpy})["pick"] == "mom_base"
+    # 앞·뒤 모두 기본 이상이고 합계가 1%p 넘게 높음 → 교체
+    steady = {d: 0.0011 for d in days}                                           # +2.4%
+    assert t.decide({"mom_base": base, "pb_default": steady})["pick"] == "pb_default"
+    # 꾸준하지만 차이가 1%p 미만 → 유지
+    close = {d: 0.0008 for d in days}                                            # +1.8%
+    assert t.decide({"mom_base": base, "pb_default": close})["pick"] == "mom_base"
