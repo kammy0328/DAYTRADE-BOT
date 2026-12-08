@@ -582,7 +582,9 @@
       }
     }
     if (list.length) S.watchSeeded = true;
-    if (!S.selected && list.length) select(list[0].symbol, true);
+    // 고른 종목이 감시 목록·보유에서 빠지면(장 전 목록 → 장중 목록) 첫 종목으로 바꾼다. 예전엔 빠진 종목 차트가 빈 채로 남았다
+    const held = (S.snap?.positions || []).some((p) => p.symbol === S.selected);
+    if (list.length && (!S.selected || (!held && !list.some((w) => w.symbol === S.selected)))) select(list[0].symbol, true);
   }
   function setPrice(row, price) {
     const px = row.querySelector(".px");
@@ -634,6 +636,20 @@
   const OFF = () => (S.snap && S.snap.utc_offset != null ? S.snap.utc_offset : 9 * 3600);  // 차트는 시장 현지 시각
   function setChart(p) {
     if (!S.candle || !p || p.symbol !== S.selected) return;
+    const note = $("#chartNote");
+    if (!p.bars.length) {
+      // 첫 실행·장 전: 분봉이 아직 없으면 몇 번 다시 받아 본다 (빈 차트로 남지 않게)
+      const tries = S.chartRetry && S.chartRetry.sym === p.symbol ? S.chartRetry.n : 0;
+      note.hidden = false;
+      note.textContent = tries < 3 ? "분봉을 불러오는 중" : "이 종목은 아직 분봉이 없습니다";
+      if (tries < 3) {
+        S.chartRetry = { sym: p.symbol, n: tries + 1 };
+        setTimeout(() => { if (S.selected === p.symbol && !S.lastBar) select(p.symbol, true); }, 2500 * (tries + 1));
+      }
+    } else {
+      note.hidden = true;
+      S.chartRetry = null;
+    }
     const bars = p.bars.map((b) => ({ time: b.t + OFF(), open: b.o, high: b.h, low: b.l, close: b.c }));
     S.candle.setData(bars);
     S.vwap.setData(p.bars.map((b) => ({ time: b.t + OFF(), value: b.vw })));

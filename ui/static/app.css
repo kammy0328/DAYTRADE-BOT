@@ -1267,3 +1267,11 @@ body.sw-out .sit, body.sw-out .notice { opacity: 0; transform: translateX(calc(v
 .td-s i { font-style: normal; color: var(--ink-3); margin-right: 6px; }
 .td-s b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .td-s b.up { color: var(--up); } .td-s b.down { color: var(--down); }
+.chart-note { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; z-index: 3; pointer-events: none;
+  font-size: 13px; color: var(--ink-3); }
+/* 첫 실행 때 위쪽 줄이 밀리지 않게: 모드 자리와 시장 탭 폭을 미리 잡아 둔다
+   (예전: 모드 버튼 → 실거래|페이퍼|후보 로 바뀌고 탭 글자가 차례로 채워지며 탭이 오른쪽으로 50~130px 밀렸다) */
+.mode-slot { flex: none; width: 156px; display: flex; align-items: center; }
+.mkt button[data-m="KR"], .mkt button[data-m="US"] { min-width: 160px; }
+.mkt button[data-m="COIN"] { min-width: 126px; }
+.mkt button[data-m="HOLD"] { min-width: 93px; }

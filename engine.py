@@ -2352,7 +2352,14 @@ class Engine:
             if self.selected:
                 ch = self.chart(self.selected)
                 if not ch["bars"]:
-                    asyncio.ensure_future(self._chart_history(self.selected))
+                    # 실시간 봉이 없으면(장 전·첫 실행) 토스 분봉을 받아 바로 돌려준다. 예전엔 나중에 화면으로 보냈는데
+                    # 첫 실행 때 화면 연결이 늦으면 그 소식을 놓쳐 차트가 빈 채로 남았다
+                    try:
+                        h = await asyncio.wait_for(self._chart_history(self.selected), 5.0)
+                    except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                        h = None
+                    if h:
+                        ch = h
                 return {"ok": True, "chart": ch}
         else:
             return {"ok": False, "msg": f"알 수 없는 명령 {cmd}"}
@@ -2528,7 +2535,7 @@ class Engine:
         p["name"], p["en"] = self.scanner.name(sym), self.scanner.en_name(sym)
         return p
 
-    async def _chart_history(self, sym: str) -> None:
+    async def _chart_history(self, sym: str) -> dict | None:
         """장 마감 뒤 등 실시간 봉이 없을 때: 토스에서 그날 1분봉을 받아 차트만 그린다 (매매에는 안 씀)."""
         if not isinstance(self.md, TossClient):
             return
@@ -2553,6 +2560,7 @@ class Engine:
         p.update(bars=bars, history=True, vwap=bars[-1]["vw"] if bars else None)
         if self.selected == sym:
             self.events.publish("chart", p)
+        return p
 
     def _save_watch(self) -> None:
         """마지막 감시 종목표를 1분에 한 번 저장 (장 마감·재시작 후에도 보여주기)."""

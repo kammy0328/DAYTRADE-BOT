@@ -44,9 +44,11 @@
 </div>
 <header class="bar drag-region">
   <div class="bar-left drag-region">
+    <div class="mode-slot">
     <button class="mode" id="mode" type="button" title="실행 모드 바꾸기">데모</button>
     <div class="mseg" id="mseg" role="group" aria-label="실거래와 페이퍼 중 보기" hidden>
       <button type="button" data-v="live" id="msegL">실거래</button><button type="button" data-v="paper" id="msegP">페이퍼</button><button type="button" data-v="cand" id="msegC" hidden>후보</button>
+    </div>
     </div>
     <div class="mkt" id="mkt" role="tablist" aria-label="시장 선택"></div>
     <time class="clock" id="clock">--:--:--</time>
@@ -336,7 +338,7 @@
       <h2 id="chartTitle">감시 종목을 누르면 1분봉이 보입니다</h2><span id="chartTrades" class="muted"></span>
       <div class="legend"><span class="lg vwap">VWAP</span><span class="lg avg">평균단가</span><span class="lg stop">스톱</span></div>
     </div>
-    <div class="chart" id="chart"></div>
+    <div class="chart" id="chart"><p class="chart-note" id="chartNote" hidden></p></div>
   </section>
 
   <section class="panel positions" aria-label="보유 포지션">
