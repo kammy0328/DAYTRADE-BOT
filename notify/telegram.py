@@ -40,7 +40,8 @@ class Notifier:
         self.sent.append(msg)
         self.sent = self.sent[-50:]
         if not self.enabled:
-            log.info("(텔레그램 미설정) %s", msg)
+            if not getattr(self, "quiet", False):
+                log.info("(텔레그램 미설정) %s", msg)
             return False
         if self._session is None:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8))

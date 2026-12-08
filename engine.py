@@ -160,6 +160,11 @@ class Engine:
         # 예외: 매매 중에 업데이트로 재시작한 경우에는 이전 상태(실행 중)를 이어간다.
         # (리플레이·백테스트 엔진은 해당 없음: 화면에서 쓰는 실제 앱 엔진만 정지 상태로 시작)
         self.interactive = isinstance(self.md, TossClient) or self.mode == "demo"
+        if not self.interactive:
+            # 리플레이(자동 판단·실제 vs 리플레이 비교) 엔진은 알림·리포트를 보내지 않는다 (휴대폰에 가짜 리포트가 가지 않게)
+            self.notifier.enabled = False
+            self.notifier.quiet = True
+            self.om.quiet = True
         if self.interactive:
             resume = self.db.kv_get(f"resume_running:{self.market}", False, shared=True)
             self.risk.manual_pause = not bool(resume)

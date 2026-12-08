@@ -118,3 +118,21 @@ def test_background_job_failures_surface_after_three():
     assert len(logs) == 1 and logs[0][0] == "warn" and "장기 모으기" in logs[0][1]   # 세 번째에 한 번만
     asyncio.run(e._guard_async("장기 모으기", fine))
     assert logs[-1] == ("info", "장기 모으기 다시 정상")
+
+
+def test_replay_engines_never_notify_or_log_fills(tmp_path, caplog):
+    import logging
+    from backtest.walkforward import make_settings
+    from backtest.market_replay import ReplayMarket
+    s = make_settings("KR", {})
+    s.db_path = str(tmp_path / "r.sqlite3")
+    s.secrets.telegram_bot_token, s.secrets.telegram_chat_id, s.notify.telegram_enabled = "1:abc", "9", True
+    md = ReplayMarket.__new__(ReplayMarket)
+    from core.clock import SimClock
+    e = eng_mod.Engine(s, md=md, trading=SimpleNamespace(), clock=SimClock(datetime(2026, 12, 8, 9, 0, tzinfo=KST), manual=True))
+    assert not e.interactive and not e.notifier.enabled
+    with caplog.at_level(logging.INFO, logger="orders"):
+        e.om._log("info", "가짜 매도 체결")
+    assert not [r for r in caplog.records if r.levelno >= logging.INFO and "가짜" in r.getMessage()]
+    sent = asyncio.run(e.notifier.send("REPORT", "x", throttle_s=0))
+    assert sent is False

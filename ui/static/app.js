@@ -380,7 +380,7 @@
   });
 
   // ------------------------------------------------------------ 손익 런웨이
-  function renderRunway(r) {
+  function renderRunway(r, phase) {
     const pnl = r.pnl, lim = r.loss_limit;
     const el = $("#pnlNum");
     rollNumber(el, signed(pnl));
@@ -415,7 +415,12 @@
     $("#killLabel").textContent = `일일 손실 한도 ${pct(r.loss_limit_pct, 1)} · ${signed(lim)}`;
     $("#gainLabel").textContent = signed(right);
     const dist = pnl - lim;
-    $("#trackNote").textContent = r.kill.active ? `손실 한도 도달 · ${r.kill.reason}`
+    // 장이 끝나면 '한도까지 남은 돈' 대신 오늘 결과를 보여 준다 (한도는 다음 장에 새로 시작)
+    const closed = phase === "AFTER" || phase === "CLOSED";
+    $("#runway").classList.toggle("closed", closed);
+    $("#trackNote").textContent = closed
+      ? `${phase === "AFTER" ? "장 마감" : "장 시작 전"} · 오늘 손익 ${signed(pnl)}${r.kill.active ? " · 손실 한도에 닿았던 날" : ""} · 손실 한도는 다음 장에 새로 시작`
+      : r.kill.active ? `손실 한도 도달 · ${r.kill.reason}`
       : `손실 한도까지 ${money(dist)} 남음 · 보유 ${r.positions}/${r.max_positions}종목`;
   }
 
@@ -1591,7 +1596,7 @@
     S.snap = s;
     S.cur = s.currency || S.cur;
     renderTop(s);
-    renderRunway(s.risk);
+    renderRunway(s.risk, s.phase);
     renderWatch(s.watch, s.watch_at);
     renderNear(s.near);
     renderPositions(s.positions, s);

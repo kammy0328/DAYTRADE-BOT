@@ -82,7 +82,10 @@ class OrderManager:
 
     def _log(self, level: str, msg: str, cat: str = "order") -> None:
         now = self.clock.now()
-        getattr(log, "warning" if level == "warn" else level if level in ("info", "error") else "info")(msg)
+        if getattr(self, "quiet", False):         # 리플레이 엔진: 앱 로그(bot.log)에 가짜 체결처럼 남기지 않는다
+            log.debug(msg)
+        else:
+            getattr(log, "warning" if level == "warn" else level if level in ("info", "error") else "info")(msg)
         if self.db:
             self.db.log_event(now, level, cat, msg)
         if self.events:

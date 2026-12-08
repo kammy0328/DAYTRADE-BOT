@@ -1086,3 +1086,5 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .mat.bad { color: #7fa9ff; border-color: rgba(127, 169, 255, .4); }
 .mat.risk { color: #f2b33d; border-color: rgba(242, 179, 61, .5); }
 #aiSec input[type="checkbox"] { justify-self: start; width: 15px; height: 15px; margin: 0; accent-color: #d8d8dc; }
+/* 장 마감 뒤: 손실 한도 막대는 흐리게 (오늘 결과만 보이게) */
+.runway.closed .track-wrap { opacity: .4; }
