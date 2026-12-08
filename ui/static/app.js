@@ -1407,8 +1407,11 @@
     S.allocN = items.filter((i) => i.level !== "info").length;
     const tab = document.querySelector('#mkt button[data-m="ALL"]');
     if (tab) { let dot = tab.querySelector(".adot"); if (!dot) { dot = document.createElement("i"); dot.className = "adot"; tab.appendChild(dot); } dot.hidden = !S.allocN; dot.title = `자금 배분 제안 ${S.allocN}건`; }
-    $("#alloc").hidden = !items.length;
-    const box = $("#allocList"), key = JSON.stringify(items.map((i) => [i.key, i.title, i.detail]));
+    S.allocAuto = !!(a && a.auto_sweep);
+    $("#alAuto").textContent = S.allocAuto ? "수익 덜어 두기: 프로그램이 자동 적용" : "수익 덜어 두기: 직접 적용";
+    $("#alAuto").classList.toggle("on", S.allocAuto);
+    $("#alloc").hidden = !items.length && !S.allocAuto;
+    const box = $("#allocList"), key = JSON.stringify(items.map((i) => [i.key, i.title, i.detail, i.why]));
     if (box.dataset.k === key) return;
     box.dataset.k = key;
     box.innerHTML = "";
@@ -1417,7 +1420,7 @@
       el.className = `al-item ${it.level}`; el.style.animationDelay = n * 60 + "ms";
       const route = it.from && it.to ? `<span class="al-route">${escapeHtml(it.from)}<i></i>${escapeHtml(it.to)}</span>` : "";
       el.innerHTML = `<div class="al-top"><span class="al-lv">${ALV[it.level] || ""}</span><b>${escapeHtml(it.title)}</b>${route}</div>
-        <p>${escapeHtml(it.detail)}</p><div class="al-btns"></div>`;
+        <p>${escapeHtml(it.detail)}</p>${(it.why || []).length ? `<details class="al-why"><summary>판단 근거 ${it.why.length}가지</summary><ul>${it.why.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul></details>` : ""}<div class="al-btns"></div>`;
       const bx = el.querySelector(".al-btns");
       const ac = it.action;
       if (ac) {
@@ -1447,6 +1450,19 @@
       box.appendChild(el);
     });
   }
+  let alArm = null;
+  $("#alAuto").addEventListener("click", async () => {
+    const b = $("#alAuto"), to = !S.allocAuto;
+    if (to && !alArm) {                     // 켤 때만 한 번 더 확인 (실거래에서 장기 모으기 금액을 자동으로 바꿈)
+      b.textContent = "한 번 더 누르면 프로그램이 판단해 바로 적용합니다"; b.classList.add("armed");
+      alArm = setTimeout(() => { alArm = null; b.classList.remove("armed"); renderAlloc({ ...(D.data || {}).alloc, auto_sweep: S.allocAuto }); }, 5000);
+      return;
+    }
+    clearTimeout(alArm); alArm = null; b.classList.remove("armed");
+    const r = await fetch(`/api/alloc?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto: to }) })
+      .then((x) => x.json()).catch(() => null);
+    if (r) { if (D.data) D.data.alloc = r; renderAlloc(r); }
+  });
   function renderDash(d, redraw) {
     renderAlloc(d.alloc);
     const rows = d.rows || [];

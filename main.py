@@ -401,15 +401,18 @@ class Runner:
             try:
                 eng = getattr(self, "engines", {}) or {}
                 if eng:
+                    await self.alloc.refresh_market()
                     self.alloc.check(eng, self.coin, [self.coin_fut, self.coin_fut_eth])
+                    applied = await self.alloc.auto_apply(eng)
                     if self.settings.mode in ("paper", "live") and self.settings.secrets.telegram_bot_token:
                         day = _dt.now(_tz(_td(hours=9))).date().isoformat()
                         fresh = self.alloc.new_for_today(day)
-                        if fresh:
+                        lines = [f"- {i['title']}: {i['detail']}" for i in fresh] + [f"- {m}" for m in applied]
+                        if lines:
                             from notify.telegram import Notifier
                             n = Notifier(self.settings, self.settings.mode)
                             try:
-                                await n.send("ALLOC", "자금 배분 제안\n" + "\n".join(f"- {i['title']}: {i['detail']}" for i in fresh), 0)
+                                await n.send("ALLOC", "자금 배분 판단\n" + "\n".join(lines), 0)
                             finally:
                                 await n.close()
             except Exception as e:  # noqa: BLE001
