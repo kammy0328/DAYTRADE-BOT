@@ -472,8 +472,13 @@ class Runner:
                                 await n.send("ALLOC", "자금 배분 판단\n" + "\n".join(lines), 0)
                             finally:
                                 await n.close()
+                self._alloc_err = ""
             except Exception as e:  # noqa: BLE001
-                logging.getLogger("main").debug("자금 배분 점검 실패: %r", e)
+                # 조용히 넘기지 않는다: 같은 오류는 한 번만 경고로 남긴다 (예전엔 debug 라 제안이 안 떠도 알 수 없었다)
+                msg = f"자금 배분 점검 실패: {e!r}"[:300]
+                if msg != getattr(self, "_alloc_err", ""):
+                    logging.getLogger("main").warning(msg, exc_info=True)
+                self._alloc_err = msg
             await asyncio.sleep(300)
 
     async def _session(self, mode: str, secrets: dict) -> str | None:

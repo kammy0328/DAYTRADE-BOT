@@ -874,7 +874,9 @@ class Engine:
         lines.append({"k": "전략", "t": st})
         # 시장
         m = sit["market"]
-        mt = f"{m['text']}. " + (f"신규 매수 잠금: {m['reason']}." if m["locked"] else "시장 필터 통과, 매수 가능.")
+        open_now = self.phase in (Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY, Phase.LIQUIDATION, Phase.CLOSING_AUCTION)
+        mt = f"{m['text']}. " + (f"신규 매수 잠금: {m['reason']}." if m["locked"]
+                                 else "시장 필터 통과, 매수 가능." if open_now else "장이 열리면 지수를 보고 판단합니다.")
         strong = self.regime.strong() if not m["locked"] else ""
         bull = sorted(self._bull())
         if strong:
@@ -894,6 +896,8 @@ class Engine:
             if g["out"]:
                 parts.append("제외 " + ", ".join(f"{k} {len(v)}" for k, v in sorted(g["out"].items(), key=lambda kv: -len(kv[1]))))
             lines.append({"k": "감시", "t": f"{n}종목을 보고 있습니다. " + " · ".join(parts) + "."})
+        elif not open_now:
+            lines.append({"k": "감시", "t": "장이 열리면 거래대금 상위에서 오르는 종목을 골라 감시합니다 (화면의 목록은 지난 장 기준)."})
         else:
             lines.append({"k": "감시", "t": "감시 중인 종목이 없습니다. 거래대금 상위에서 오르는 종목을 찾습니다."})
         # 보유
@@ -1331,12 +1335,17 @@ class Engine:
         # 일일 리포트
         if self.phase == Phase.AFTER and self._report_sent_day != self.day.isoformat():
             self._report_sent_day = self.day.isoformat()
+            # 재시작(업데이트)해도 같은 날 리포트를 다시 보내지 않게 기록해 둔다 (화면용 이벤트는 그대로)
+            again = self.interactive and self.db.kv_get("report_sent_day") == self.day.isoformat()
+            if self.interactive and not again:
+                self.db.kv_set("report_sent_day", self.day.isoformat())
             rep = self.db.daily_report(self.day.isoformat(), self.risk.capital)
             rep["market"] = self.market
             self.events.publish("report", rep)
-            self.log("info", format_report(rep).replace("\n", " | "), "report")
-            if self.s.notify.daily_report:
-                self.notifier.fire("REPORT", format_report(rep), throttle_s=0)
+            if not again:
+                self.log("info", format_report(rep).replace("\n", " | "), "report")
+                if self.s.notify.daily_report:
+                    self.notifier.fire("REPORT", format_report(rep), throttle_s=0)
             if self.journal.enabled and self.pf.trades:
                 from storage.day_report import write_day_report
                 path = write_day_report(self)

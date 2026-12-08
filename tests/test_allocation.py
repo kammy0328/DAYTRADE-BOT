@@ -232,3 +232,15 @@ def test_us_live_gets_minimum_even_when_budget_is_tight(tmp_path):
     fx_item = next(i for i in items if i["key"] == "us_short")
     assert "환전" in fx_item["title"] and "82만원" in fx_item["title"]   # ($700 - $75.61) × 1,320원
     assert us.cap_plan and us.cap_plan["to"] is None and "달러로 바꾼 뒤" in us.cap_plan["why"]
+
+
+def test_fx_suggested_before_us_open_and_with_max_capital(tmp_path):
+    # 12-08 저녁 실제: 미국 장 시작 전(후보 없음 → fund_view 없음) · 미국 운용 금액 '최대' → 예전엔 아무 알림도 없었다
+    kr = Eng("KR", "live", 3_000_000, 6_000_000, saver=Saver())
+    us = Eng("US", "live", 75.61, 75.61, fund=None, fx=1320.0)
+    us.s.risk.capital_max = True
+    al = _alloc(tmp_path, [1350.0] * 260)
+    items = al.check({"KR": kr, "US": us})
+    fx_item = next(i for i in items if i["key"] == "us_short")
+    assert "82만원" in fx_item["title"] and "목표 $700" in fx_item["why"][0]
+    assert us.cap_plan and us.cap_plan["to"] is None and "미국 계좌에 약 82만원 채우기" in us.cap_plan["title"]

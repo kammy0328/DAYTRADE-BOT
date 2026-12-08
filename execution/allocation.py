@@ -164,7 +164,11 @@ class Allocator:
         if us is not None:
             f = us.fund_view()
             target = ((plan or {}).get("targets") or {}).get("US")
-            if f and (f["short"] or (target and target > (us.account.get("buying_power") or 0.0) * 1.05)):
+            need = bool(target and target > (us.account.get("buying_power") or 0.0) * 1.05)
+            if f and f["short"] or need:
+                # 장 시작 전·후보가 적을 때는 fund_view 가 없다 → 계획 목표만으로 판단 (예전엔 이때 환전 제안이 빠졌다)
+                f = f or {"capital": float(us.risk.capital) if hasattr(us, "risk") else float(us.s.risk.capital),
+                          "n": 0, "ok": 0, "levels": [], "short": True}
                 out.append(self._judge_fx(us, f, kr_bp, fx, fxv, target))
 
         # 2. 장기 모으기 계획: 무엇을 얼마나 살지 프로그램이 정하고, 사용자는 수락·거절만
@@ -300,7 +304,18 @@ class Allocator:
             out["targets"][e.market] = to
             changed = float(e.db.kv_get(f"cap_changed_at:{e.market}", 0, shared=True) or 0)
             step = max(cur * CAP_CHANGE, 300_000 if e is kr else 200)
-            if to - cur < step or now - changed < CAP_COOLDOWN_S or e.s.risk.capital_max:
+            if e.s.risk.capital_max:
+                # '최대'(주문가능 전부) 설정: 운용 금액을 올릴 필요는 없고, 돈이 모자라면 채우라는 알림만
+                avail = kr_av if e is kr else us_av
+                if to > avail * 1.02:
+                    need = (to - avail) * (fx if e is us else 1.0)
+                    money = (lambda v: f"{v:,.0f}원") if e is kr else (lambda v: f"${v:,.0f}")
+                    out[e.market] = {"kind": "plan", "to": None,
+                                     "title": f"{'미국' if e is us else '국내'} 계좌에 약 {_man(need)} 채우기 (내 자산 기준 목표 {money(to)})",
+                                     "why": " · ".join(why) + (f". 운용 금액이 '최대'라 달러가 들어오면 그대로 {money(to)}로 운용합니다"
+                                                               + (" (전체 탭 환전 판단)" if e is us else ""))}
+                continue
+            if to - cur < step or now - changed < CAP_COOLDOWN_S:
                 continue
             money = (lambda v: f"{v:,.0f}원") if e is kr else (lambda v: f"${v:,.0f}")
             avail = kr_av if e is kr else us_av
@@ -321,8 +336,12 @@ class Allocator:
         us_bp = us.account.get("buying_power") or 0.0
         need_usd = max(0.0, lvl["capital"] - us_bp) if lvl else 0.0
         ed = edge_of(us)
-        why = [f"운용 금액 ${f['capital']:,.0f} → 오늘 후보 {f['n']}종목 중 {f['ok']}종목만 1주라도 살 수 있음"
-               + (f", ${lvl['capital']:,.0f} 이면 {lvl['ok']}종목" if lvl else "")]
+        if f.get("n"):
+            why = [f"운용 금액 ${f['capital']:,.0f} → 오늘 후보 {f['n']}종목 중 {f['ok']}종목만 1주라도 살 수 있음"
+                   + (f", ${lvl['capital']:,.0f} 이면 {lvl['ok']}종목" if lvl else "")]
+        else:
+            why = [f"미국 주문가능 ${us.account.get('buying_power') or 0:,.0f} → 내 자산 기준 목표 ${lvl['capital']:,.0f}"
+                   + " (두 종목에 나눠 사려면 $700 부터)" if lvl else "미국 운용 금액이 작습니다"]
         why.append(f"미국 단타 실거래 {ed['n']}건 · {ed['grade']}" + (f" (최근 손익비 {ed['pf20']})" if ed["n"] >= 10 else " → 백테스트 19거래일 +2.2% 기준"))
         base = {"key": "us_short", "from": "국내 주문가능", "to": "미국 단타",
                 "action": {"kind": "open", "market": "US", "label": "미국 탭 열기"}}
