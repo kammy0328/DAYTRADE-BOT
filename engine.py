@@ -398,12 +398,20 @@ class Engine:
         self._tune_check_at = 0.0
 
     def _active_stale(self) -> bool:
+        """자동 판단을 다시 해야 하나: 결정이 20시간 넘었거나, 앱 업데이트로 비교 방식(표 버전)이 바뀌었을 때."""
         from config.settings import DATA_DIR
+        import json as _json
         p = DATA_DIR / f"active_params_{self.market.lower()}.json"
         try:
-            import json as _json
             gen = datetime.fromisoformat(_json.loads(p.read_text(encoding="utf-8"))["generated_at"])
         except (OSError, ValueError, KeyError):
+            return True
+        try:
+            from backtest.auto_tune import MATRIX_VERSION
+            v = _json.loads((DATA_DIR / f"wf_matrix_{self.market.lower()}.json").read_text(encoding="utf-8")).get("v")
+            if v != MATRIX_VERSION:
+                return True        # 예: 1.1.43 의 국내 지수 수정처럼 비교 방식이 바뀐 뒤에는 다음 장 전에 다시 계산
+        except (OSError, ValueError):
             return True
         return (datetime.now() - gen).total_seconds() > 20 * 3600
 

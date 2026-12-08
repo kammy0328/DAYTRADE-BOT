@@ -136,3 +136,16 @@ def test_replay_engines_never_notify_or_log_fills(tmp_path, caplog):
     assert not [r for r in caplog.records if r.levelno >= logging.INFO and "가짜" in r.getMessage()]
     sent = asyncio.run(e.notifier.send("REPORT", "x", throttle_s=0))
     assert sent is False
+
+
+def test_auto_judge_reruns_after_matrix_version_change(tmp_path, monkeypatch):
+    import json as _j
+    import config.settings as cs
+    from backtest.auto_tune import MATRIX_VERSION
+    monkeypatch.setattr(cs, "DATA_DIR", tmp_path)
+    e, _ = fake_engine("US")
+    (tmp_path / "active_params_us.json").write_text(_j.dumps({"generated_at": datetime.now().isoformat()}))
+    (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": MATRIX_VERSION - 5}))
+    assert e._active_stale()                       # 예전 방식으로 만든 표 → 다음 장 전에 다시 계산
+    (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": MATRIX_VERSION}))
+    assert not e._active_stale()

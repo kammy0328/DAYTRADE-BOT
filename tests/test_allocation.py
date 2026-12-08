@@ -125,7 +125,7 @@ def test_capital_plan_skips_us_below_minimum_and_weak_markets(tmp_path):
     kr, us = Eng("KR", "live", 2_000_000, 3_600_000, saver=Saver()), Eng("US", "live", 75.6, 75.6, fund=FUND, fx=1300.0)
     al = _alloc(tmp_path, [1350.0] * 260)
     al.check({"KR": kr, "US": us})
-    assert al.cap_plan["targets"]["US"] == 75.6 and us.cap_plan is None and any("$1,500" in w for w in al.cap_plan["why"])
+    assert al.cap_plan["targets"]["US"] == 75.6 and us.cap_plan is None and any("$700" in w for w in al.cap_plan["why"])
     small = Eng("KR", "live", 500_000, 500_000, saver=Saver())
     al.check({"KR": small})
     assert small.cap_plan is None and al.cap_plan["targets"]["KR"] == 500_000   # 줄이자고 하지 않는다
