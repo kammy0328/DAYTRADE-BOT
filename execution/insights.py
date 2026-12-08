@@ -350,3 +350,95 @@ def strict_buckets(days: dict[str, dict], last_n: int = 20) -> tuple[list[str], 
             a[1] += s
     stats = {b: {"n": n, "avg": s / n} for b, (n, s) in agg.items() if n}
     return sorted(b for b, v in stats.items() if v["n"] >= STRICT_MIN_N and v["avg"] >= STRICT_TICKS), stats
+
+
+# ---------------------------------------------------------------------- 놓친 신호 사후 확인
+MISSED_GAP_S = 15 * 60          # 같은 종목 신호는 15분에 한 번만 센다
+
+
+def missed_day(journal_file: Path, day: str) -> list[dict]:
+    """그날 매수 신호가 났지만 조건(거래량 부족·시장 잠금 등)에 막힌 것마다 신호 뒤 60분 가격.
+    '목표 먼저'는 신호가 + 손절폭 1.5배에 손절 힌트보다 먼저 닿았는지 (대략의 성패, 비용 빼기 전)."""
+    rows = _journal(journal_file)
+    sigs, last_at = [], {}
+    for r in rows:
+        if r.get("k") != "signal" or not r.get("block") or not r.get("px"):
+            continue
+        t = _t(r.get("t"))
+        if t is None or t - last_at.get(r["s"], -1e18) < MISSED_GAP_S:
+            continue
+        last_at[r["s"]] = t
+        sigs.append((t, r))
+    if not sigs:
+        return []
+    want = {r["s"] for _, r in sigs}
+    bars: dict[str, list] = {}
+    for r in rows:
+        if r.get("k") == "bar" and r.get("s") in want and r.get("ts"):
+            t = _t(r["ts"])
+            if t is not None:
+                bars.setdefault(r["s"], []).append((t, float(r["h"]), float(r["l"]), float(r["c"])))
+    out = []
+    for t, r in sigs:
+        after = sorted(b for b in bars.get(r["s"], []) if t <= b[0] < t + AFTER_MIN * 60)
+        px = float(r["px"])
+        if not after or px <= 0:
+            continue
+        stop = float(r.get("stop_hint") or px * 0.99)
+        risk = max(px - stop, px * 0.002)
+        target = px + 1.5 * risk
+        first = None
+        for b in after:
+            if b[2] <= stop:
+                first = "stop"
+                break
+            if b[1] >= target:
+                first = "target"
+                break
+        out.append({"day": day, "symbol": r["s"], "name": r.get("name") or r["s"], "t": r.get("t"),
+                    "block": str(r["block"]).split(":")[0].strip(), "px": px,
+                    "up_after": max(b[1] for b in after) / px - 1, "down_after": min(b[2] for b in after) / px - 1,
+                    "close_after": after[-1][3] / px - 1, "first": first})
+    return out
+
+
+def missed_summary(recs: list[dict]) -> dict | None:
+    """막힌 이유별: 몇 번, 60분 뒤 평균, 목표 먼저 비율. 많이 막는데 막힌 쪽이 자꾸 오르면 기준이 빡빡하다는 뜻."""
+    if not recs:
+        return None
+    by: dict[str, list] = {}
+    for r in recs:
+        by.setdefault(r["block"], []).append(r)
+    rows = []
+    for k, v in sorted(by.items(), key=lambda kv: -len(kv[1])):
+        n = len(v)
+        tg = sum(1 for x in v if x["first"] == "target")
+        st = sum(1 for x in v if x["first"] == "stop")
+        rows.append({"block": k, "n": n, "close_after": sum(x["close_after"] for x in v) / n,
+                     "target_first": tg, "stop_first": st,
+                     "hint": ("막힌 신호가 목표에 먼저 닿은 경우가 손절보다 많습니다. 이 조건을 낮춘 후보를 검증해 볼 만합니다"
+                              if n >= 8 and tg > st * 1.5 else
+                              "막힌 신호 대부분이 손절에 먼저 닿았습니다. 이 조건이 손실을 막고 있습니다"
+                              if n >= 8 and st > tg * 1.5 else "")})
+    return {"n": len(recs), "days": len({r["day"] for r in recs}), "rows": rows}
+
+
+def day_blocks(journal_file: Path) -> dict:
+    """하루 동안: 신호 수·막힌 이유 상위, 시장 잠금 시간(분, 매매 시간 중), 감시 후보가 걸린 이유 상위."""
+    sig, blk, snap, lock_min, ph = 0, {}, {}, 0, ""
+    for r in _journal(journal_file):
+        k = r.get("k")
+        if k == "phase":
+            ph = r.get("to") or ""
+        if k == "signal":
+            sig += 1
+            if r.get("block"):
+                b = str(r["block"]).split(":")[0].strip()
+                blk[b] = blk.get(b, 0) + 1
+        elif k == "snap" and r.get("block"):
+            b = str(r["block"]).split(":")[0].strip()
+            snap[b] = snap.get(b, 0) + 1
+        elif k == "regime" and r.get("locked") and ph in ("TRADING", "NO_NEW_ENTRY"):
+            lock_min += 1                       # 매분 기록
+    top = lambda d: sorted(d.items(), key=lambda kv: -kv[1])[:3]     # noqa: E731
+    return {"signals": sig, "blocked": sum(blk.values()), "block_top": top(blk), "snap_top": top(snap), "lock_min": lock_min}

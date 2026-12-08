@@ -138,6 +138,8 @@ class RegimeSettings:
     index_drop_lock: float = -0.015   # 전일 대비 -1.5% 이하 신규 매수 잠금
     ma_period_5m: int = 20
     below_ma_bars: int = 3            # 5분봉 20이평 하회 연속 N봉이면 잠금
+    rth_only: bool = True             # 5분봉 이평은 정규장 봉만으로 (미국 프리마켓의 얇은 흔들림으로 개장 후 잠기지 않게.
+                                      # 자동 판단 리플레이도 정규장 분봉만 쓰므로 실거래와 같은 기준이 된다)
     flash_drop_pct: float = 0.015     # 종목 단기 급락 감지 (window 내 -1.5%)
     flash_window_s: int = 5
     flash_cooldown_s: int = 180

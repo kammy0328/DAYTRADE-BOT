@@ -124,6 +124,42 @@ class Claude:
                 return None
         return None
 
+    async def ask_text(self, system: str, messages: list[dict], model: str = MODEL_SMART, max_tokens: int = 900,
+                       purpose: str = "") -> str | None:
+        """여러 번 주고받는 대화형 질문 (화면 '봇에게 묻기'). 키 없음·예산 초과·오류면 None, 이유는 last_error."""
+        if not self.ready:
+            self.last_error = "Claude API 키가 없습니다 (설정 > AI·재료)"
+            return None
+        if self.over_budget():
+            self.last_error = f"오늘 Claude 사용 한도 ${self.daily_usd:.2f}에 닿았습니다 (설정 > AI·재료에서 바꿀 수 있음)"
+            return None
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
+        body = {"model": model, "max_tokens": max_tokens, "system": system, "messages": messages}
+        headers = {"x-api-key": self.key, "anthropic-version": API_VERSION, "content-type": "application/json"}
+        for attempt in range(3):
+            try:
+                async with self._session.post(API_URL, json=body, headers=headers) as r:
+                    data = await r.json(content_type=None)
+                    if r.status == 200:
+                        usage = data.get("usage") or {}
+                        self._add_usage(model, int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), purpose)
+                        self.last_error = ""
+                        return "".join(c.get("text", "") for c in data.get("content") or [] if c.get("type") == "text").strip()
+                    err = (data.get("error") or {}).get("message") if isinstance(data, dict) else ""
+                    self.last_error = f"HTTP {r.status}: {err or ''}"[:160]
+                    if r.status in (429, 500, 502, 503, 529) and attempt < 2:
+                        await asyncio.sleep(2 * (attempt + 1))
+                        continue
+                    return None
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+                self.last_error = f"연결 실패 ({type(e).__name__})"
+                if attempt < 2:
+                    await asyncio.sleep(2)
+                    continue
+                return None
+        return None
+
     async def test(self) -> dict:
         t0 = time.monotonic()
         out = await self.ask_json("JSON 으로만 답한다.", '{"ok": true} 를 그대로 돌려줘.', MODEL_FAST, 20, "test")

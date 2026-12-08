@@ -407,6 +407,7 @@ class Runner:
         self.ui.on_market_mode = self.set_market_mode
         self.ui.on_paper = self.set_paper
         self.ui.on_review = self.run_review
+        self.ui.on_ask = self.handle_ask
         self.paper_engines: dict[str, Engine] = {}
         self.cand_engines: dict[str, Engine] = {}     # 후보 전략 페이퍼 (자동 판단 표의 2등을 실시간으로)
         self._paper_lock = asyncio.Lock()
@@ -584,9 +585,14 @@ class Runner:
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").debug("cand compare", exc_info=True)
         import json as _json
-        from execution.insights import stop_summary, time_table
-        out["stops"], out["times"], out["autoblock"] = {}, {}, {}
+        from execution.insights import missed_summary, stop_summary, time_table
+        out["stops"], out["times"], out["autoblock"], out["missed"] = {}, {}, {}, {}
         for m, e in (getattr(self, "engines", {}) or {}).items():
+            try:
+                mrec = _json.loads((DATA_DIR / f"missed_{m.lower()}.json").read_text(encoding="utf-8")).get("recs", [])
+            except (OSError, ValueError):
+                mrec = []
+            out["missed"][m] = {"sum": missed_summary(mrec), "recent": sorted(mrec, key=lambda r: r.get("t") or "")[-8:][::-1]}
             try:
                 recs = _json.loads((DATA_DIR / f"stop_followup_{m.lower()}.json").read_text(encoding="utf-8")).get("recs", [])
             except (OSError, ValueError):
@@ -647,6 +653,14 @@ class Runner:
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").warning("%s 손절 사후 분석 실패", m, exc_info=True)
             try:
+                self._missed(m, day)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("%s 놓친 신호 확인 실패", m, exc_info=True)
+            try:
+                await self._day_check(m, e, day)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("%s 장 마감 점검 실패", m, exc_info=True)
+            try:
                 self._dq_record(m, e, day)
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").warning("%s 데이터 품질 기록 실패", m, exc_info=True)
@@ -674,6 +688,27 @@ class Runner:
         ready = any(getattr(getattr(e, "intel", None), "claude", None) is not None and e.intel.claude.ready
                     for e in (getattr(self, "engines", {}) or {}).values())
         return {**v, "key": ready, "running": bool(getattr(self, "_review_running", False))}
+
+    async def handle_ask(self, body: dict) -> dict:
+        """화면 '봇에게 묻기': 지금 상태를 모아 Claude 에게 묻는다. 주문·설정은 건드리지 않는다."""
+        from intel.ask import Asker, build_context
+        if not hasattr(self, "_asker"):
+            self._asker = Asker()
+        if body.get("clear"):
+            self._asker.clear()
+            return {"ok": True, "answer": ""}
+        claude = next((c for c in (getattr(getattr(e, "intel", None), "claude", None)
+                                   for e in (getattr(self, "engines", {}) or {}).values()) if c is not None and c.ready), None)
+        if claude is None:
+            return {"ok": False, "msg": "Claude API 키가 없습니다. 설정 > AI·재료에서 키를 넣으면 쓸 수 있습니다"}
+        if getattr(self, "_asking", False):
+            return {"ok": False, "msg": "앞 질문에 답하는 중입니다"}
+        self._asking = True
+        try:
+            ctx = build_context(self, DATA_DIR)          # 엔진 상태를 읽으므로 같은 스레드에서 (가볍다)
+            return await self._asker.ask(claude, str(body.get("q") or ""), ctx)
+        finally:
+            self._asking = False
 
     async def run_review(self, force: bool = False) -> dict:
         """지난 한 주 기록을 Claude 가 진단. 토요일 09:00 에 자동, 화면에서 '지금 진단'으로도."""
@@ -791,6 +826,58 @@ class Runner:
         path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
         if flags:
             e.log("warn", "데이터 품질: " + " · ".join(flags) + " (페이퍼·실거래 차이가 크면 이 날을 먼저 의심)", "ws")
+
+    def _missed(self, m: str, day: str) -> None:
+        """그날 막힌 매수 신호의 60분 뒤 가격을 쌓는다 (최근 30거래일). 기준이 너무 빡빡한지 보는 자료."""
+        import json as _json
+        from execution.insights import missed_day
+        path = DATA_DIR / f"missed_{m.lower()}.json"
+        try:
+            body = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            body = {"recs": []}
+        recs = missed_day(DATA_DIR / "journal" / f"{m.lower()}_live_{day}.jsonl", day)
+        keep = [r for r in body.get("recs", []) if r.get("day") != day] + recs
+        days = sorted({r["day"] for r in keep})[-30:]
+        body["recs"] = [r for r in keep if r["day"] in days]
+        path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
+
+    def day_check_text(self, m: str, e, day: str) -> str:
+        """장 마감 점검 한 통: 오늘 거래, 신호와 막힌 이유, 시장 잠금 시간, 막힌 신호 뒤 가격, 내일 전략."""
+        import json as _json
+        from execution.insights import day_blocks, missed_summary
+        from core.market import fmt_money
+        jb = day_blocks(DATA_DIR / "journal" / f"{m.lower()}_live_{day}.jsonl")
+        rows = e.db._query("SELECT net FROM trades WHERE day=? AND mode='live'", (day,))
+        net = sum(float(r["net"] or 0) for r in rows)
+        lines = [f"[{e.prof.label}] 장 마감 점검 {day[5:].replace('-', '/')}",
+                 f"거래: {len(rows)}회" + (f" · {fmt_money(m, net, True)}" if rows else " (안 삼)"),
+                 f"신호: {jb['signals']}번 · 막힘 {jb['blocked']}번"
+                 + (" (" + ", ".join(f"{k} {v}" for k, v in jb["block_top"]) + ")" if jb["block_top"] else "")]
+        if jb["lock_min"]:
+            lines.append(f"시장 잠금: 매매 시간 중 약 {jb['lock_min']}분")
+        if jb["snap_top"]:
+            lines.append("감시 후보가 걸린 이유: " + ", ".join(f"{k} {v}" for k, v in jb["snap_top"]))
+        try:
+            recs = [r for r in _json.loads((DATA_DIR / f"missed_{m.lower()}.json").read_text(encoding="utf-8")).get("recs", [])]
+        except (OSError, ValueError):
+            recs = []
+        today = [r for r in recs if r["day"] == day]
+        if today:
+            lines.append("막힌 신호 60분 뒤: " + ", ".join(f"{r['name']} {r['close_after'] * 100:+.1f}%" for r in today[:5]))
+        sm = missed_summary(recs)
+        if sm and sm["days"] >= 5:
+            for x in sm["rows"][:2]:
+                lines.append(f"최근 {sm['days']}일 {x['block']} {x['n']}번: 목표 먼저 {x['target_first']} · 손절 먼저 {x['stop_first']}"
+                             + (f" → {x['hint']}" if x["hint"] else ""))
+        lines.append(f"내일 전략: {e.auto_label()}" + (" (다음 전략 계산 중)" if e.tuner is not None and e.tuner.running else ""))
+        return "\n".join(lines)
+
+    async def _day_check(self, m: str, e, day: str) -> None:
+        if e.db.kv_get(f"day_check:{m}", None, shared=True) == day:
+            return
+        e.db.kv_set(f"day_check:{m}", day, shared=True)
+        await self._tg_send("REPORT", [self.day_check_text(m, e, day)])
 
     def _stop_followup(self, m: str, e, day: str) -> None:
         """그날 손절한 거래(실거래·페이퍼)의 손절 뒤 60분 가격을 일지로 확인해 쌓는다 (최근 30거래일 보관)."""

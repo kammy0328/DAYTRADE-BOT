@@ -113,11 +113,15 @@ class RegimeFilter:
     def _rebuild_5m(self, st: IndexState, bars: list[dict], now: datetime) -> None:
         agg: dict[datetime, float] = {}
         ones = []
+        tfn = getattr(self.s, "t", None)
+        open_t = tfn("market_open") if getattr(self.r, "rth_only", False) and callable(tfn) else None
         for b in sorted(bars, key=lambda b: b["t"]):
             if b["t"].date() != now.date():
                 continue
-            agg[floor_time(b["t"], 5)] = b["c"]
             ones.append(b["c"])
+            if open_t is not None and b["t"].time() < open_t:
+                continue                                # 프리마켓 봉은 5분봉 이평 계산에서 뺀다 (그래프에는 남김)
+            agg[floor_time(b["t"], 5)] = b["c"]
         st.spark1 = ones[-200:]
         st.bars1 = [b for b in bars if b["t"].date() == now.date()]
         cur5 = floor_time(now, 5)

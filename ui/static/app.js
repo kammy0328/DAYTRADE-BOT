@@ -2225,6 +2225,87 @@
       + `<span>${escapeHtml(r.name || r.symbol)} <small>${r.mode === "live" ? "실거래" : "페이퍼"}</small></span>`
       + `<span>${r.recovered ? `<b class="up">${r.mins_to_back}분 뒤 매수가 회복</b>` : "회복 안 함"} · 최고 ${pct(r.up_after)} · 60분 뒤 ${pct(r.close_after)}</span></li>`).join("");
   }
+  // 막힌 신호: 거래량 부족·시장 잠금 등으로 안 산 신호가 60분 뒤 어땠는지 (기준이 너무 빡빡한지 보는 자료)
+  function renderMissed(ms) {
+    ms = ms || {};
+    const parts = [], recent = [];
+    Object.entries(ms).forEach(([m, v]) => {
+      const sm = v && v.sum;
+      if (sm) {
+        sm.rows.slice(0, 3).forEach((x) => {
+          parts.push(`<span>${mkLabel(m)} ${escapeHtml(x.block)} ${x.n}번<b>60분 뒤 평균 <i class="${x.close_after >= 0 ? "up" : "down"}">${pct(x.close_after)}</i></b></span>`
+            + `<span>목표 먼저<b class="up">${x.target_first}</b> 손절 먼저<b class="down">${x.stop_first}</b></span>`);
+          if (x.hint) parts.push(`<span class="hint">${mkLabel(m)} ${escapeHtml(x.block)}: ${escapeHtml(x.hint)}</span>`);
+        });
+      }
+      (v && v.recent || []).forEach((r) => recent.push({ m, ...r }));
+    });
+    $("#msSum").innerHTML = parts.join("") || '<span class="muted">막힌 신호가 쌓이면 장 마감 뒤 확인합니다</span>';
+    recent.sort((a, b) => ((a.t || "") < (b.t || "") ? 1 : -1));
+    $("#msList").innerHTML = recent.slice(0, 10).map((r) => `<li><span>${(r.t || "").slice(5, 16).replace("T", " ").replace("-", "/")}</span>`
+      + `<span>${escapeHtml(r.name || r.symbol)} <small>${escapeHtml(r.block)}</small></span>`
+      + `<span>${r.first === "target" ? '<b class="up">목표 먼저</b>' : r.first === "stop" ? '<b class="down">손절 먼저</b>' : "둘 다 안 닿음"}`
+      + ` · 최고 ${pct(r.up_after)} · 60분 뒤 ${pct(r.close_after)}</span></li>`).join("");
+  }
+  // ------------------------------------------------------------ 봇에게 묻기 (Claude)
+  const ask = { busy: false };
+  function askOpen(open) {
+    const p = $("#askPanel"), b = $("#btnAsk");
+    if (open === !p.hidden) return;
+    b.setAttribute("aria-expanded", String(open));
+    if (open) {
+      p.hidden = false; p.classList.add("opening"); void p.offsetWidth;
+      requestAnimationFrame(() => p.classList.remove("opening"));
+      setTimeout(() => $("#askIn").focus(), 60);
+    } else {
+      p.classList.add("closing");
+      setTimeout(() => { p.hidden = true; p.classList.remove("closing"); }, reduceMotion() ? 0 : 200);
+    }
+  }
+  function askAdd(kind, text) {
+    const d = document.createElement("div");
+    d.className = "ask-m " + kind; d.textContent = text;
+    $("#askLog").appendChild(d); $("#askLog").scrollTop = $("#askLog").scrollHeight;
+    return d;
+  }
+  async function askSend(q) {
+    q = (q || "").trim();
+    if (!q || ask.busy) return;
+    ask.busy = true; $("#askGo").disabled = true; $("#askIn").value = "";
+    askAdd("q", q);
+    const w = askAdd("a wait", "상태를 읽고 생각하는 중");
+    try {
+      const r = await fetch(`/api/ask?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q }) })
+        .then((x) => x.json()).catch(() => ({ ok: false, msg: "프로그램에 연결하지 못했습니다" }));
+      w.classList.remove("wait");
+      if (r.ok) {
+        w.textContent = r.answer;
+        const u = r.usage || {};
+        if (u.spent_usd != null) $("#askUse").textContent = `오늘 Claude 사용 $${Number(u.spent_usd).toFixed(3)}` + (u.limit_usd ? ` / $${Number(u.limit_usd).toFixed(2)}` : "");
+      } else { w.classList.add("err"); w.textContent = r.msg || "답을 받지 못했습니다"; }
+    } finally {
+      ask.busy = false; $("#askGo").disabled = false; $("#askLog").scrollTop = $("#askLog").scrollHeight;
+    }
+  }
+  $("#btnAsk").addEventListener("click", () => askOpen($("#askPanel").hidden));
+  $("#askClose").addEventListener("click", () => askOpen(false));
+  $("#askClear").addEventListener("click", async () => {
+    $("#askLog").innerHTML = "";
+    await fetch(`/api/ask?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clear: true }) }).catch(() => null);
+  });
+  $("#askForm").addEventListener("submit", (e) => { e.preventDefault(); askSend($("#askIn").value); });
+  $("#askIn").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); askSend($("#askIn").value); }
+    if (e.key === "Escape") askOpen(false);
+  });
+  $("#askQuick").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) askSend(b.textContent); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && $("#lock").hidden
+        && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "") && !document.querySelector("dialog[open]")) {
+      e.preventDefault(); askOpen(true);
+    }
+  });
+
   let ttMarket = "KR";
   $("#ttSeg").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
@@ -2304,6 +2385,7 @@
     renderCand(d.cand);
     renderReview(d.review);
     renderStops(d.stops);
+    renderMissed(d.missed);
     renderTimes(d.times);
     renderAutoblock(d.autoblock);
     renderEvents(d.events);

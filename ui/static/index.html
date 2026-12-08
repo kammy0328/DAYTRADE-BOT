@@ -57,12 +57,27 @@
     <span class="chip regime" id="regime" title="시장 상황 필터">시장 확인 중</span>
   </div>
   <div class="bar-right drag-region">
+    <button class="ask-btn" id="btnAsk" type="button" title="봇에게 묻기 (Claude) · 단축키 /" aria-expanded="false" aria-controls="askPanel">묻기</button>
     <button class="gear" id="btnSettings" type="button" title="설정" aria-label="설정">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6.6a3.4 3.4 0 100 6.8 3.4 3.4 0 000-6.8z"/><path d="M8.6 2.2h2.8l.4 2.1 1.5.8 2-.8 1.4 2.4-1.6 1.4v1.8l1.6 1.4-1.4 2.4-2-.8-1.5.8-.4 2.1H8.6l-.4-2.1-1.5-.8-2 .8-1.4-2.4 1.6-1.4V8.1L3.3 6.7l1.4-2.4 2 .8 1.5-.8z"/></svg>
     </button>
     <button class="ver" id="btnUpdate" type="button" title="버전 · 업데이트">버전 확인 중</button>
   </div>
 </header>
+
+<aside class="ask" id="askPanel" hidden aria-label="봇에게 묻기">
+  <div class="ask-head"><b>봇에게 묻기</b><span class="muted" id="askUse">지금 화면 상태를 Claude 가 읽고 답합니다</span>
+    <button type="button" class="ask-x" id="askClear" title="대화 지우기">새 대화</button>
+    <button type="button" class="ask-x" id="askClose" aria-label="닫기">닫기</button></div>
+  <div class="ask-log" id="askLog" aria-live="polite"></div>
+  <div class="ask-quick" id="askQuick">
+    <button type="button">지금 왜 안 사?</button><button type="button">오늘 어땠어?</button>
+    <button type="button">시장 필터는 언제 풀려?</button><button type="button">거래가 적은 이유가 뭐야?</button>
+  </div>
+  <form class="ask-form" id="askForm"><textarea id="askIn" rows="2" maxlength="800" placeholder="예: 미국은 왜 오늘 하나도 안 샀어?"></textarea>
+    <button type="submit" id="askGo">보내기</button></form>
+  <p class="ask-note">답만 합니다. 주문이나 설정은 바꾸지 않습니다. 질문마다 Claude 사용료가 조금 듭니다.</p>
+</aside>
 
 <section class="runway" id="runway" aria-label="오늘 손익과 일일 손실 한도까지의 거리">
   <div class="pnl">
@@ -183,6 +198,8 @@
   <div class="dash-ins">
     <section class="panel" aria-label="손절 사후 분석"><div class="panel-head"><h2>손절 뒤 60분</h2><span class="muted">손절한 뒤 다시 매수가를 넘었나 · 최근 30거래일</span></div>
       <div class="st-sum" id="stSum"></div><ul class="st-list" id="stList"></ul></section>
+    <section class="panel" aria-label="막힌 신호 사후 확인"><div class="panel-head"><h2>막힌 신호 60분 뒤</h2><span class="muted">조건에 막혀 안 산 신호가 그 뒤 어떻게 됐나 · 실거래 · 최근 30거래일</span></div>
+      <div class="st-sum" id="msSum"></div><ul class="st-list" id="msList"></ul></section>
     <section class="panel" aria-label="시간대별 성적"><div class="panel-head"><h2>진입 시각·요일별 성적</h2>
       <span class="seg-mini" id="ttSeg"><button type="button" data-m="KR" class="on">국내</button><button type="button" data-m="US">미국</button></span></div>
       <div class="tt-head"><span>시각</span><span>실거래 (회 · 승률 · 평균)</span><span>페이퍼 (회 · 승률 · 평균)</span></div>
@@ -190,7 +207,7 @@
       <p class="tt-note tt-slip" id="ttSlip"></p></section>
     <section class="panel" aria-label="자동 제외 종목"><div class="panel-head"><h2>자주 진 종목 (자동 제외)</h2><span class="muted">최근 20거래일 3회 이상 · 승률 1/3 이하 · 합 -2% 이하 → 2주</span></div>
       <ul class="ab-list" id="abList"></ul></section>
-    <section class="panel" aria-label="경제 일정"><div class="panel-head"><h2>경제 일정</h2><span class="muted">굵은 날은 매수 수량 절반 · FOMC 는 13:30 ET 부터 신규 매수 없음·13:50 정리</span></div>
+    <section class="panel ev-panel" aria-label="경제 일정"><div class="panel-head"><h2>경제 일정</h2><span class="muted">굵은 날은 매수 수량 절반 · FOMC 는 13:30 ET 부터 신규 매수 없음·13:50 정리</span></div>
       <div class="ev-check" id="evCheck"></div><ul class="ev-list" id="evList"></ul></section>
     <section class="panel dq" aria-label="시세 데이터 품질"><div class="panel-head"><h2>시세 데이터 품질</h2><span class="muted">장 마감 뒤 하루 한 번 · 페이퍼와 실거래 차이가 크면 이 날부터 의심</span></div>
       <div class="dq-head"><span>날짜</span><span>시장</span><span>시세 끊김</span><span>재연결</span><span>빈 1분봉 (실·페)</span><span>API 오류</span><span>시계</span></div>
