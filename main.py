@@ -1542,8 +1542,12 @@ class Runner:
         await asyncio.get_running_loop().create_task(e.start(), context=ctx)
         self.cand_engines[m] = e
         self.ui.cand = self.cand_engines
-        logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (리플레이 %d일 %+.2f%%, 지금 전략 %s %+.2f%%)", m,
-                                          ch["label"], ch["days"], ch["score"] * 100, ch["active_label"], ch["active_score"] * 100)
+        if ch["days"]:
+            logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (리플레이 %d일 %+.2f%%, 지금 전략 %s %+.2f%%)", m,
+                                              ch["label"], ch["days"], ch["score"] * 100, ch["active_label"], ch["active_score"] * 100)
+        else:
+            logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (지난번 후보를 이어서, 자동 판단 표 다시 계산 중)",
+                                              m, ch["label"])
         return e
 
     def _last_cand(self, m: str) -> dict | None:

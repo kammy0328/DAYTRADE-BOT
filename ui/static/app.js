@@ -2065,7 +2065,7 @@
         + `<div class="cc-v">${v.price ? Number(v.price).toLocaleString("ko-KR", { maximumFractionDigits: d.kind === "spot" ? 0 : 2 }) : "-"}</div>`
         + `<div class="cc-s">${escapeHtml(v.label)}${v.eligible ? "" : " · <i>실거래 후보 아님</i>"}</div>`
         + `<div class="ln-pos">${p ? `${side} ${Number(p.px).toLocaleString()} → <b class="${p.net_pct >= 0 ? "up" : "down"}">${pcs(p.net_pct)}</b> · 남은 ${left}<br><small>${escapeHtml(p.why || "")}</small>`
-          : "보유 없음 · 조건이 맞으면 들어갑니다"}</div>`
+          : `보유 없음 · 조건이 맞으면 들어갑니다${v.trend && v.trend.ok != null ? `<br><small>${escapeHtml(v.trend.text)}</small>` : ""}`}</div>`
         + `<div class="ln-pro">${escapeHtml(v.promote.why)} · 누적 ${v.total.n}회 ${lkrw(v.total.net_krw)}</div>`;
     }
     $("#lnCap").textContent = lkrw(d.capital);

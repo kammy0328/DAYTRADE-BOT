@@ -146,6 +146,10 @@ class Advisor:
                                          "누적": round(x["total"]["net_krw"]), "지금가": x["price"]} for c, x in v["coins"].items()}
             if getattr(hub, "trend30", None):
                 lanes["코인 30일 흐름(%)"] = {c: round(ch * 100, 1) for c, ch in hub.trend30.items()}
+            if getattr(hub, "trend_cl", None):
+                import time as _time
+                # 연구(research/crypto/README 6절): 200일선 아래에선 매수 거래 평균이 0 근처, 위에선 뚜렷이 플러스
+                lanes["코인 장기 추세"] = {c: hub.trend_ok(c, _time.time())[1] for c in hub.trend_cl}
             out["코인 탭"] = lanes
         k = getattr(r, "coin", None)
         if k is not None:

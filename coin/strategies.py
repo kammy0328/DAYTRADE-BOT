@@ -5,6 +5,9 @@
   선물(롱·숏)은 BTC·ETH 모두 설정 12가지 전부 이익. 현물(롱만)은 BTC 만 워크포워드 두 해 모두 이익.
 - 변동성 돌파: 일봉 시가 + k×전일 범위를 넘으면 매수, 다음 날 시가 매도 (현물 롱만). ETH 만 워크포워드 두 해 모두 이익.
 - 추세 추종·전략 종류까지 지난 성적으로 고르기는 다음 해에 손실 → 쓰지 않는다 (종류는 고정, 설정만 고른다).
+- 200일선 필터(전날 종가가 200일 평균 위일 때만 매수)는 시험만 하고 쓰지 않는다 (research/crypto/README 6절, 2026-12-09):
+  하락 추세 매수는 평균이 0 근처라 손실 해의 낙폭은 크게 줄였지만, 지금 두 해 검증을 통과한 설정(BTC 쏠림·ETH 돌파)은
+  오히려 덜 벌었다 (ETH 돌파 지난 1년 +20.2% → -9.6%). 200일선 위·아래는 화면과 자산 배분 판단의 참고로만 보여 준다.
 
 순수 파이썬 (앱에 numpy·pandas 가 없다). 시간봉 3.5만 개 × 설정 12개가 몇 초 안에 끝난다.
 """
@@ -32,6 +35,9 @@ DEFAULTS = {
     ("fut", "ETH"): ("pos", dict(win_d=180, q=0.025, hold_h=48, stop=STOP)),
 }
 MAX_MDD = 0.25                # 이보다 크게 빠진 설정은 실제 매매 후보에서 뺀다
+SPOT_TREND_D = 200            # 추세 참고: 전날 종가가 이 일수 평균 위인가 (매매 규칙에는 안 씀, 위 설명)
+TUNE_V = 1                    # 계산 방식 버전: 저장된 결과와 다르면 켜자마자 다시 계산 (규칙을 바꿀 때 올린다)
+DAY = 86400
 
 
 def param_label(family: str, p: dict) -> str:
@@ -135,6 +141,50 @@ def vb_trades(days: list[tuple], k: float, ma: int, cost: float) -> list[tuple[i
     return out
 
 
+def trend_days(days: list[tuple], n: int = SPOT_TREND_D) -> dict[int, bool]:
+    """일봉 → {그날 시작 시각: 전날 종가가 전날까지 n일 종가 평균보다 높은가}. n일이 안 찬 날은 없음(= 사지 않음)."""
+    out: dict[int, bool] = {}
+    cl = [d[4] for d in days]
+    if len(cl) <= n:
+        return out
+    run = sum(cl[:n])
+    for i in range(n, len(days)):
+        if i > n:
+            run += cl[i - 1] - cl[i - 1 - n]
+        out[days[i][0]] = cl[i - 1] > run / n
+    return out
+
+
+def trend_now(closes: list[float], n: int = SPOT_TREND_D) -> tuple[bool | None, float, float]:
+    """지난 날 종가들(오늘 제외, 오래된 것부터) → (오늘 사도 되는가, 전날 종가, n일 평균). n일이 안 되면 (None, ..)."""
+    if len(closes) < n:
+        return None, closes[-1] if closes else 0.0, 0.0
+    ma = sum(closes[-n:]) / n
+    return closes[-1] > ma, closes[-1], ma
+
+
+def long_gate(sig: list[int], t: list[int], up: dict[int, bool]) -> list[int]:
+    """매수 신호를 추세 위인 날에만 남긴다 (매도 신호는 그대로)."""
+    return [s if s <= 0 or up.get(t[i] // DAY * DAY, False) else 0 for i, s in enumerate(sig)]
+
+
+def trades_for(lane: str, fam: str, p: dict, t, o, h, l, c, ratios, fund_h, cost: float | None = None,
+               days: list[tuple] | None = None, sig: list[int] | None = None, gate: dict | None = None) -> list[tuple]:
+    """한 설정의 백테스트 거래 (조정 계산·진단·연구가 같은 코드를 쓰게).
+    gate = trend_days 결과를 주면 그 날만 매수 (연구용, 실제 매매 규칙에는 안 씀)."""
+    spot = lane == "spot"
+    cost = (SPOT_COST if spot else FUT_COST) if cost is None else cost
+    if fam == "pos":
+        if sig is None:
+            sig = pos_signals(ratios, 24 * p["win_d"], p["q"])
+        if gate is not None:
+            sig = long_gate(sig, t, gate)
+        return hold_trades(t, o, h, l, sig, p["hold_h"], p["stop"], spot, cost, None if spot else fund_h)
+    days = days or daily_from_hourly(t, o, h, l, c)
+    tr = vb_trades(days, p["k"], p["ma"], cost)
+    return [x for x in tr if gate.get(x[0], False)] if gate is not None else tr
+
+
 # ---------------------------------------------------------------------- 평가
 @dataclass
 class Perf:
@@ -186,6 +236,7 @@ def evaluate(lane: str, coin: str, t, o, h, l, c, ratios, fund_h, now: int, extr
     fams = {}
     long_only = lane == "spot"
     cost = (SPOT_COST if lane == "spot" else FUT_COST) + extra_cost
+    days = daily_from_hourly(t, o, h, l, c) if long_only else None
     for fam in FAMILIES[lane]:
         by = {}
         if fam == "pos":
@@ -194,12 +245,10 @@ def evaluate(lane: str, coin: str, t, o, h, l, c, ratios, fund_h, now: int, extr
                 key = (p["win_d"], p["q"])
                 if key not in cache:
                     cache[key] = pos_signals(ratios, 24 * p["win_d"], p["q"])
-                by[json.dumps(p, sort_keys=True)] = hold_trades(t, o, h, l, cache[key], p["hold_h"], p["stop"], long_only, cost,
-                                                                fund_h if lane == "fut" else None)
+                by[json.dumps(p, sort_keys=True)] = trades_for(lane, fam, p, t, o, h, l, c, ratios, fund_h, cost, sig=cache[key])
         else:
-            days = daily_from_hourly(t, o, h, l, c)
             for p in VB_GRID:
-                by[json.dumps(p, sort_keys=True)] = vb_trades(days, p["k"], p["ma"], cost)
+                by[json.dumps(p, sort_keys=True)] = trades_for(lane, fam, p, t, o, h, l, c, ratios, fund_h, cost, days=days)
         if not any(by.values()):
             continue
         wf = walk_forward(by, now)

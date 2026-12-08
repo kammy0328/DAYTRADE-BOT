@@ -305,13 +305,14 @@ class Lane:
     def diagnose(self, c: str, bt_recent: list[tuple], now: float) -> dict:
         """최근 30일: 실제(가상·실거래) 결과 vs 같은 기간 백테스트. 차이가 크면 실행 문제, 둘 다 나쁘면 시장 국면."""
         cc = self.st["coins"][c]
-        a = now - 30 * DAY
+        a = max(now - 30 * DAY, float(cc.get("since") or 0.0))    # 켜기 전 백테스트 진입은 놓친 게 아니다
         act = [t for t in cc["trades"] if t["t_in"] >= a]
         bt = [x for x in bt_recent if x[0] >= a]
         r_act = _comp([t["net_pct"] for t in act])
         r_bt = _comp([x[1] for x in bt])
         if not act and not bt:
-            verdict, action = "신호 없음", "최근 30일 진입 조건이 없었습니다"
+            verdict, action = "신호 없음", ("최근 30일 진입 조건이 없었습니다" if a <= now - 30 * DAY + 1
+                                          else f"켠 뒤 {max(1, int((now - a) // 3600))}시간 동안 진입 조건이 없었습니다")
         elif bt and not act:
             verdict, action = "신호를 놓침", "백테스트는 진입했는데 실제로는 없었습니다. 시세·롱숏 비율 데이터 지연을 확인합니다"
         elif r_act < r_bt - 0.03:
@@ -329,6 +330,12 @@ class Lane:
         return d
 
     # ------------------------------------------------------------------ 화면
+    def _trend_view(self, c: str, now: float) -> dict | None:
+        if self.kind != "spot":
+            return None
+        up, why = self.hub.trend_ok(c, now)
+        return {"ok": up, "text": why}
+
     def view(self) -> dict:
         now = _now()
         coins = {}
@@ -349,7 +356,7 @@ class Lane:
                         "equity": cc["equity"], "peak": cc["peak"], "pos": pv, "trades": tr[-30:][::-1],
                         "total": {"n": len(tr), "net_krw": sum(t["net_krw"] for t in tr), "wins": sum(1 for t in tr if t["net_pct"] > 0)},
                         "promote": {"ok": pr_ok, "why": pr_why}, "doctor": cc.get("doctor"),
-                        "tune": _tune_view(tu)}
+                        "tune": _tune_view(tu), "trend": self._trend_view(c, now)}
         return {"kind": self.kind, "label": self.label, "status": self.status, "error": self.error,
                 "capital": self.st["capital"], "share": self.st["share"], "coins": coins, "log": self.st["log"][-20:][::-1],
                 "tune_at": self.hub.tune_at, "tune_status": self.hub.tune_status, "upbit": self.hub.upbit.ready}
@@ -390,6 +397,7 @@ class CryptoHub:
         self.tune: dict = {}
         self.tune_at = 0.0
         self.trend30: dict[str, float] = {}
+        self.trend_cl: dict[str, list] = {}           # 코인 → [(날 시작 시각, 종가)] 최근 지난 날들 (200일선 참고용, USDT)
         self.tune_status = "아직 계산 전 (연구에서 고른 기본값으로 가상 매매)"
         self.cost_bump: dict = {}
         try:
@@ -397,7 +405,11 @@ class CryptoHub:
             self.tune, self.tune_at = body.get("tune", {}), float(body.get("at", 0))
             self.cost_bump = {tuple(k.split(":")): v for k, v in body.get("bump", {}).items()}
             self.trend30 = {k: float(v) for k, v in (body.get("trend30") or {}).items()}
+            self.trend_cl = {k: [tuple(x) for x in v] for k, v in (body.get("trend_cl") or {}).items()}
             self.tune_status = "지난 계산 결과 사용"
+            if body.get("v", 1) != S.TUNE_V:         # 계산 규칙이 바뀌었으면 켜자마자 다시 계산
+                self.tune_at = 0.0
+                self.tune_status = "계산 방식이 바뀌어 다시 계산합니다 (그동안 지난 결과 사용)"
         except (OSError, ValueError):
             pass
         self.spot = Lane(self, "spot")
@@ -406,6 +418,30 @@ class CryptoHub:
 
     def lanes(self) -> list[Lane]:
         return [self.spot, self.fut]
+
+    def trend_ok(self, c: str, now: float) -> tuple[bool | None, str]:
+        """추세 참고: 전날 종가가 200일 평균 위인가 (바이낸스 USDT 일봉). 매매 규칙에는 안 쓰고 화면·배분 판단에만."""
+        today0 = int(now // DAY * DAY)
+        cl = [x for d, x in (self.trend_cl.get(c) or []) if d < today0]
+        ok, last, ma = S.trend_now(cl)
+        if ok is None:
+            return None, "200일 평균 계산 전"
+        return ok, (f"200일선 {'위 · 상승 추세' if ok else '아래 · 하락 추세'} (전날 {last:,.0f} · 평균 {ma:,.0f} USDT)")
+
+    def _trend_from_disk(self) -> None:
+        from coin.history import History
+        for c in COINS:
+            try:
+                h = History(self.dir, c)
+                if h.k:
+                    self._set_trend(c, h.series())
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _set_trend(self, c: str, ser) -> None:
+        days = S.daily_from_hourly(*ser[:5])
+        now0 = int(_now() // DAY * DAY)
+        self.trend_cl[c] = [(d[0], d[4]) for d in days if d[0] < now0][-(S.SPOT_TREND_D + 10):]
 
     def set_keys(self, access: str, secret: str) -> None:
         self.upbit.access, self.upbit.secret = access, secret
@@ -436,11 +472,13 @@ class CryptoHub:
                 await h.update(progress=lambda m: setattr(self, "tune_status", m))
             except Exception as e:  # noqa: BLE001
                 self.tune_status = f"기록 받기 실패 ({str(e)[:60]}), 지난 결과 유지"
+                await asyncio.to_thread(self._trend_from_disk)   # 200일선 참고값은 갖고 있는 기록으로라도
                 return
             ser = h.series()
             cl = ser[4]
             if len(cl) > 24 * 30:
                 self.trend30[c] = cl[-1] / cl[-24 * 30 - 1] - 1 if cl[-24 * 30 - 1] else 0.0   # 배분 판단용 30일 흐름
+            self._set_trend(c, ser)
             if len(ser[0]) < 24 * 400:
                 self.tune_status = f"{c} 기록이 아직 짧습니다 ({len(ser[0]) // 24}일)"
                 continue
@@ -464,7 +502,8 @@ class CryptoHub:
         self.tune_at = _now()
         self.tune_status = "계산 완료"
         try:
-            self.tune_path.write_text(json.dumps({"tune": res, "at": self.tune_at, "trend30": self.trend30,
+            self.tune_path.write_text(json.dumps({"tune": res, "at": self.tune_at, "trend30": self.trend30, "v": S.TUNE_V,
+                                                  "trend_cl": self.trend_cl,
                                                   "bump": {f"{a}:{b}": v for (a, b), v in self.cost_bump.items()}}), encoding="utf-8")
         except OSError:
             pass
@@ -473,6 +512,8 @@ class CryptoHub:
 
     # ------------------------------------------------------------------ 실행
     async def run(self) -> None:
+        if not self.trend_cl:                       # 예전 계산 파일엔 200일선 참고값이 없다 → 갖고 있는 기록으로 바로
+            await asyncio.to_thread(self._trend_from_disk)
         if self.upbit.ready:
             await self.check_upbit()
         last_tune_try = last_check = 0.0
@@ -518,9 +559,4 @@ class CryptoHub:
 
 
 def _trades_for(lane: str, fam: str, p: dict, ser) -> list[tuple]:
-    t, o, h, lo, c, r, fh = ser
-    cost = S.SPOT_COST if lane == "spot" else S.FUT_COST
-    if fam == "pos":
-        sig = S.pos_signals(r, 24 * p["win_d"], p["q"])
-        return S.hold_trades(t, o, h, lo, sig, p["hold_h"], p["stop"], lane == "spot", cost, fh if lane == "fut" else None)
-    return S.vb_trades(S.daily_from_hourly(t, o, h, lo, c), p["k"], p["ma"], cost)
+    return S.trades_for(lane, fam, p, *ser)

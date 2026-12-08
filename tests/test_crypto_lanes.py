@@ -145,6 +145,8 @@ def _hub(tmp_path, monkeypatch, ready=False, hours=None):
         return o
     fu.buy_krw, fu.sell_volume = buy, sell
     hub.upbit = fu
+    d0 = int(now // 86400 * 86400)
+    hub.trend_cl = {c: [(d0 - (220 - i) * 86400, 100.0 + i) for i in range(220)] for c in ("BTC", "ETH")}   # 오르는 중 (200일선 위)
     monkeypatch.setattr(L, "_now", lambda: now)
     return hub, now, h0
 
@@ -202,6 +204,7 @@ def test_diagnose_verdicts(tmp_path, monkeypatch):
     hub, now, _ = _hub(tmp_path, monkeypatch)
     ln = hub.spot
     cc = ln.st["coins"]["BTC"]
+    cc["since"] = now - 40 * 86400                            # 오래 돌던 탭
     cc["trades"] = [{"t_in": now - 86400, "net_pct": -0.06}]
     d = ln.diagnose("BTC", [(now - 86400, 0.02, "", 1)], now)
     assert d["verdict"] == "실행 차이" and hub.cost_bump[("spot", "BTC")] > 0
@@ -218,3 +221,83 @@ async def test_lane_view_shape(tmp_path, monkeypatch):
     v = hub.spot.view()
     assert v["kind"] == "spot" and set(v["coins"]) == {"BTC", "ETH"} and v["coins"]["BTC"]["label"]
     assert v["capital"] == 500_000.0                          # 1,000만원 × 5%
+
+
+def test_diagnose_ignores_backtest_before_lane_started(tmp_path, monkeypatch):
+    """12-09: 켠 지 1시간인데 30일치 백테스트 진입 6번과 비교해 '신호를 놓침' 이라고 하던 문제."""
+    hub, now, _ = _hub(tmp_path, monkeypatch)
+    ln = hub.fut
+    cc = ln.st["coins"]["BTC"]
+    cc["since"] = now - 3600
+    d = ln.diagnose("BTC", [(now - 5 * 86400, 0.02, "", 1), (now - 2 * 86400, 0.01, "", -1)], now)
+    assert d["verdict"] == "신호 없음" and d["n_bt"] == 0 and "켠 뒤" in d["action"]
+    d = ln.diagnose("BTC", [(now - 600, 0.01, "", -1)], now)
+    assert d["verdict"] == "신호를 놓침"                       # 켠 뒤의 진입을 놓친 것만
+
+
+def test_trend_days_and_long_gate():
+    D = 86400
+    cl = [100.0 - i * 0.1 for i in range(250)] + [80.0 + i for i in range(60)]   # 내려가다 다시 오름
+    days = [(i * D, c, c, c, c) for i, c in enumerate(cl)]
+    up = S.trend_days(days, 200)
+    assert 199 * D not in up and up[200 * D] is False             # 200일이 차야 판단, 내려가는 중엔 아님
+    first_up = min(d for d, v in up.items() if v)
+    i = first_up // D
+    assert cl[i - 1] > sum(cl[i - 200:i]) / 200 and not cl[i - 2] > sum(cl[i - 201:i - 1]) / 200
+    ok, last, ma = S.trend_now(cl[:i])
+    assert ok is True and last == cl[i - 1]
+    assert S.trend_now(cl[:150])[0] is None
+    t = [first_up - 3600, first_up + 3600]
+    assert S.long_gate([1, 1], t, up) == [0, 1]                  # 전날(내려가는 날) 매수 신호는 버림
+    assert S.long_gate([-1, -1], t, up) == [-1, -1]              # 매도 신호는 그대로
+
+
+def test_trades_for_gate_is_research_only():
+    D, H = 86400, 3600
+    n = 320
+    t, o, h, lo, c = [], [], [], [], []
+    for d in range(n):
+        base = 100.0 - d * 0.2 if d < 260 else 48.0 + (d - 260) * 2.0
+        for k in range(24):
+            px = base * (1 + 0.03 * (k / 23))                       # 날마다 3% 오르는 봉 → 돌파가 매일 난다
+            t.append(d * D + k * H); o.append(px); h.append(px * 1.001); lo.append(px * 0.999); c.append(px)
+    ratios, fund = [1.0] * len(t), [0.0] * len(t)
+    p = {"k": 0.4, "ma": 0}
+    days = S.daily_from_hourly(t, o, h, lo, c)
+    raw = S.vb_trades(days, 0.4, 0, S.SPOT_COST)
+    assert S.trades_for("spot", "vb", p, t, o, h, lo, c, ratios, fund) == raw          # 실제 규칙: 필터 없음
+    up = S.trend_days(days)
+    gated = S.trades_for("spot", "vb", p, t, o, h, lo, c, ratios, fund, gate=up)
+    assert gated and len(gated) < len(raw) and all(up[x[0]] for x in gated)
+
+
+async def test_spot_view_shows_200d_trend_but_still_trades(tmp_path, monkeypatch):
+    from coin import lanes as L
+    hub, now, h0 = _hub(tmp_path, monkeypatch)
+    d0 = int(now // 86400 * 86400)
+    hub.trend_cl = {c: [(d0 - (220 - i) * 86400, 400.0 - i) for i in range(220)] for c in ("BTC", "ETH")}   # 내리는 중
+    ln = hub.spot
+    hub.tune = {"spot": {"BTC": {"use": None, "paper": "pos", "paper_params": S.DEFAULTS[("spot", "BTC")][1]}}}
+    cc = ln.st["coins"]["BTC"]
+    hub.ratio_src["BTC"].hours[h0] = 0.1                        # 매수 신호
+    hub.ratio_src["BTC"].last_snap = h0 + 3500
+    cc["last_hour"] = 0
+    monkeypatch.setattr(L, "_now", lambda: h0 + 3600 + 60)
+    await ln.step()
+    assert cc["pos"] and cc["pos"]["side"] == 1                  # 200일선은 매매 규칙이 아니다
+    tv = ln.view()["coins"]["BTC"]["trend"]
+    assert tv["ok"] is False and "하락 추세" in tv["text"]
+    assert hub.fut.view()["coins"]["BTC"]["trend"] is None
+    hub.trend_cl = {}
+    assert ln.view()["coins"]["BTC"]["trend"]["ok"] is None
+
+
+def test_tune_file_version(tmp_path):
+    from coin.lanes import CryptoHub
+    (tmp_path / "lane_tune.json").write_text(json.dumps({"tune": {"spot": {"BTC": {"use": "pos"}}}, "at": time.time()}), encoding="utf-8")
+    hub = CryptoHub(tmp_path, {})
+    assert hub.tune["spot"]["BTC"]["use"] == "pos" and hub.tune_at > 0          # 버전 표시 없는 파일 = 1 (지금과 같음)
+    (tmp_path / "lane_tune.json").write_text(json.dumps({"tune": {"spot": {}}, "at": 123.0, "v": S.TUNE_V + 1,
+                                                         "trend_cl": {"BTC": [[1, 2.0]]}}), encoding="utf-8")
+    hub = CryptoHub(tmp_path, {})
+    assert hub.tune_at == 0.0 and hub.tune == {"spot": {}} and hub.trend_cl["BTC"] == [(1, 2.0)]   # 규칙이 바뀌면 곧 다시 계산
