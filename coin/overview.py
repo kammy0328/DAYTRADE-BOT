@@ -38,7 +38,7 @@ def build_overview(engines: dict, kimp, fut) -> dict:
         r = e.risk.to_dict()
         cu = e.db.cumulative()
         rows.append({"key": m, "label": f"{e.prof.label} 주식", "kind": e.mode, "running": not r["manual_pause"],
-                     "state": e.phase.label, "note": e.auto_label() if hasattr(e, "auto_label") else "",
+                     "state": getattr(e, "_sit_head", "") or e.phase.label, "note": e.auto_label() if hasattr(e, "auto_label") else "",
                      "today": r["pnl"] * k, "open": r["unrealized"] * k, "cum": cu["net"] * k, "trades": cu["trades"], "wins": cu["wins"],
                      "positions": r["positions"], "capital": r["capital"] * k, "usd": m != "KR", "fx_missing": m != "KR" and not fx,
                      "days": [[d["day"], d["net"] * k] for d in reversed(e.db.daily_summary(400))]})

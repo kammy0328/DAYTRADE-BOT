@@ -78,6 +78,12 @@
       <div><dt>운용 금액</dt><dd><button type="button" class="cap" id="capBtn" title="봇이 굴릴 금액 바꾸기">-</button></dd><small id="capSub"></small></div>
       <div><dt>토스 주문가능</dt><dd id="bpNum">-</dd><small id="bpSub"></small></div>
     </dl>
+    <div class="cap-tip" id="capTip" hidden role="status">
+      <i class="ct-ico" aria-hidden="true"></i>
+      <div class="ct-body"><b id="ctTitle"></b><small id="ctWhy"></small></div>
+      <button type="button" class="btn arm" id="ctApply">적용</button>
+      <button type="button" class="ct-x" id="ctX" title="오늘은 숨기기" aria-label="오늘은 숨기기">×</button>
+    </div>
   </div>
   <div class="runway-right">
   <div class="idx" id="idx" aria-label="시장 지수"></div>
@@ -99,6 +105,22 @@
 </section>
 
 <div class="notice" id="notice" role="status"><div class="notice-in" id="noticeText"></div></div>
+
+<section class="sit closed" id="sit" aria-label="지금 상황">
+  <button type="button" class="sit-bar" id="sitBar" aria-expanded="false" aria-controls="sitBody">
+    <span class="sit-dot" id="sitDot"></span><b id="sitHead">상황 확인 중</b>
+    <span class="sit-mk" id="sitMk"></span>
+    <span class="sit-chips" id="sitChips"></span>
+    <span class="sit-more" id="sitMore">종목별 보기</span>
+  </button>
+  <div class="sit-body" id="sitBody">
+    <div class="sit-col"><h4>보유</h4><ul id="sitHeld"></ul></div>
+    <div class="sit-col"><h4>매수 대기 <small>돌파 기다리는 중</small></h4><ul id="sitReady"></ul></div>
+    <div class="sit-col"><h4>관망 <small>조건이 아직 안 맞음</small></h4><ul id="sitWait"></ul></div>
+    <div class="sit-col"><h4>제외 <small>필터에 걸림</small></h4><ul id="sitOut"></ul></div>
+    <div class="sit-col sit-next"><h4>다음 행동</h4><p id="sitTodo"></p><p class="muted" id="sitToday"></p></div>
+  </div>
+</section>
 
 <section class="dash" id="dash" hidden aria-label="전체 현황">
   <div class="dash-top">

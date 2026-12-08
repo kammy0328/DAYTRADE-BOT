@@ -624,6 +624,139 @@ class Engine:
         return {"capital": cap_now, "cap": cap_for(cap_now), "n": len(prices), "ok": ok, "levels": levels[:3],
                 "short": ok < len(prices) * 0.5, "currency": self.prof.currency}
 
+    def _round_cap(self, v: float) -> float:
+        if self.market == "KR":
+            unit = 100_000 if v >= 1_000_000 else 10_000
+        else:
+            unit = 50 if v >= 500 else 10
+        return float(int(v // unit) * unit)
+
+    def capital_advice(self) -> dict | None:
+        """운용 금액 조정 제안 (운용 금액 아래에 표시). 매매 판단에는 쓰지 않는다.
+        - 살 수 있는 후보가 절반도 안 되면: 주문가능 안에서 절반 이상 살 수 있는 금액으로 올리기, 안 되면 입금·환전 안내
+        - 주문가능이 운용 금액의 2배 넘게 쉬고 있으면: 한 번에 2배까지 올리기 (검증된 규모 3,000만원·약 $21,400 까지)
+        - 운용 금액이 주문가능보다 크면: 주문가능에 맞추기
+        실거래 성적 감속 중이면 올리는 제안은 하지 않는다. '최대'(주문가능 전액)로 정해 두었으면 제안하지 않는다."""
+        if self.s.risk.capital_max:
+            return None
+        bp = self.account.get("buying_power")
+        live = self.mode == "live"
+        cap = float(self.s.risk.capital)
+        avail = self._avail_capital(bp) if bp is not None else None
+        slow = self.risk.to_dict().get("slow_reason") or ""
+        money = lambda v: fmt_money(self.market, v)  # noqa: E731
+        upper = 30_000_000 if self.market == "KR" else 21_400
+        if live and avail is not None and avail > 0 and cap > avail * 1.05:
+            to = self._round_cap(avail)
+            if to > 0:
+                return {"kind": "over", "to": to, "title": f"운용 금액을 {money(to)}로 맞추기",
+                        "why": f"운용 금액 {money(cap)}이 주문가능 {money(avail)}보다 커서 실제로는 주문가능만큼만 씁니다. 입금하거나 금액을 맞추세요"}
+        f = self.fund_view()
+        if slow:
+            return None
+        if f and f["short"]:
+            half = (f["n"] + 1) // 2
+            lvl = next((lv for lv in f["levels"] if lv["ok"] >= half), f["levels"][-1] if f["levels"] else None)
+            if lvl is None:
+                return None
+            if not live or (avail is not None and avail >= lvl["capital"]):
+                return {"kind": "raise", "to": float(lvl["capital"]), "title": f"운용 금액을 {money(lvl['capital'])}로 올리기",
+                        "why": f"지금 {money(cap)}로는 오늘 후보 {f['n']}종목 중 {f['ok']}종목만 1주라도 살 수 있습니다. "
+                               f"{money(lvl['capital'])}이면 {lvl['ok']}종목" + (f" (주문가능 {money(avail)})" if live else "")}
+            if avail is not None and avail > cap * 1.2:
+                to = self._round_cap(avail)
+                return {"kind": "raise", "to": to, "title": f"운용 금액을 {money(to)}로 올리기",
+                        "why": f"후보 {f['n']}종목 중 {f['ok']}종목만 살 수 있습니다. 주문가능 {money(avail)}까지 올리면 조금 나아지고, "
+                               f"{money(lvl['capital'])}이 되려면 " + ("입금이 필요합니다" if self.market == "KR" else "국내 돈을 달러로 환전해야 합니다 (전체 탭 판단 참고)")}
+            return {"kind": "deposit", "to": None, "title": "운용 금액이 작아 살 수 있는 종목이 적습니다",
+                    "why": f"후보 {f['n']}종목 중 {f['ok']}종목만 1주라도 살 수 있습니다. {money(lvl['capital'])}이면 {lvl['ok']}종목. "
+                           + ("계좌에 입금한 뒤 운용 금액을 올리세요" if self.market == "KR" else "토스 앱에서 달러를 채운 뒤 올리세요 (전체 탭에서 환전 판단 확인)")}
+        if live and avail is not None and cap < upper:
+            idle = avail - cap
+            floor = 1_000_000 if self.market == "KR" else 700
+            if avail >= cap * 2 and idle >= floor:
+                to = self._round_cap(min(avail, cap * 2, upper))
+                if to > cap:
+                    n = self.db.cumulative().get("trades", 0)
+                    return {"kind": "raise", "to": to, "title": f"운용 금액을 {money(to)}로 올리기",
+                            "why": f"주문가능 {money(avail)} 중 {money(cap)}만 단타에 쓰고 있습니다. 한 번에 2배까지만 늘립니다"
+                                   + (f" (실거래 {n}건, 성적을 보며 단계적으로)" if n < 30 else f" (실거래 {n}건)")}
+        return None
+
+    # ------------------------------------------------------------------ 지금 상황 (화면 요약)
+    BLOCK_KO = {"RVOL 부족": "거래량 부족", "상한가 근접": "너무 많이 오름", "등락률 범위 밖": "등락률 범위 밖",
+                "직전 급등 스파이크": "직전 급등", "시장 필터": "시장 급락 잠금"}
+
+    def situation(self, watch: list[dict], now) -> dict:
+        """봇이 지금 무엇을 하고 있는지 한눈에: 한 줄 요약, 시장, 종목을 보유·매수 대기·관망·제외로 나눈 목록, 오늘 숫자, 다음 행동."""
+        r = self.risk.to_dict()
+        sch = self.s.schedule
+        live_watch = [w for w in watch if not w.get("stale")]
+        held = [{"symbol": p.symbol, "name": p.name, "pnl_pct": p.to_dict(now).get("pnl_pct", 0.0)} for p in self.pf.positions.values()]
+        held_syms = {h["symbol"] for h in held}
+        ready, wait, out = [], [], {}
+        for w in live_watch:
+            if w["symbol"] in held_syms:
+                continue
+            item = {"symbol": w["symbol"], "name": w["name"], "change": w.get("change")}
+            if w.get("block"):
+                key = w["block"].split(":")[0].strip()
+                out.setdefault(self.BLOCK_KO.get(key, key), []).append(item)
+            elif (w.get("wait") or "").startswith("돌파 대기"):
+                ready.append({**item, "why": w["wait"]})
+            else:
+                why = w.get("wait") or ("VWAP 아래" if w.get("vwap") and (w.get("price") or 0) < w["vwap"] else "조건 확인 중")
+                wait.append({**item, "why": why})
+        # 시장
+        idx = self.regime.to_dict()
+        from market_data.regime_filter import NAMES as names
+        mk = " · ".join(f"{names.get(i['symbol'], i['symbol'])} {i['change'] * 100:+.1f}%" for i in idx["indices"] if i.get("price"))
+        market = {"text": mk or "지수 확인 중", "locked": idx["locked"], "reason": idx["reason"],
+                  "state": f"신규 매수 잠금: {idx['reason']}" if idx["locked"] else "정상 · 매수 가능"}
+        inv = self._inverse_view(now) if hasattr(self, "_inverse_view") else None
+        # 한 줄 요약과 다음 행동 (우선순위 순)
+        ph = self.phase
+        n_ready = len(ready)
+        if ph in (Phase.CLOSED, Phase.AFTER, Phase.CLOSING_AUCTION):
+            nxt = self.schedule.next_open(now).astimezone(self.tz)
+            head, tone = f"{ph.label} · 다음 개장 {nxt.month}/{nxt.day} {nxt:%H:%M}", "idle"
+            todo = "다음 개장 전 준비: 토큰 갱신, 전략 다시 고르기, 감시 종목 찾기"
+        elif ph in (Phase.PREOPEN, Phase.OPENING):
+            head, tone = f"{ph.label} · {sch.no_entry_until or '09:05'} 부터 매수 시작", "idle"
+            todo = "장 초반 흔들림이 지나면 감시 종목에서 돌파를 찾습니다"
+        elif r.get("manual_pause"):
+            head, tone = "자동매매 꺼짐 · 신호가 나와도 사지 않습니다", "warn"
+            todo = "손익 아래 '자동매매 시작'을 누르면 매수를 시작합니다 (보유 종목 손절·익절은 계속)"
+        elif self.risk.kill.active:
+            head, tone = "오늘 손실 한도 도달 · 신규 매수 중단", "bad"
+            todo = "보유 종목만 관리하고 내일 다시 시작합니다"
+        elif idx["locked"]:
+            head, tone = f"시장 급락으로 신규 매수 잠금 ({idx['reason']})", "warn"
+            todo = (f"잠금이 길어지면 {', '.join(inv['names'])} 매수 (하락장 대응)" if inv and inv.get("names") else "지수가 회복하면 자동으로 풀립니다")
+        elif not self.s.wf_trade:
+            head, tone = "오늘은 관망 · 최근 성적이 좋은 전략이 없음 (자동 판단)", "warn"
+            todo = "전략 비교는 장 마감 뒤 다시 합니다"
+        elif ph in (Phase.NO_NEW_ENTRY, Phase.LIQUIDATION) or self._past_entry_window():
+            head, tone = "신규 매수 마감 · 보유 종목 관리만", "idle"
+            todo = f"{sch.liquidation_start} 부터 보유 종목을 모두 정리합니다"
+        elif held:
+            head, tone = f"{len(held)}종목 보유 중" + (f" · 매수 대기 {n_ready}종목" if n_ready else ""), "on"
+            todo = "손절·익절·시간 청산 규칙대로 관리합니다" + (f", 자리가 나면 대기 종목 매수 (최대 {r.get('tier', {}).get('max_positions', '')}종목)" if n_ready else "")
+        elif n_ready:
+            head, tone = f"매수 대기 {n_ready}종목 · 돌파가 확인되면 삽니다", "on"
+            todo = f"1분봉이 직전 고점을 거래량이 크게 늘며 넘는 양봉이 나오면 매수 ({sch.entry_cutoff} 까지)"
+        elif live_watch:
+            head, tone = "조건에 맞는 종목 없음 · 관망 중", "idle"
+            todo = "감시 종목은 계속 바뀝니다. 거래량이 붙는 종목이 나오면 매수 대기로 올라옵니다"
+        else:
+            head, tone = "감시할 종목을 찾는 중", "idle"
+            todo = "거래대금 상위에서 오르는 종목을 고릅니다"
+        near = sum(self._near.values()) if self._near_day == self.day else 0
+        today = {"entries": sum(self.risk.entries_today.values()), "trades": len(self.pf.trades), "near": near,
+                 "pnl": r.get("pnl", 0.0)}
+        return {"head": head, "tone": tone, "todo": todo, "market": market,
+                "groups": {"held": held, "ready": ready, "wait": wait, "out": out}, "today": today}
+
     def _note_near(self, symbol: str, m: dict) -> None:
         """조건 하나만 모자라 사지 않은 봉: 일지에 남기고 오늘 건수를 센다 (매일 점검이 필터가 너무 빡빡한지 볼 근거)."""
         now = self.clock.now()
@@ -1551,6 +1684,12 @@ class Engine:
                 except Exception:  # noqa: BLE001
                     d["wait"] = ""
             watch.append(d)
+        try:
+            sit = self.situation(watch, now)
+            self._sit_head = sit["head"]
+        except Exception as e:  # noqa: BLE001
+            log.debug("situation: %r", e)
+            sit = None
         watch_at = None
         if not watch and self._last_watch and self.phase not in (Phase.TRADING, Phase.OPENING, Phase.NO_NEW_ENTRY):
             watch_at = self._last_watch.get("at")
@@ -1569,7 +1708,7 @@ class Engine:
             "watch": watch, "watch_at": watch_at,
             "near": {"by": dict(self._near) if self._near_day == self.day else {}, "last": self._near_last[:5],
                      "ko": getattr(self.strategy, "MISS_KO", {})},
-            "account": self.account, "fx_krw": self.fx_krw, "fund": self.fund_view(),
+            "account": self.account, "fx_krw": self.fx_krw, "fund": self.fund_view(), "cap_advice": self.capital_advice(), "sit": sit,
             "toss": self.md.status() if isinstance(self.md, TossClient) else {"state": "demo", "label": "데모 · 토스 미연결"},
             "conn": {"connected": conn.connected, "reconnects": conn.reconnects, "last_error": conn.last_error,
                      "subscribed": len(conn.subscribed),

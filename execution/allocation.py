@@ -165,6 +165,16 @@ class Allocator:
                             "why": ["장기 모으기는 시점을 고르지 않고 매일 같은 금액이 과거 30년 검증에서 가장 나았음"],
                             "action": {"kind": "open", "view": "hold", "label": "장기 탭 열기"}})
 
+        # 운용 금액 조정 (운용 금액 아래 알림과 같은 판단을 여기에도: 텔레그램 하루 한 번)
+        for m, e in engines.items():
+            fn = getattr(e, "capital_advice", None)
+            a = fn() if fn else None
+            if not a or a["kind"] == "deposit":          # 입금·환전 안내는 위 환전 판단이 맡는다
+                continue
+            out.append({"key": f"cap_{m}_{a['kind']}", "level": "move", "from": "", "to": "",
+                        "title": f"{e.prof.label} {a['title']}", "detail": a["why"], "why": [],
+                        "action": {"kind": "cmd", "market": m, "cmd": "set_capital", "arg": a["to"], "label": "적용"}})
+
         # 4. 성적 부진 경고
         for m, e in engines.items():
             ed = edge_of(e)

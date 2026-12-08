@@ -163,31 +163,11 @@
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
     if (s.risk.slow_reason) notes.push(s.risk.slow_reason);
-    const fm = fundNote(s);
-    if (fm) notes.push(fm);
+    renderCapTip(s);
+    renderSit(s);
     const n = $("#notice");
     n.classList.toggle("show", notes.length > 0);
     if (notes.length) { const nt = notes.join("  ·  "); if ($("#noticeText").textContent !== nt) $("#noticeText").textContent = nt; }
-  }
-
-  // 운용 금액이 작아 살 수 있는 후보가 적을 때: 금액별로 몇 개가 되는지, 어디서 옮겨 올 수 있는지 안내
-  function fundNote(s) {
-    const f = s.fund;
-    if (!f || !f.short) return "";
-    const us = s.market === "US", fx = s.fx_krw || S.fx || 0;
-    const m = (v) => (us ? "$" + Math.round(v).toLocaleString("en-US") + (fx ? ` (약 ${Math.round((v * fx) / 10000).toLocaleString("ko-KR")}만원)` : "") : Math.round(v / 10000).toLocaleString("ko-KR") + "만원");
-    let t = `운용 금액 ${m(f.capital)}로는 오늘 후보 ${f.n}종목 중 ${f.ok}종목만 1주라도 살 수 있습니다`;
-    if (f.levels.length) t += ` (${f.levels.map((l) => `${m(l.capital)}이면 ${l.ok}종목`).join(", ")})`;
-    const bp = (s.account || {}).buying_power;
-    if (us) {
-      const kr = (S.states.KR && S.states.KR.account && S.states.KR.account.buying_power) || 0;
-      const need = f.levels.length ? Math.max(0, f.levels[0].capital - (bp || 0)) : 0;
-      if (kr > 0 && need > 0 && fx) t += `. 국내 주문가능 ${Math.round(kr / 10000).toLocaleString("ko-KR")}만원 중 약 ${Math.ceil((need * fx) / 10000).toLocaleString("ko-KR")}만원을 토스 앱에서 달러로 환전하면 ${m(f.levels[0].capital)}로 올릴 수 있습니다`;
-      else t += ". 토스 앱에서 달러를 채운 뒤 운용 금액을 올리세요";
-    } else if (bp && bp > f.capital * 1.5) {
-      t += `. 주문가능 ${Math.round(bp / 10000).toLocaleString("ko-KR")}만원이 있어 운용 금액을 올릴 수 있습니다`;
-    } else t += ". 계좌에 입금한 뒤 운용 금액을 올리세요";
-    return t;
   }
 
   // ------------------------------------------------------------ 숫자 바뀜 강조 · 부드러운 숫자
@@ -297,6 +277,93 @@
     if (first) { svg.classList.remove("draw"); void svg.getBoundingClientRect(); svg.classList.add("draw"); }
     svg._n = pts.length;
   }
+
+  // ------------------------------------------------------------ 지금 상황 (한 줄 요약 + 보유·매수 대기·관망·제외)
+  // 한 줄 요약은 항상 보이고, 누르면 종목별 내역이 화면 위에 펼쳐진다 (아래 감시 종목·차트 크기는 그대로)
+  let sitOpen = false;
+  function sitToggle(open) {
+    sitOpen = open;
+    $("#sit").classList.toggle("closed", !open);
+    $("#sitBar").setAttribute("aria-expanded", String(open));
+    $("#sitMore").textContent = open ? "닫기" : "종목별 보기";
+  }
+  sitToggle(false);
+  $("#sitBar").addEventListener("click", () => sitToggle(!sitOpen));
+  document.addEventListener("click", (e) => { if (sitOpen && !$("#sit").contains(e.target)) sitToggle(false); });
+  document.addEventListener("keydown", (e) => { if (sitOpen && e.key === "Escape") sitToggle(false); });
+  function sitList(ul, items, sub) {
+    const key = JSON.stringify(items.map((i) => [i.symbol, sub(i)]));
+    if (ul.dataset.k === key) return;
+    ul.dataset.k = key;
+    ul.innerHTML = items.length ? "" : '<li class="none">없음</li>';
+    items.slice(0, 8).forEach((i) => {
+      const li = document.createElement("li");
+      li.innerHTML = `<button type="button"><b>${escapeHtml(i.name)}</b><small>${escapeHtml(sub(i))}</small></button>`;
+      li.querySelector("button").addEventListener("click", (e) => { e.stopPropagation(); select(i.symbol); });
+      ul.appendChild(li);
+    });
+    if (items.length > 8) ul.insertAdjacentHTML("beforeend", `<li class="none">외 ${items.length - 8}종목</li>`);
+  }
+  function renderSit(s) {
+    const t = s.sit;
+    if (!t) return;
+    if ($("#sitHead").textContent !== t.head) bumpText($("#sitHead"), t.head);
+    $("#sitDot").className = "sit-dot " + t.tone;
+    $("#sitMk").textContent = `${t.market.text} · ${t.market.locked ? "매수 잠금" : "시장 정상"}`;
+    $("#sitMk").className = "sit-mk" + (t.market.locked ? " warn" : "");
+    const g = t.groups, nOut = Object.values(g.out).reduce((a, l) => a + l.length, 0);
+    const chips = [["보유", g.held.length, "held"], ["매수 대기", g.ready.length, "ready"], ["관망", g.wait.length, "wait"], ["제외", nOut, "out"]];
+    const ck = JSON.stringify(chips);
+    if ($("#sitChips").dataset.k !== ck) {
+      $("#sitChips").dataset.k = ck;
+      $("#sitChips").innerHTML = chips.map(([l, n, c]) => `<span class="sc ${c}${n ? "" : " zero"}">${l} <b>${n}</b></span>`).join("");
+    }
+    sitList($("#sitHeld"), g.held, (i) => pct(i.pnl_pct || 0, 2));
+    sitList($("#sitReady"), g.ready, (i) => i.why.replace("돌파 대기 · ", ""));
+    sitList($("#sitWait"), g.wait, (i) => i.why);
+    const outs = Object.entries(g.out).flatMap(([why, l]) => l.map((i) => ({ ...i, why })));
+    sitList($("#sitOut"), outs, (i) => i.why);
+    $("#sitTodo").textContent = t.todo;
+    const td = t.today;
+    $("#sitToday").textContent = `오늘 진입 ${td.entries}회 · 청산 ${td.trades}건` + (td.near ? ` · 아깝게 놓친 신호 ${td.near}건` : "");
+  }
+
+  // ------------------------------------------------------------ 운용 금액 조정 제안 (운용 금액 아래 알림)
+  let ctArm = null;
+  const ctKey = (s, a) => `${s.market}:${a.kind}:${a.to}`;
+  function renderCapTip(s) {
+    let a = s.cap_advice;
+    const box = $("#capTip");
+    // 후보 수가 기준선 근처에서 오르내리면 알림이 깜빡이지 않게 2분 동안 유지 (운용 금액이 바뀌면 바로 갱신)
+    const capNow = s.risk && (s.risk.capital_set != null ? s.risk.capital_set : s.risk.capital);
+    if (a) S.ctLast = { a, m: s.market, cap: capNow, until: Date.now() + 120e3 };
+    else if (S.ctLast && S.ctLast.m === s.market && S.ctLast.cap === capNow && S.ctLast.until > Date.now()) a = S.ctLast.a;
+    const hidden = !a || (S.ctHide || {})[ctKey(s, a)] > Date.now();
+    if (hidden) { if (!box.hidden) { box.classList.remove("in"); setTimeout(() => { box.hidden = true; }, 250); } return; }
+    box.dataset.k = ctKey(s, a);
+    box.className = "cap-tip " + a.kind + (box.hidden ? "" : " in");
+    if ($("#ctTitle").textContent !== a.title) $("#ctTitle").textContent = a.title;
+    $("#ctWhy").textContent = a.why;
+    const ap = $("#ctApply");
+    ap.hidden = a.to == null;
+    if (!ctArm) ap.textContent = "적용";
+    if (box.hidden) { box.hidden = false; requestAnimationFrame(() => box.classList.add("in")); }
+  }
+  $("#ctApply").addEventListener("click", async () => {
+    const s = S.snap, a = s && (s.cap_advice || (S.ctLast && S.ctLast.m === s.market ? S.ctLast.a : null)), b = $("#ctApply");
+    if (!a || a.to == null) return;
+    if (!ctArm) { b.textContent = s.mode === "live" ? "한 번 더 누르면 적용" : "한 번 더"; ctArm = setTimeout(() => { ctArm = null; b.textContent = "적용"; }, 5000); return; }
+    clearTimeout(ctArm); ctArm = null; b.disabled = true;
+    const r = await api("set_capital", a.to).catch(() => ({ ok: false, msg: "연결 오류" }));
+    b.disabled = false;
+    if (r.ok) { b.textContent = "적용했습니다"; S.ctHide = { ...(S.ctHide || {}), [ctKey(s, a)]: Date.now() + 60e3 }; }
+    else { $("#ctWhy").textContent = r.msg || "적용하지 못했습니다"; b.textContent = "적용"; }
+  });
+  $("#ctX").addEventListener("click", () => {
+    const s = S.snap, a = s && (s.cap_advice || (S.ctLast && S.ctLast.m === s.market ? S.ctLast.a : null));
+    if (a) S.ctHide = { ...(S.ctHide || {}), [ctKey(s, a)]: Date.now() + 12 * 3600e3 };
+    $("#capTip").classList.remove("in"); setTimeout(() => { $("#capTip").hidden = true; }, 250);
+  });
 
   // ------------------------------------------------------------ 손익 런웨이
   function renderRunway(r) {
