@@ -96,5 +96,6 @@ class Saver:
         return {"on": st["on"], "symbol": st["symbol"], "name": st["name"], "amount": st["amount"], "carry": st["carry"],
                 "shares": st["shares"], "invested": st["invested"], "value": value, "px": st["px"],
                 "gain": value - st["invested"] if st["shares"] else 0.0, "note": st["note"], "done_day": st["done_day"],
-                "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "presets": [[c, n] for c, n in PRESETS.items()],
+                "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "buys": st["buys"][-250:],
+                "avg": st["invested"] / st["shares"] if st["shares"] else 0.0, "presets": [[c, n] for c, n in PRESETS.items()],
                 "min": MIN_AMOUNT, "max": MAX_AMOUNT}

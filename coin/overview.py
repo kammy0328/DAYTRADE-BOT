@@ -59,10 +59,13 @@ def build_overview(engines: dict, kimp, fut) -> dict:
                                "개인 쏠림 역추세 · 48시간 보유"))
     kr = engines.get("KR")
     sv = getattr(kr, "saver", None) if kr is not None else None
-    if sv is not None and (sv.st["on"] or sv.st["shares"]):
+    if sv is not None:
         v = sv.view()
-        rows.append({"key": "SAVE", "label": f"모으기 · {v['name']}", "kind": kr.mode if kr.mode == "live" else "paper", "hold": True,
-                     "running": v["on"], "state": v["note"] or ("켜짐" if v["on"] else "꺼짐"), "note": f"매 거래일 {v['amount']:,}원씩 사서 그대로 둠",
+        bought = bool(v["last"]) and v["last"][0] == v["done_day"]
+        state = "꺼짐" if not v["on"] else "오늘 매수 완료" if bought and v["done_day"] == _day(time.time()) else "매수 대기"
+        rows.append({"key": "SAVE", "label": f"모으기 · {v['name']}", "kind": kr.mode, "hold": True,
+                     "running": v["on"], "state": state, "detail": v["note"] or ("거래일 10시 이후에 삽니다" if v["on"] else "장기 탭에서 켤 수 있습니다"),
+                     "note": f"매 거래일 {v['amount']:,}원 · 팔지 않고 모음", "value": v["value"], "invested": v["invested"],
                      "today": 0.0, "open": v["gain"], "cum": v["gain"], "trades": v["n"], "wins": 0, "positions": 1 if v["shares"] else 0,
                      "pos_text": f"{v['shares']}주 · 넣은 돈 {round(v['invested']):,}원" if v["shares"] else "", "capital": v["invested"], "days": []})
     return {"fx": fx, "rows": rows, "at": time.time()}

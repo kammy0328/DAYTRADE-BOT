@@ -131,13 +131,15 @@
     if (s.fx_krw) S.fx = s.fx_krw;
     S.halted = S.halted || {};
     if (!(S.pendingRunUntil > Date.now())) S.halted[s.market] = s.risk.manual_pause;
-    const halted = anyHalted();
+    const halted = !!S.halted[s.market];
+    const mk = s.market === "US" ? "미국" : "국내";
+    const other = Object.entries(S.halted).filter(([m]) => m !== s.market).map(([m, h]) => `${m === "US" ? "미국" : "국내"} ${h ? "꺼짐" : "켜짐"}`).join(" · ");
     const hb = $("#btnHalt");
     hb.classList.toggle("running", !halted);
     hb.setAttribute("aria-pressed", String(halted));
-    $("#runLabel").textContent = halted ? "자동매매 시작" : "정지하기";
-    $("#runSub").textContent = halted ? "정지됨 · 국내·미국 함께" : `실행 중 · ${s.mode === "live" ? "실거래" : "페이퍼"} · 국내·미국 함께`;
-    hb.title = halted ? "자동 매매 시작 (국내·미국)" : "자동 매매 정지: 신규 매수 중단, 보유 종목은 손절·익절대로 계속 관리";
+    $("#runLabel").textContent = halted ? `${mk} 자동매매 시작` : `${mk} 정지하기`;
+    $("#runSub").textContent = (halted ? "정지됨" : `실행 중 · ${s.mode === "live" ? "실거래" : "페이퍼"}`) + (other ? ` · ${other}` : "");
+    hb.title = halted ? `${mk} 자동 매매 시작 (다른 시장은 그 탭에서 따로 켭니다)` : `${mk} 자동 매매 정지: 신규 매수 중단, 보유 종목은 손절·익절대로 계속 관리`;
     const held = Object.values(S.states || {}).reduce((a, st) => a + ((st && st.positions) || []).length, 0) || (s.positions || []).length;
     $("#closeSub").textContent = `보유 ${held}종목`;
     $("#btnClose").disabled = !held;
@@ -818,7 +820,7 @@
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.offsetParent !== null) return;
     const k = e.key;
-    if ((S.view === "coin" || S.view === "dash") && !["0", "1", "2", "3", "ArrowLeft", "ArrowRight", "?"].includes(k)) return;
+    if (["coin", "dash", "hold"].includes(S.view) && !["0", "1", "2", "3", "4", "ArrowLeft", "ArrowRight", "?"].includes(k)) return;
     if (k === "ArrowDown" || k === "j") { e.preventDefault(); moveSel(1); }
     else if (k === "ArrowUp" || k === "k") { e.preventDefault(); moveSel(-1); }
     else if (k === "Home") { e.preventDefault(); moveSel(0, "home"); }
@@ -826,6 +828,7 @@
     else if (k === "ArrowLeft" || k === "1") { if (S.markets.some((m) => m.market === "KR")) switchMarket("KR"); }
     else if (k === "ArrowRight" || k === "2") { if (S.markets.some((m) => m.market === "US")) switchMarket("US"); }
     else if (k === "3") showView("coin");
+    else if (k === "4") showView("hold");
     else if (k === "0") showView("dash");
     else if (k === "p" || k === "P") cycleHeld();
     else if (k === "?") $("#keysDialog").showModal();
@@ -855,7 +858,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); svDisarm(); svDirty = false; svRefresh(true); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -894,9 +897,9 @@
     return { symbol: sel === "custom" ? $("#svCustom").value.trim().toUpperCase() : sel, amount: Number(String($("#svAmt").value).replace(/[^0-9]/g, "")) };
   }
   function svRefresh(force) {
-    const v = svState(), sec = $("#svSec");
-    sec.hidden = !v;
-    if (!v) return;
+    const v = svState();
+    if (!v) { $("#svHint").textContent = "국내 시장 엔진이 시작되면 쓸 수 있습니다."; $("#svBtn").disabled = true; return; }
+    $("#svBtn").disabled = false;
     const sel = $("#svSym");
     if (!sel.options.length || force) {
       sel.innerHTML = v.presets.map(([c, n]) => `<option value="${c}">${escapeHtml(n)} (${c})</option>`).join("") + '<option value="custom">직접 입력</option>';
@@ -912,15 +915,62 @@
     const live = S.states.KR.mode === "live";
     $("#svBadge").textContent = v.on ? (live ? "켜짐 · 실제 매수" : "켜짐 · 가상") : "꺼짐";
     $("#svBadge").className = "sv-badge" + (v.on ? " on" : "");
-    $("#svStat").textContent = v.shares
-      ? `${v.name} ${v.shares}주 · 넣은 돈 ${krw(v.invested)} · 평가 ${sWon(v.gain)}`
-      : v.carry > 0 ? `모으는 중 ${krw(v.carry)}` : "아직 없음";
+    $("#svKind").textContent = live ? "실거래" : "가상";
+    renderHold(v);
     $("#svHint").textContent = v.on ? (v.note || "다음 거래일 10시 이후에 삽니다") : live ? "켜면 실제 계좌에서 매 거래일 자동으로 매수합니다." : "페이퍼에서는 가상으로만 삽니다. 실거래에서는 따로 켜야 합니다.";
     $("#svHint").className = "muted set-hint";
     if (!svArm) { $("#svBtn").textContent = v.on ? "끄기" : "켜기"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
     $("#svSave").hidden = !svDirty;
   }
   function svDisarm() { clearTimeout(svArm); svArm = null; }
+  const H = { chart: null, val: null, inv: null, key: "" };
+  function initHoldChart() {
+    const LW = window.LightweightCharts;
+    if (H.chart || !LW) return;
+    H.chart = LW.createChart($("#holdChart"), {
+      autoSize: true,
+      layout: { background: { color: "#000" }, textColor: "#6b6b70", fontSize: 11, fontFamily: '"Pretendard Variable", Pretendard, sans-serif', attributionLogo: false },
+      grid: { vertLines: { color: "rgba(255,255,255,.035)" }, horzLines: { color: "rgba(255,255,255,.035)" } },
+      rightPriceScale: { borderColor: "rgba(255,255,255,.08)" }, timeScale: { borderColor: "rgba(255,255,255,.08)" },
+      crosshair: { mode: 0 }, localization: { priceFormatter: (p) => Math.round(p).toLocaleString("ko-KR") + "원" },
+    });
+    H.inv = H.chart.addLineSeries({ color: "#f2b33d", lineWidth: 2, lineStyle: 2, priceLineVisible: false, lastValueVisible: true });
+    H.val = H.chart.addLineSeries({ color: "#ececec", lineWidth: 2, priceLineVisible: false, lastValueVisible: true });
+  }
+  function renderHold(v) {
+    const won0 = (x) => Math.round(x || 0).toLocaleString("ko-KR") + "원";
+    const has = v.shares > 0, rate = has && v.invested ? v.gain / v.invested : 0;
+    tweenNumber($("#hvValue"), has ? v.value : 0, (x) => won0(x));
+    $("#hvInv").textContent = won0(v.invested);
+    const g = $("#hvGain"); g.textContent = has ? `${sWon(v.gain)} (${(rate >= 0 ? "+" : "−") + Math.abs(rate * 100).toFixed(2)}%)` : "-"; g.className = has ? cls(Math.round(v.gain)) : "";
+    $("#hvName").textContent = `${v.name} (${v.symbol})`;
+    $("#hvShares").textContent = has ? `${v.shares.toLocaleString("ko-KR")}주` : "아직 없음";
+    $("#hvAvg").textContent = has ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩`;
+    $("#hvToday").textContent = !v.on ? "꺼져 있음" : v.done_day && v.last && v.last[0] === v.done_day ? `${v.last[1]}주 매수` : v.done_day ? "오늘은 넘어감" : "매수 대기";
+    $("#hvCarry").textContent = v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "켜면 다음 거래일부터 삽니다";
+    const buys = v.buys || [];
+    $("#hvCount").textContent = buys.length ? `${v.n}회` : "";
+    $("#hvNoBuys").hidden = buys.length > 0;
+    const key = JSON.stringify([buys.length, v.px, v.symbol]);
+    if (key !== H.key) {
+      H.key = key;
+      $("#hvBuys").innerHTML = buys.length ? '<div class="hb-h"><span>날짜</span><span>수량</span><span>가격</span><span>금액</span></div>'
+        + buys.slice().reverse().slice(0, 120).map(([d, q, px]) => `<div class="hb-r"><span>${d}</span><span>${q}주</span><span>${won0(px)}</span><span>${won0(q * px)}</span></div>`).join("") : "";
+      if (H.chart) {
+        let sh = 0, inv = 0; const pi = [], pv = [], seen = {};
+        buys.forEach(([d, q, px]) => { sh += q; inv += q * px; seen[d] = [inv, sh * px]; });
+        Object.keys(seen).sort().forEach((d) => { pi.push({ time: d, value: seen[d][0] }); pv.push({ time: d, value: seen[d][1] }); });
+        const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+        if (pi.length && v.px) { if (pi[pi.length - 1].time < today) { pi.push({ time: today, value: inv }); pv.push({ time: today, value: sh * v.px }); } else pv[pv.length - 1].value = sh * v.px; }
+        H.inv.setData(pi); H.val.setData(pv);
+        const ok = pi.length > 1;                    // 점 하나로는 선이 안 그려져 두 번째 날부터 보여 준다
+        $("#holdEmpty").hidden = ok; $("#holdChart").style.visibility = ok ? "visible" : "hidden";
+        $("#holdEmpty").textContent = pi.length ? "내일부터 넣은 돈과 평가액의 변화가 그려집니다." : "매수가 쌓이면 넣은 돈과 평가액이 그려집니다.";
+        if (ok) H.chart.timeScale().fitContent();
+      }
+    }
+  }
+  setInterval(() => { if (S.view === "hold") svRefresh(); }, 2000);
   ["input", "change"].forEach((ev) => ["#svSym", "#svCustom", "#svAmt"].forEach((id) => $(id).addEventListener(ev, () => {
     svDirty = true; $("#svCustomRow").hidden = $("#svSym").value !== "custom"; $("#svSave").hidden = false; svDisarm(); svRefresh();
   })));
@@ -994,14 +1044,16 @@
   $("#btnHalt").addEventListener("click", async () => {
     const b = $("#btnHalt");
     if (b.disabled) return;
-    const start = anyHalted();
+    const mkt = S.market;
+    const start = !!(S.halted || {})[mkt];                // 지금 보고 있는 시장만 켜고 끈다
     b.disabled = true;                                   // 두 번 눌림 방지
     b.classList.remove("pulse"); void b.offsetWidth; b.classList.add("pulse");
     // 누르는 즉시 화면에 반영하고, 서버 응답·상태가 따라올 때까지 잠깐 화면 값을 유지
-    S.halted = Object.fromEntries((S.markets || []).map((m) => [m.market, !start]));
+    S.halted = { ...(S.halted || {}), [mkt]: !start };
     S.pendingRunUntil = Date.now() + 2500;
     if (S.snap) renderTop(S.snap);
-    try { await apiAll(start ? "unhalt" : "halt"); } finally {
+    renderTabs();
+    try { await api(start ? "unhalt" : "halt"); } finally {
       setTimeout(() => { b.disabled = false; }, 800);
     }
   });
@@ -1054,7 +1106,7 @@
         b = document.createElement("button");
         b.dataset.m = m.market;
         b.setAttribute("role", "tab");
-        b.innerHTML = `<i class="live"></i><span>${m.label}</span><small></small>`;
+        b.innerHTML = `<i class="live"></i><span>${m.label}</span><small></small><em class="run"></em>`;
         b.addEventListener("click", () => switchMarket(m.market));
         box.appendChild(b);
       }
@@ -1067,9 +1119,25 @@
       b.querySelector(".live").classList.toggle("open", open);
       const sm = b.querySelector("small");
       sm.textContent = st ? pct(p) : ""; sm.className = cls(p);
-      b.title = open ? `${m.label} 장 진행 중` : `${m.label} 장 외 시간`;
+      const haltedM = (S.halted || {})[m.market] ?? (st ? st.risk.manual_pause : true);
+      const run = b.querySelector(".run");
+      run.textContent = haltedM ? "꺼짐" : "켜짐"; run.classList.toggle("on", !haltedM);
+      b.title = `${m.label} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
     }
-    box.appendChild(cb);                    // 코인 탭은 항상 맨 뒤
+    box.appendChild(cb);                    // 코인·장기 탭은 항상 맨 뒤
+    let hb = box.querySelector('button[data-m="HOLD"]');
+    if (!hb) {
+      hb = document.createElement("button");
+      hb.dataset.m = "HOLD"; hb.setAttribute("role", "tab");
+      hb.innerHTML = "<span>장기</span><small></small>";
+      hb.title = "장기 투자 · 대기 자금 모으기 (단타와 따로 집계)";
+      hb.addEventListener("click", () => showView("hold"));
+    }
+    hb.classList.toggle("on", S.view === "hold");
+    hb.setAttribute("aria-selected", S.view === "hold");
+    const sv0 = svState();
+    hb.querySelector("small").textContent = sv0 && sv0.on ? (sv0.shares ? `${sv0.shares}주` : "켜짐") : "";
+    box.appendChild(hb);
     if (document.activeElement && box.contains(document.activeElement) && !document.activeElement.classList.contains("on")) document.activeElement.blur();
     movePill(false);
   }
@@ -1077,7 +1145,7 @@
   let switchSeq = 0;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function switchMarket(m) {
-    if (S.view === "coin" || S.view === "dash") {    // 코인·전체 탭에서 주식 탭으로
+    if (["coin", "dash", "hold"].includes(S.view)) {    // 코인·전체·장기 탭에서 주식 탭으로
       S.view = "stock";
       document.body.classList.remove("coin-on", "dash-on");
       $("#coin").hidden = true; $("#dash").hidden = true;
@@ -1164,12 +1232,13 @@
     if (S.view === v) return;
     S.view = v;
     const b = document.body;
-    b.classList.toggle("coin-on", v === "coin"); b.classList.toggle("dash-on", v === "dash");
+    b.classList.toggle("coin-on", v === "coin"); b.classList.toggle("dash-on", v === "dash"); b.classList.toggle("hold-on", v === "hold");
     b.classList.add("view-in");
-    $("#coin").hidden = v !== "coin"; $("#dash").hidden = v !== "dash";
+    $("#coin").hidden = v !== "coin"; $("#dash").hidden = v !== "dash"; $("#hold").hidden = v !== "hold";
     renderTabs();
     if (v === "coin") { initCoinChart(); if (C.data) renderCoin(C.data, true); pollCoin(); }
     if (v === "dash") { initDashChart(); if (D.data) renderDash(D.data, true); pollDash(); }
+    if (v === "hold") { initHoldChart(); H.key = ""; svDisarm(); svDirty = false; svRefresh(true); }
     void b.offsetWidth;
     requestAnimationFrame(() => b.classList.remove("view-in"));
   }
@@ -1198,7 +1267,15 @@
   function renderDash(d, redraw) {
     const rows = d.rows || [];
     const sum = (list, k) => list.reduce((a, r) => a + (r[k] || 0), 0);
-    const live = rows.filter((r) => r.kind === "live"), paper = rows.filter((r) => r.kind !== "live");
+    const live = rows.filter((r) => r.kind === "live" && !r.hold), paper = rows.filter((r) => r.kind !== "live" && !r.hold);
+    const hr = rows.find((r) => r.hold);
+    $("#dHoldCard").hidden = !hr;
+    if (hr) {
+      $("#dHoldN").textContent = hr.label.replace("모으기 · ", "") + (hr.kind === "live" ? "" : " · 가상");
+      $("#dHoldV").textContent = hr.positions ? Math.round(hr.value).toLocaleString("ko-KR") + "원" : hr.running ? "모으는 중" : "꺼져 있음";
+      const hs = $("#dHoldS");
+      hs.innerHTML = hr.positions ? `넣은 돈 ${Math.round(hr.invested).toLocaleString("ko-KR")}원 · 평가 손익 <b class="${cls(Math.round(hr.cum))}">${sWon(hr.cum)}</b>` : escapeHtml(hr.detail || "");
+    }
     const put = (id, v, on) => { const e = $(id); e.textContent = on ? sWon(v) : "-"; e.className = (e.classList.contains("dt-v") ? "dt-v " : "") + (on ? cls(Math.round(v)) : ""); };
     put("#dLiveToday", sum(live, "today"), live.length); put("#dLiveCum", sum(live, "cum"), live.length);
     put("#dPaperToday", sum(paper, "today"), paper.length); put("#dPaperCum", sum(paper, "cum"), paper.length);
@@ -1214,19 +1291,20 @@
         el = document.createElement("div"); el.className = "drow"; el.dataset.k = r.key; el.tabIndex = 0;
         el.style.animationDelay = i * 50 + "ms";
         el.innerHTML = `<span class="dn"><b></b><small></small></span><span class="ds"><i></i><span></span></span><span><b class="v td"></b><small class="sub tdo"></small></span><span><b class="v cm"></b></span><span><b class="v tr"></b><small class="sub wr"></small></span><span><b class="v cp"></b></span>`;
-        const go = () => (r.key === "KR" || r.key === "US" ? switchMarket(r.key) : r.key === "SAVE" ? $("#btnSettings").click() : showView("coin"));
+        const go = () => (r.key === "KR" || r.key === "US" ? switchMarket(r.key) : r.key === "SAVE" ? showView("hold") : showView("coin"));
         el.addEventListener("click", go);
         el.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
         box.appendChild(el);
       }
-      el.querySelector(".dn b").innerHTML = `${escapeHtml(r.label)}<span class="kind ${r.kind}">${KIND[r.kind] || r.kind}</span>`;
+      el.querySelector(".dn b").innerHTML = `${escapeHtml(r.label)}<span class="kind ${r.kind}">${r.hold ? "장기 · " : ""}${KIND[r.kind] || r.kind}</span>`;
+      el.classList.toggle("is-hold", !!r.hold);
       el.querySelector(".dn small").textContent = r.note || "";
       const st = el.querySelector(".ds i");
       st.textContent = r.hold ? (r.running ? "켜짐" : "꺼짐") : r.running ? "실행 중" : (r.kind === "paper" ? "시세 확인 중" : "정지됨"); st.className = r.running ? "on" : "";
       el.querySelector(".ds span").textContent = r.state || "";
       const td = el.querySelector(".td"); td.textContent = r.fx_missing || r.hold ? "-" : sWon(r.today); td.className = "v td " + cls(Math.round(r.today));
-      el.querySelector(".tdo").textContent = r.hold ? (r.pos_text || "") : r.positions ? `보유 ${r.positions} · 평가 ${sWon(r.open)}` : "";
-      const cm = el.querySelector(".cm"); cm.textContent = r.trades ? sWon(r.cum) : "-"; cm.className = "v cm " + (r.trades ? cls(Math.round(r.cum)) : "");
+      el.querySelector(".tdo").textContent = r.hold ? (r.positions ? (r.pos_text || "").split(" · ")[0] : "") : r.positions ? `보유 ${r.positions} · 평가 ${sWon(r.open)}` : "";
+      const cm = el.querySelector(".cm"); cm.textContent = r.trades ? sWon(r.cum) : "-"; cm.title = r.hold ? "평가 손익 (팔지 않은 상태)" : ""; cm.className = "v cm " + (r.trades ? cls(Math.round(r.cum)) : "");
       el.querySelector(".tr").textContent = r.trades ? `${r.trades}회` : "-";
       el.querySelector(".wr").textContent = r.hold ? (r.trades ? "매수" : "") : r.trades ? `승률 ${Math.round((r.wins / r.trades) * 100)}%` : "";
       el.querySelector(".cp").textContent = r.capital ? wonK(r.capital) : "-";
@@ -1255,6 +1333,8 @@
     }
   }
   setInterval(() => { if (S.view === "dash") pollDash(); }, 3000);
+  $("#dHoldCard").addEventListener("click", () => showView("hold"));
+  $("#dHoldCard").addEventListener("keydown", (e) => { if (e.key === "Enter") showView("hold"); });
   function initCoinChart() {
     const LW = window.LightweightCharts;
     if (C.chart || !LW) return;

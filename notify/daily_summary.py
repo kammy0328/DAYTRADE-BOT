@@ -31,7 +31,7 @@ def format_summary(ov: dict, now: datetime) -> str:
     tot = {"live": [0.0, 0.0], "paper": [0.0, 0.0]}
     groups = (("live", "실거래"), ("paper", "가상 매매"))
     for kind, title in groups:
-        rows = [r for r in ov.get("rows", []) if (r["kind"] == "live") == (kind == "live")]
+        rows = [r for r in ov.get("rows", []) if (r["kind"] == "live") == (kind == "live") and not r.get("hold")]
         if not rows:
             continue
         lines.append(f"\n[{title}]")
@@ -39,14 +39,17 @@ def format_summary(ov: dict, now: datetime) -> str:
             td = _recent(r, today)
             tot[kind][0] += td
             tot[kind][1] += r.get("cum") or 0.0
-            if r.get("hold"):
-                lines.append(f"{r['label']}: {r.get('pos_text') or '아직 없음'} · 평가 손익 {_won(r['cum'])}")
-                continue
             hold = f" · 보유 {r['positions']}" if r.get("positions") else ""
             cum = f"누적 {_won(r['cum'])} ({r['trades']}회)" if r.get("trades") else "아직 거래 없음"
             fx = " (환율 확인 중)" if r.get("fx_missing") else ""
             lines.append(f"{r['label']}: 오늘 {_won(td)}{hold} · {cum}{fx}")
         lines.append(f"합계: 오늘 {_won(tot[kind][0])} · 누적 {_won(tot[kind][1])}")
+    hold = [r for r in ov.get("rows", []) if r.get("hold") and (r.get("running") or r.get("positions"))]
+    if hold:
+        lines.append("\n[장기 모으기]")
+        for r in hold:
+            tag = "" if r["kind"] == "live" else " (가상)"
+            lines.append(f"{r['label']}{tag}: {r.get('pos_text') or '아직 없음'} · 평가 손익 {_won(r['cum'])}")
     if len(lines) == 1:
         lines.append("실행 중인 전략이 없습니다")
     return "\n".join(lines)

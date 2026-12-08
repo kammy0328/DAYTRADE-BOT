@@ -47,7 +47,6 @@
   <div class="bar-mid pywebview-drag-region">
     <span class="chip auto" id="auto" title="봇이 최근 성적으로 고른 오늘의 전략">자동 판단 준비 중</span>
     <span class="chip regime" id="regime" title="시장 상황 필터">시장 확인 중</span>
-    <span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span>
   </div>
   <div class="bar-right pywebview-drag-region">
     <button class="gear" id="btnSettings" type="button" title="설정" aria-label="설정">
@@ -65,7 +64,7 @@
     <div class="ctl">
       <button type="button" class="ctl-run" id="btnHalt" aria-pressed="true">
         <span class="ctl-ico" aria-hidden="true"><svg viewBox="0 0 20 20"><path/></svg></span>
-        <span class="ctl-txt"><b id="runLabel">자동매매 시작</b><small id="runSub">정지됨 · 국내·미국 함께</small></span>
+        <span class="ctl-txt"><b id="runLabel">자동매매 시작</b><small id="runSub">정지됨</small></span>
       </button>
       <button type="button" class="ctl-close" id="btnClose">
         <span class="ctl-txt"><b>포지션 전부 종료</b><small id="closeSub">보유 0종목</small></span>
@@ -107,6 +106,8 @@
       <div class="dt-v" id="dLiveToday">-</div><div class="cc-s">누적 <b id="dLiveCum">-</b></div></div>
     <div class="dt"><div class="cc-h"><b>페이퍼 · 오늘</b><span class="muted" id="dPaperN"></span></div>
       <div class="dt-v" id="dPaperToday">-</div><div class="cc-s">누적 <b id="dPaperCum">-</b> · 가상 매매라 실제 돈이 아닙니다</div></div>
+    <div class="dt dt-hold" id="dHoldCard" tabindex="0" title="장기 탭 열기"><div class="cc-h"><b>장기 모으기</b><span class="muted" id="dHoldN"></span></div>
+      <div class="dt-v sm" id="dHoldV">-</div><div class="cc-s" id="dHoldS">꺼져 있음</div></div>
     <div class="dt dt-info"><div class="cc-h"><b>보유</b></div><div class="dt-v sm" id="dPos">-</div><div class="cc-s" id="dFx"></div></div>
   </div>
   <div class="dash-mid">
@@ -126,6 +127,41 @@
         <div><b>코인 선물 (BTC · ETH)</b><span>4년 +115% · +126%</span><small>1배 기준 · 낙폭 13% · 30% · 코인마다 한 달에 2~3회</small></div>
       </div>
       <p class="muted exp-note">전체 수익률은 전략별 수익률을 더한 값이 아니라, 전략마다 넣은 금액 비율로 평균한 값입니다. 여러 전략을 함께 돌리면 수익률이 커지기보다 손익의 출렁임이 줄어듭니다.</p>
+    </section>
+  </div>
+</section>
+
+<section class="hold" id="hold" hidden aria-label="장기 투자">
+  <div class="dash-top hold-top">
+    <div class="dt"><div class="cc-h"><b>모은 자산</b><span class="sv-badge" id="svBadge">꺼짐</span></div>
+      <div class="dt-v" id="hvValue">-</div><div class="cc-s">넣은 돈 <b id="hvInv">-</b> · 평가 손익 <b id="hvGain">-</b></div></div>
+    <div class="dt"><div class="cc-h"><b>보유</b><span class="muted" id="hvName"></span></div>
+      <div class="dt-v sm" id="hvShares">-</div><div class="cc-s" id="hvAvg"></div></div>
+    <div class="dt dt-info"><div class="cc-h"><b>오늘</b></div><div class="dt-v sm" id="hvToday">-</div><div class="cc-s" id="hvCarry"></div></div>
+  </div>
+  <div class="hold-mid">
+    <section class="panel"><div class="panel-head"><h2>넣은 돈과 평가액</h2><div class="legend"><span class="lg c0">평가액</span><span class="lg c1">넣은 돈</span></div></div>
+      <div class="chart" id="holdChart"></div><p class="empty" id="holdEmpty" hidden>매수가 쌓이면 넣은 돈과 평가액이 그려집니다.</p></section>
+    <section class="panel hold-set" id="svSec"><div class="panel-head"><h2>대기 자금 모으기</h2><span class="tag" id="svKind">가상</span></div>
+      <p class="muted hold-desc">매 거래일 오전 10시 이후에 정해 둔 금액만큼 지수·금 ETF 를 사서 그대로 둡니다. 단타와 달리 팔지 않고 쌓아 가는 방식이라 단타 손익과 따로 집계합니다. 하루 금액이 1주 값보다 적으면 모았다가 1주가 될 때 삽니다.</p>
+      <label class="set-row"><span>종목</span><select id="svSym"></select></label>
+      <label class="set-row" id="svCustomRow" hidden><span>종목 코드</span><input id="svCustom" autocomplete="off" spellcheck="false" maxlength="6" placeholder="6자리"></label>
+      <label class="set-row"><span>하루 금액 (원)</span><input id="svAmt" inputmode="numeric" autocomplete="off"></label>
+      <p class="muted set-hint" id="svHint"></p>
+      <div class="sv-btns"><button type="button" class="btn wide" id="svBtn">켜기</button><button type="button" class="btn ghost" id="svSave" hidden>저장</button></div>
+      <p class="muted sv-ref">산 만큼 단타에 쓸 주문가능금액이 줄어듭니다. 자동 매매가 정지 상태면 사지 않고 기다립니다. 모은 주식을 파는 것은 토스 앱에서 직접 합니다.</p>
+    </section>
+  </div>
+  <div class="hold-low">
+    <section class="panel"><div class="panel-head"><h2>매수 기록</h2><span class="muted" id="hvCount"></span></div>
+      <div class="hold-buys" id="hvBuys"></div><p class="empty" id="hvNoBuys">아직 매수가 없습니다.</p></section>
+    <section class="panel"><div class="panel-head"><h2>과거 5년 동안 매일 1만 원씩 샀다면</h2><span class="muted">지난 기록이며 앞으로의 수익을 보장하지 않습니다</span></div>
+      <div class="exp-grid hold-ref">
+        <div><b>KODEX 200</b><span>+102% · 연 +30%</span><small>가장 나빴을 때 원금 대비 -18% · 10년으로 보면 연 +17%, -30%</small></div>
+        <div><b>ACE KRX금현물</b><span>+46% · 연 +16%</span><small>가장 나빴을 때 -4%</small></div>
+        <div><b>TIGER 미국S&amp;P500</b><span>+35% · 연 +13%</span><small>가장 나빴을 때 -11%</small></div>
+      </div>
+      <p class="muted exp-note">연 수익률은 돈을 넣은 시점을 반영한 값입니다. 최근 2년 국내 지수가 크게 올라 KODEX 200 수치가 높게 나왔습니다.</p>
     </section>
   </div>
 </section>
@@ -226,7 +262,7 @@
   </section>
 </section>
 
-<footer class="foot"><span id="footStatus"></span><span><button type="button" class="ver" id="keysBtn">단축키 ?</button> · 차트: TradingView Lightweight Charts</span></footer>
+<footer class="foot"><span id="footStatus"></span><span class="foot-r"><span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span><span><button type="button" class="ver" id="keysBtn">단축키 ?</button> · 차트: TradingView Lightweight Charts</span></span></footer>
 
 <div class="kill" id="kill" hidden>
   <div class="kill-sweep"></div>
@@ -316,17 +352,6 @@
 <dialog class="modal settings-dlg" id="setDialog">
   <form method="dialog">
     <h3>설정</h3>
-    <section class="set-sec" id="svSec">
-      <h4>대기 자금 모으기 <span class="sv-badge" id="svBadge">꺼짐</span></h4>
-      <p>매 거래일 오전 10시 이후에 정해 둔 금액만큼 지수·금 ETF 를 사서 그대로 둡니다. 봇은 이 주식을 팔지 않고, 단타 손익에도 넣지 않습니다. 하루 금액이 1주 값보다 적으면 모았다가 1주가 될 때 삽니다.</p>
-      <label class="set-row"><span>종목</span><select id="svSym"></select></label>
-      <label class="set-row" id="svCustomRow" hidden><span>종목 코드</span><input id="svCustom" autocomplete="off" spellcheck="false" maxlength="6" placeholder="6자리"></label>
-      <label class="set-row"><span>하루 금액 (원)</span><input id="svAmt" inputmode="numeric" autocomplete="off"></label>
-      <div class="set-row"><span>지금까지</span><b id="svStat">-</b></div>
-      <p class="muted set-hint" id="svHint"></p>
-      <div class="sv-btns"><button type="button" class="btn wide" id="svBtn">켜기</button><button type="button" class="btn ghost" id="svSave">저장</button></div>
-      <p class="muted sv-ref">과거 5년 동안 매일 1만 원씩 샀다면: KODEX 200 +102%, ACE KRX금현물 +46%, TIGER 미국S&amp;P500 +35% (가장 나빴을 때 원금 대비 -18%, -4%, -11%). 지난 성과이며 앞으로를 보장하지 않습니다. 산 만큼 단타에 쓸 주문가능금액이 줄어듭니다.</p>
-    </section>
     <section class="set-sec">
       <h4>주문 테스트</h4>
       <p>실제 계좌로 1주를 시장가로 사고, 체결되면 바로 시장가로 팝니다. 토스 주문 접수부터 체결·매도까지 실제 매매 경로가 동작하는지 확인합니다. 봇 손익과 매매 기록에는 들어가지 않습니다.</p>
@@ -349,6 +374,7 @@
       <div><dt>Home · End</dt><dd>첫 종목 · 마지막 종목</dd></div>
       <div><dt>← → · 1 2</dt><dd>국내 · 미국 탭</dd></div>
       <div><dt>3</dt><dd>코인 탭</dd></div>
+      <div><dt>4</dt><dd>장기 탭</dd></div>
       <div><dt>0</dt><dd>전체 현황</dd></div>
       <div><dt>P</dt><dd>보유 종목 차례로 보기</dd></div>
       <div><dt>?</dt><dd>이 도움말</dd></div>

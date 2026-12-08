@@ -8,7 +8,7 @@ OV = {"rows": [
     {"key": "US", "label": "미국 주식", "kind": "live", "today": 0.0, "cum": -1000.0, "trades": 2, "positions": 0,
      "days": [["2026-12-07", 500.0], ["2026-12-08", -3200.0]]},
     {"key": "KIMP", "label": "코인 김프 헤지", "kind": "paper", "today": 0.0, "cum": 0.0, "trades": 0, "positions": 0, "days": []},
-    {"key": "SAVE", "label": "모으기 · KODEX 200", "kind": "live", "hold": True, "today": 0.0, "cum": 2100.0, "trades": 3, "positions": 1,
+    {"key": "SAVE", "label": "모으기 · KODEX 200", "kind": "live", "hold": True, "running": True, "today": 0.0, "cum": 2100.0, "trades": 3, "positions": 1,
      "pos_text": "3주 · 넣은 돈 174,000원", "days": []},
 ]}
 
@@ -30,7 +30,8 @@ def test_format_groups_live_and_paper_and_counts_last_us_session():
     assert "국내 주식: 오늘 +12,300원 · 보유 1 · 누적 +45,000원 (8회)" in t
     assert "미국 주식: 오늘 -3,200원 · 누적 -1,000원 (2회)" in t          # 새벽에 끝난 미국 장(12/8)이 오늘 몫
     assert "모으기 · KODEX 200: 3주 · 넣은 돈 174,000원 · 평가 손익 +2,100원" in t
-    assert "합계: 오늘 +9,100원 · 누적 +46,100원" in t
+    assert "합계: 오늘 +9,100원 · 누적 +44,000원" in t                    # 장기 모으기 평가 손익은 단타 합계에 넣지 않는다
+    assert t.index("[장기 모으기]") > t.index("[가상 매매]")
     assert "[가상 매매]" in t and "코인 김프 헤지: 오늘 0원 · 아직 거래 없음" in t
 
 
