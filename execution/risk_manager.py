@@ -223,14 +223,22 @@ class RiskManager:
             return 0
         r = self.r
         t = self.tier()
-        budget = min(self.capital * t["weight"], t["max_order"], buying_power * 0.98)
-        qty = math.floor(budget / (price * (1 + r.commission_rate)))
+        caps = {"종목당 비중": self.capital * t["weight"], "1회 주문 한도": t["max_order"], "주문가능 현금": buying_power * 0.98}
+        limit_by = min(caps, key=caps.get)
+        budget = caps[limit_by]
+        unit = price * (1 + r.commission_rate)
+        qty = math.floor(budget / unit)
+        why = f"{limit_by} {budget:,.0f} < 1주 {unit:,.0f}" if qty < 1 else ""
         if t["risk"] > 0 and stop and price > stop:
             risk_qty = math.floor(self.capital * t["risk"] / (price - stop))
+            if risk_qty < 1 and qty >= 1:
+                why = (f"손절폭이 넓음: 1주 손실 {price - stop:,.2f} > 거래당 허용 손실 {self.capital * t['risk']:,.0f}"
+                       f" (운용 금액의 {t['risk'] * 100:.2f}%)")
             qty = min(qty, risk_qty)
         f = self.size_factor * self.event_factor_now() * getattr(self, "vol_factor", 1.0)
         if f < 1.0 and qty > 1:
             qty = max(1, math.floor(qty * f))
+        self.last_size_why = why if qty < 1 else ""      # '진입 수량 0' 이유 (화면·로그)
         return max(0, qty)
 
     def max_affordable_price(self) -> float:

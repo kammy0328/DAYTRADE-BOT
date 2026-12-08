@@ -85,3 +85,35 @@ def test_cost_estimate_when_broker_reports_zero():
     d, est = OrderManager._est(150.0, est, 0.0)
     assert (d, est) == (6.0, 0.0)                           # 나중에 실제 값이 오면 추정분만큼 빼고 차이만
     assert OrderManager._est(30.0, 0.0, 99.0) == (30.0, 0.0)
+
+
+def test_backfill_costs_once(settings, clock):
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        e.interactive = True
+        e.db._exec("""INSERT INTO trades(day, mode, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, gross, costs, net, reason)
+                      VALUES('2026-12-08','live','114800','KODEX 인버스','a','b',761,1261,1254,-5327,0,-5327,'TRAILING_STOP')""")
+        e.db._exec("""INSERT INTO trades(day, mode, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, gross, costs, net, reason)
+                      VALUES('2026-12-08','live','005930','삼성전자','a','b',10,70000,71000,10000,0,10000,'TAKE_PROFIT')""")
+        e.s.regime.inverse_symbols = ["114800"]
+        e._backfill_costs()
+        rows = {r["symbol"]: r for r in e.db._query("SELECT symbol, costs, net FROM trades")}
+        r = e.s.risk
+        inv = 761 * 1261 * r.commission_rate + 761 * 1254 * r.commission_rate          # ETF: 거래세 없음
+        assert abs(rows["114800"]["costs"] - inv) < 1e-6 and abs(rows["114800"]["net"] - (-5327 - inv)) < 1e-6
+        assert rows["005930"]["costs"] > 10 * 71000 * r.sell_tax_rate                    # 주식: 거래세 포함
+        before = rows["005930"]["net"]
+        e._backfill_costs()                                                              # 두 번째는 아무것도 안 함
+        assert e.db._query("SELECT net FROM trades WHERE symbol='005930'")[0]["net"] == before
+    finally:
+        e.db.close()
+
+
+def test_size_zero_reason(settings, clock):
+    from execution.portfolio import Portfolio
+    from execution.risk_manager import RiskManager
+    r = RiskManager(settings, Portfolio(settings), clock)
+    assert r.size(100_000, 99_000, 50_000) == 0 and "주문가능 현금" in r.last_size_why
+    assert r.size(10_000, 9_900, 1e9) > 0 and r.last_size_why == ""

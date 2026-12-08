@@ -431,7 +431,7 @@ def day_blocks(journal_file: Path) -> dict:
         if k == "phase":
             ph = r.get("to") or ""
         if k == "signal":
-            sig += 1
+            sig += 0 if r.get("qty0") else 1            # 수량 0 기록은 같은 신호의 두 번째 줄
             if r.get("block"):
                 b = str(r["block"]).split(":")[0].strip()
                 blk[b] = blk.get(b, 0) + 1

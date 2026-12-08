@@ -429,6 +429,8 @@ class Engine:
         else:
             self.log("info", "업데이트 전 실행 상태를 이어서 자동 매매를 계속합니다")
         self._restore_state()
+        self._guard("실거래 비용 다시 계산", self._backfill_costs)
+        self._guard("페이퍼 상태 점검", self._check_shadow_cash)
         try:
             await self.md.start()
             if self.trading is not self.md:
@@ -522,6 +524,40 @@ class Engine:
         self.db.close()
 
     # ------------------------------------------------------------------ 상태 저장/복원
+    def _backfill_costs(self) -> None:
+        """1.1.71 전 실거래 기록은 토스 체결 알림의 수수료·세금이 0 이라 비용 없이 저장됐다. 한 번만, 요율로 다시 계산한다
+        (페이퍼·리플레이와 같은 기준으로 비교되게). 거래세가 없는 ETF(인버스·지수)는 수수료만."""
+        if self.shadow or not self.interactive or self.db.kv_get(f"cost_fix_v1:{self.market}", False, shared=True):
+            return
+        r = self.s.risk
+        exempt = set(r.tax_exempt) | set(self.s.regime.inverse_symbols or []) | set(self.s.regime.bull_symbols or [])
+        rows = self.db._query("""SELECT id, symbol, qty, entry_price, exit_price, gross FROM trades
+                                 WHERE mode='live' AND ABS(COALESCE(costs,0)) < 1e-9 AND qty > 0""")
+        n = 0
+        for t in rows:
+            q, ep, xp = float(t["qty"]), float(t["entry_price"] or 0), float(t["exit_price"] or 0)
+            if ep <= 0 or xp <= 0:
+                continue
+            tax = 0.0 if t["symbol"] in exempt else r.sell_tax_rate
+            costs = q * ep * r.commission_rate + q * xp * (r.commission_rate + tax)
+            if costs <= 0:
+                continue
+            self.db._exec("UPDATE trades SET costs=?, net=? WHERE id=?", (costs, float(t["gross"] or 0) - costs, t["id"]))
+            n += 1
+        self.db.kv_set(f"cost_fix_v1:{self.market}", True, shared=True)
+        if n:
+            self.log("info", f"예전 실거래 {n}건의 손익에 수수료·세금을 요율로 다시 넣었습니다 (토스 체결 알림이 0 으로 보내던 것)")
+
+    def _check_shadow_cash(self) -> None:
+        """실거래 옆 페이퍼: 보유가 없는데 가상 현금이 정한 금액과 10% 넘게 다르면 바로잡고 알린다 (12-09 같은 섞임 조기 발견)."""
+        if not self.shadow or self.paper is None or self.pf.positions:
+            return
+        cap = float(self.s.risk.capital)
+        if cap > 0 and abs(self.paper.cash - cap) > cap * 0.10:
+            self.log("warn", f"페이퍼 가상 현금이 {fmt_money(self.market, self.paper.cash)}로 정한 금액 "
+                             f"{fmt_money(self.market, cap)}과 달라 맞췄습니다 (보유 없음)", "risk")
+            self.paper.cash = cap
+
     def _kv_day(self) -> str:
         """하루 상태(포지션·가상 현금 등) 저장 키. 실거래 옆 페이퍼는 'sh:' 를 붙여 예전 '페이퍼 모드' 기록과 섞이지 않게
         (12-09: 예전 페이퍼 모드의 가상 현금 50만원을 실거래 옆 페이퍼가 이어받아 1,000만원 대신 50만원으로 돌았음)."""
@@ -1388,7 +1424,11 @@ class Engine:
             stop = float(round_to_tick(sig.stop_hint, "down", sec))     # 인버스 보유: ATR×k 스톱
         qty = self.risk.size(sig.price, stop, bp)
         if qty < 1:
-            self.log("info", f"{name} 진입 수량 0 (자금/리스크 한도)", "signal")
+            why0 = getattr(self.risk, 'last_size_why', '') or '자금/리스크 한도'
+            self.log("info", f"{name} 진입 수량 0: {why0}", "signal")
+            self.journal.write(now, "signal", s=sym, name=name, px=sig.price, why=sig.reason, block=f"수량 0: {why0}",
+                               stop_hint=sig.stop_hint, qty0=True)
+            self._missed_alert(sym, name, sig.price, f"매수 수량 0 ({why0})", feats)
             return
         self._entry_meta[sym] = {**feats, "sig_px": sig.price, "why": sig.reason, "stop": stop, "qty": qty}
         self.log("info", f"{name} 진입 신호 — {sig.reason}, {qty}주, 손절 {fmt_px(sym, stop)}", "signal")
