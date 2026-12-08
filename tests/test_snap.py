@@ -1,0 +1,100 @@
+"""감시 종목 수급·호가 기록, 시장 필터 로그 도배 방지, 기록 분석."""
+import asyncio
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import engine as eng_mod
+from core.clock import KST, Phase
+from tools.daily_review import snap_outcomes
+
+
+class Journal:
+    def __init__(self):
+        self.rows = []
+
+    def write(self, now, kind, **d):
+        self.rows.append({"k": kind, **d})
+
+
+class Clock:
+    def __init__(self):
+        self.m = 1000.0
+
+    def monotonic(self):
+        return self.m
+
+    def now(self):
+        return datetime(2026, 12, 8, 11, 0, tzinfo=KST)
+
+
+def fake_engine(market="KR", flow=True):
+    e = eng_mod.Engine.__new__(eng_mod.Engine)
+    e.market, e.phase, e._flow_at, e._stopping = market, Phase.TRADING, 0.0, False
+    e.clock, e.journal = Clock(), Journal()
+    w = lambda s, blocked="": SimpleNamespace(symbol=s, change=0.05, rvol=3.2, blocked=blocked)  # noqa: E731
+    e.scanner = SimpleNamespace(watch={"A": w("A"), "B": w("B", "RVOL 부족")})
+    e.pf = SimpleNamespace(positions={})
+    e.candles = SimpleNamespace(series={})
+    e.last_price = lambda s: 1000.0
+    calls = []
+
+    async def book(sym):
+        calls.append(sym)
+        return {"ask": 1001.0, "bid": 999.0, "ask_vol": 100, "bid_vol": 300}
+
+    async def flow_get(sym, age):
+        return {"foreigner": 10, "institution": 5, "program": 1, "fi_ratio": 0.08, "prog_ratio": 0.01}
+    e.md = SimpleNamespace(get_orderbook=book)
+    e._flow_ok = lambda: flow
+    e._flow_get = flow_get
+    return e, calls
+
+
+def test_records_flow_and_book_for_whole_watch_list_every_two_minutes():
+    e, calls = fake_engine()
+    asyncio.run(e._flow_refresh())
+    snaps = [r for r in e.journal.rows if r["k"] == "snap"]
+    assert [r["s"] for r in snaps] == ["A", "B"]                 # 차단된 종목도 기록 (나중에 필터 검증용)
+    a = snaps[0]
+    assert a["fi_ratio"] == 0.08 and a["spread_bp"] == 20.0 and a["imb"] == 0.5 and a["px"] == 1000.0
+    asyncio.run(e._flow_refresh())                               # 2분 안에는 다시 조회하지 않음
+    assert calls == ["A", "B"]
+    e.clock.m += eng_mod.SNAP_EVERY_S
+    asyncio.run(e._flow_refresh())
+    assert calls == ["A", "B", "A", "B"]
+
+
+def test_us_records_book_only_and_skips_outside_trading():
+    e, _ = fake_engine("US", flow=False)
+    asyncio.run(e._flow_refresh())
+    snap = [r for r in e.journal.rows if r["k"] == "snap"][0]
+    assert "fi_ratio" not in snap and snap["spread_bp"] == 20.0
+    e2, calls = fake_engine()
+    e2.phase = Phase.CLOSED
+    asyncio.run(e2._flow_refresh())
+    assert calls == [] and e2.journal.rows == []
+
+
+def test_regime_reason_kind_ignores_numbers():
+    k = eng_mod._reason_kind
+    assert k("QQQ -1.65% 급락") == k("QQQ -1.80% 급락") == "QQQ 급락"
+    assert k("SPY 5분봉 20이평 8봉 하회") == k("SPY 5분봉 20이평 21봉 하회") != k("QQQ -1.6% 급락")
+    assert k("") == ""
+
+
+def test_snap_outcomes_groups_forward_returns(tmp_path):
+    (tmp_path / "journal").mkdir()
+    t0 = datetime(2026, 12, 8, 10, 0, tzinfo=KST)
+    rows = [{"t": t0.isoformat(), "k": "snap", "s": "A", "px": 1000.0, "fi_ratio": 0.1, "spread_bp": 5, "imb": 0.5},
+            {"t": t0.isoformat(), "k": "snap", "s": "B", "px": 1000.0, "fi_ratio": -0.1, "spread_bp": 40, "imb": -0.5}]
+    for s, c in (("A", 1010.0), ("B", 990.0)):
+        rows.append({"t": (t0 + timedelta(minutes=31)).isoformat(), "k": "bar", "s": s,
+                     "ts": (t0 + timedelta(minutes=30)).isoformat(), "c": c})
+    (tmp_path / "journal" / "kr_live_2026-12-08.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+    out, lines = {}, []
+    snap_outcomes(tmp_path, out, lines.append)
+    g = out["snaps"]["groups"]
+    assert out["snaps"]["n"] == 2
+    assert g["수급(외인+기관 / 거래량)"]["순매수 5%↑"] == [1, 100.0, 1.0]
+    assert g["호가 차이"]["30bp 초과"] == [1, -100.0, 0.0]

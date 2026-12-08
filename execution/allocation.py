@@ -35,6 +35,12 @@ PLAN_BASKET = [("069500", "KODEX 200", 1 / 3), ("360750", "TIGER 미국S&P500", 
 SWEEP_MIN_KRW = 50_000
 SWEEP_MIN_PCT = 0.05
 VALIDATED = (3_000_000, 30_000_000)        # 백테스트 기준 구간 (원)
+# 총액 기준 운용 금액 계획 (research/stocks/README.md "운용 금액별 리플레이")
+US_MIN, US_BASE, US_MAX = 1_500, 3_000, 21_400   # 미국: 두 종목 나눠 사기 최소 · 기준 구간 시작 · 상한 (달러)
+GROW_SHARE = 0.5          # 바닥을 채우고 남는 돈 중 단타로 키우는 몫 (나머지는 비상금·장기 모으기)
+KR_SHARE = 2 / 3          # 그 몫 중 국내 비중 (같은 기간 리플레이 국내 +8.1% · 미국 +2.0%)
+CAP_CHANGE = 0.15         # 지금 운용 금액과 15% 넘게 다를 때만 제안
+CAP_COOLDOWN_S = 3 * 86400
 FX_URL = "https://query1.finance.yahoo.com/v8/finance/chart/KRW=X?interval=1d&range=2y"
 
 
@@ -144,12 +150,20 @@ class Allocator:
         fxv = self.fx_view(fx_live)
         fx = (fxv or {}).get("now") or fx_live or 0.0
 
-        # 1. 미국 운용 금액 부족 → 환전할지, 언제·어떻게
+        # 0. 총 보유 금액 기준 운용 금액 계획 → 각 엔진의 운용 금액 알림(cap_plan)으로 내려 보낸다
         self._us_need_krw = 0.0
+        plan = self._judge_capital(kr, us, kr_bp, fx)
+        self.cap_plan = plan
+        for e in engines.values():
+            e.cap_plan = (plan or {}).get(e.market)
+            e.cap_target = ((plan or {}).get("targets") or {}).get(e.market)
+
+        # 1. 미국 운용 금액 부족 → 환전할지, 언제·어떻게
         if us is not None:
             f = us.fund_view()
-            if f and f["short"]:
-                out.append(self._judge_fx(us, f, kr_bp, fx, fxv))
+            target = ((plan or {}).get("targets") or {}).get("US")
+            if f and (f["short"] or (target and target > (us.account.get("buying_power") or 0.0) * 1.05)):
+                out.append(self._judge_fx(us, f, kr_bp, fx, fxv, target))
 
         # 2. 장기 모으기 계획: 무엇을 얼마나 살지 프로그램이 정하고, 사용자는 수락·거절만
         sv = getattr(kr, "saver", None) if kr is not None else None
@@ -166,7 +180,8 @@ class Allocator:
                 continue
             out.append({"key": f"cap_{m}_{a['kind']}", "level": "move", "from": "", "to": "",
                         "title": f"{e.prof.label} {a['title']}", "detail": a["why"], "why": [],
-                        "action": {"kind": "cmd", "market": m, "cmd": "set_capital", "arg": a["to"], "label": "적용"}})
+                        "action": ({"kind": "cmd", "market": m, "cmd": "set_capital", "arg": a["to"], "label": "적용"}
+                                   if a.get("to") is not None else None)})
 
         # 4. 성적 부진 경고
         for m, e in engines.items():
@@ -199,8 +214,73 @@ class Allocator:
         self.at = now
         return self.items
 
-    def _judge_fx(self, us, f: dict, kr_bp: float, fx: float, fxv: dict | None) -> dict:
+    def _judge_capital(self, kr, us, kr_bp: float, fx: float) -> dict | None:
+        """총 보유 금액(국내 주문가능 + 미국 주문가능 + 봇 보유 평가액)으로 시장별 운용 금액을 정한다. 실거래일 때만.
+        1) 비상금(50만원 또는 총액의 10%)을 남기고  2) 국내를 검증 구간 바닥(300만원)까지
+        3) 미국은 $1,500(두 종목 나눠 사기 최소)이 될 때만 $3,000 까지  4) 그 위로 남는 돈은 절반만 단타로 키우고
+        (국내 2/3 · 미국 1/3, 검증 상한까지) 나머지는 장기 모으기에 둔다. 최근 성적이 약한 시장은 늘리지 않는다.
+        올리는 제안만 한다 (줄이기는 운용 금액이 주문가능보다 클 때 엔진이 따로 알린다).
+        돈을 옮기거나 환전하지 않는다. 결과는 각 시장 운용 금액 아래 알림으로만 보인다."""
+        if kr is None or kr.mode != "live" or not kr_bp:
+            return None
+        us_on = us is not None and us.mode == "live" and fx > 0
+        us_bp = (us.account.get("buying_power") or 0.0) if us_on else 0.0
+        kr_av = kr._avail_capital(kr_bp)
+        us_av = us._avail_capital(us_bp) if us_on else 0.0
+        total = kr_av + us_av * fx
+        buffer = max(PLAN_BUFFER_MIN, total * PLAN_BUFFER_PCT)
+        usable = max(0.0, total - buffer)
+        kr_t = min(usable, VALIDATED[0])
+        rest = usable - kr_t
+        us_t = 0.0
+        why = [f"총 보유 {_man(total)} (국내 {_man(kr_av)}" + (f" · 미국 ${us_av:,.0f}" if us_on else "") + f") − 비상금 {_man(buffer)}"]
+        if us_on and rest >= US_MIN * fx:
+            us_t = min(rest, US_BASE * fx)
+            rest -= us_t
+        elif us_on:
+            why.append(f"미국은 ${US_MIN:,}부터 두 종목에 나눠 살 수 있어, 그 전에는 국내를 먼저 채웁니다 (미국 페이퍼 권장)")
+        grow = rest * GROW_SHARE
+        k_share = KR_SHARE if us_t > 0 else 1.0
+        kr_t = min(kr_t + grow * k_share, VALIDATED[1])
+        if us_t > 0:
+            us_t = min(us_t + grow * (1 - k_share), US_MAX * fx)
+        if grow > 0:
+            why.append(f"바닥을 채우고 남는 {_man(rest)} 중 절반만 단타로 키우고 나머지는 장기 모으기 몫")
+        out = {"total": total, "buffer": buffer, "why": why, "targets": {}}
+        now = time.time()
+        for e, tgt_krw in ((kr, kr_t), (us, us_t)):
+            if e is None or (e is us and not us_on):
+                continue
+            to = e._round_cap(tgt_krw if e is kr else tgt_krw / fx)
+            cur = float(e.s.risk.capital)
+            ed = edge_of(e)
+            if ed["grade"] == "약함" or ed["slow"]:
+                continue                       # 성적이 약한 시장은 늘리지 않는다
+            if to <= cur:
+                # 줄이는 제안은 하지 않는다 (운용 금액이 주문가능보다 크면 엔진의 '맞추기' 알림이 따로 뜬다)
+                out["targets"][e.market] = cur
+                continue
+            out["targets"][e.market] = to
+            changed = float(e.db.kv_get(f"cap_changed_at:{e.market}", 0, shared=True) or 0)
+            step = max(cur * CAP_CHANGE, 300_000 if e is kr else 200)
+            if to - cur < step or now - changed < CAP_COOLDOWN_S or e.s.risk.capital_max:
+                continue
+            money = (lambda v: f"{v:,.0f}원") if e is kr else (lambda v: f"${v:,.0f}")
+            avail = kr_av if e is kr else us_av
+            res = {"kind": "plan", "to": to, "title": f"운용 금액을 {money(to)}로 올리기 (총액 기준)",
+                   "why": " · ".join(why) + f". 지금 {money(cur)}"}
+            if to > avail * 1.02:
+                need = (to - avail) * (fx if e is us else 1.0)
+                res["to"] = None
+                res["why"] += (f". 미국 주문가능이 ${avail:,.0f}이라 약 {_man(need)}을 달러로 바꾼 뒤 적용할 수 있습니다 (전체 탭 환전 판단)"
+                               if e is us else f". 주문가능이 {money(avail)}이라 입금 후 적용할 수 있습니다")
+            out[e.market] = res
+        return out
+
+    def _judge_fx(self, us, f: dict, kr_bp: float, fx: float, fxv: dict | None, target: float | None = None) -> dict:
         lvl = f["levels"][0] if f["levels"] else None
+        if target:                       # 총액 계획이 정한 미국 목표가 있으면 그 금액까지 채우는 환전으로
+            lvl = {"capital": target, "ok": next((lv["ok"] for lv in reversed(f["levels"]) if lv["capital"] <= target), f["ok"])}
         us_bp = us.account.get("buying_power") or 0.0
         need_usd = max(0.0, lvl["capital"] - us_bp) if lvl else 0.0
         ed = edge_of(us)
@@ -214,7 +294,7 @@ class Allocator:
                     "detail": "미국 단타 최근 성적이 약해 돈을 더 넣을 근거가 부족합니다. 성적이 회복되면 다시 판단합니다.",
                     "why": why + [ed["slow"] or f"최근 손익비 {ed['pf20']} < 1"]}
         krw = need_usd * fx if fx else 0.0
-        self._us_need_krw = krw                 # 장기 계획에서 이 돈은 빼 둔다 (같은 돈을 두 번 쓰지 않게)
+        self._us_need_krw = max(self._us_need_krw, krw)                 # 장기 계획에서 이 돈은 빼 둔다 (같은 돈을 두 번 쓰지 않게)
         if not lvl or not fx or kr_bp < krw * 1.2:
             return {**base, "level": "move", "from": "입금", "title": "미국 운용 금액이 작습니다",
                     "detail": "국내 주문가능도 넉넉하지 않습니다. 토스 앱에서 달러를 채운 뒤 미국 탭 운용 금액을 올리세요.", "why": why}

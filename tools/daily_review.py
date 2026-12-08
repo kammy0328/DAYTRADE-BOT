@@ -221,6 +221,67 @@ def fills_and_flow(folder: Path, out: dict, p=print) -> None:
     out["fills"] = {"slip_bp": slips, "by_flow": {k: [len(v), sum(v)] for k, v in by_flow.items()}, "flow_known": n_known}
 
 
+def snap_outcomes(folder: Path, out: dict, p=print, horizon_min: int = 30) -> None:
+    """2분마다 남긴 감시 종목 수급·호가 기록(snap)과 그 뒤 horizon_min 분 등락을 묶어 본다.
+    수급·호가 필터를 실거래 신호 30건을 기다리지 않고 미리 가늠하는 자료 (매매 판단 아님)."""
+    from bisect import bisect_left
+    from datetime import datetime, timedelta
+    groups: dict[str, dict[str, list]] = {"수급(외인+기관 / 거래량)": {}, "호가 차이": {}, "호가 잔량 쏠림": {}}
+    n_snap = 0
+    for f in sorted((folder / "journal").glob("*.jsonl")):
+        snaps, bars = [], {}
+        for line in f.open(encoding="utf-8", errors="replace"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            k = r.get("k")
+            if k == "snap" and r.get("px"):
+                snaps.append(r)
+            elif k == "bar" and r.get("ts") and r.get("c"):
+                bars.setdefault(r.get("s"), []).append((datetime.fromisoformat(r["ts"]), r["c"]))
+        for v in bars.values():
+            v.sort()
+        for r in snaps:
+            seq = bars.get(r["s"])
+            if not seq:
+                continue
+            t = datetime.fromisoformat(r["t"]) + timedelta(minutes=horizon_min)
+            i = bisect_left(seq, (t, -1e18))
+            if i >= len(seq) or (seq[i][0] - t).total_seconds() > 300:
+                continue
+            ret = (seq[i][1] / r["px"] - 1) * 1e4
+            n_snap += 1
+            fi = r.get("fi_ratio")
+            if fi is not None:
+                b = "순매수 5%↑" if fi > 0.05 else ("순매도 5%↑" if fi < -0.05 else "중립")
+                groups["수급(외인+기관 / 거래량)"].setdefault(b, []).append(ret)
+            sp = r.get("spread_bp")
+            if sp is not None:
+                b = "10bp 미만" if sp < 10 else ("10~30bp" if sp <= 30 else "30bp 초과")
+                groups["호가 차이"].setdefault(b, []).append(ret)
+            im = r.get("imb")
+            if im is not None:
+                b = "매수 잔량 우위" if im > 0.3 else ("매도 잔량 우위" if im < -0.3 else "비슷")
+                groups["호가 잔량 쏠림"].setdefault(b, []).append(ret)
+    if not n_snap:
+        return
+    p(f"\n## 감시 종목 기록 → {horizon_min}분 뒤 등락 (기록 {n_snap}건, 참고용)")
+    res = {}
+    for g, d in groups.items():
+        if not d:
+            continue
+        parts = []
+        for b, v in sorted(d.items()):
+            avg = sum(v) / len(v)
+            up = sum(1 for x in v if x > 0) / len(v)
+            parts.append(f"{b} {len(v)}건 평균 {avg:+.0f}bp 오름 {up:.0%}")
+            res.setdefault(g, {})[b] = [len(v), round(avg, 1), round(up, 3)]
+        p(f"- {g}: " + " · ".join(parts))
+    p("  같은 종목이 여러 번 잡혀 건수가 부풀려져 있다. 쓸 만해 보이면 리플레이로 따로 검증한다")
+    out["snaps"] = {"n": n_snap, "groups": res}
+
+
 def matrix_summary(folder: Path, out: dict, p=print) -> None:
     out["matrix"] = {}
     for f in sorted(folder.glob("wf_matrix_*.json")):
@@ -289,6 +350,7 @@ def main() -> int:
     journal_summary(folder, a.days, out)
     trades_summary(folder, a.days, out)
     fills_and_flow(folder, out)
+    snap_outcomes(folder, out)
     matrix_summary(folder, out)
     coin_summary(folder, out)
     if a.json:

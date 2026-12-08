@@ -38,6 +38,18 @@ from strategy.momentum_breakout import make_strategy
 log = logging.getLogger("engine")
 
 
+
+SNAP_EVERY_S = 120      # 수급·호가 기록 주기 (초)
+SNAP_MAX = 20           # 한 번에 기록할 최대 종목 수
+
+
+def _reason_kind(reason: str) -> str:
+    """시장 필터 잠금 이유의 종류만 (예: "QQQ -1.65% 급락" → "QQQ 급락"). 숫자 변화는 무시."""
+    if not reason:
+        return ""
+    sym = reason.split(" ", 1)[0]
+    return f"{sym} {'급락' if '급락' in reason else '이평'}"
+
 class Engine:
     def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None):
         self.s = settings
@@ -163,6 +175,8 @@ class Engine:
             from backtest.auto_tune import AutoTuner
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
+        self.cap_plan: dict | None = None     # 자금 배분 판단이 정한 총액 기준 운용 금액 제안 (실거래)
+        self.cap_target: float | None = None
         self._tune_wait = ""
         self.others_busy = lambda: False      # Runner 가 '어느 시장이든 장중이면 True' 로 바꿔 끼움
         self._tuned_day: str | None = None
@@ -362,6 +376,7 @@ class Engine:
         if self._stopping:
             return
         self._stopping = True
+        self._cache_index_bars(force=True)       # 종료 직전까지의 지수 분봉도 남긴다
         if self._tune_task and not self._tune_task.done():
             self._tune_task.cancel()            # 자동 판단 계산 중이면 중단 (닫힌 연결·DB 를 건드리지 않게)
         self.log("info", "종료 중: 진입 주문 취소, 상태 저장")
@@ -660,6 +675,10 @@ class Engine:
         f = self.fund_view()
         if slow:
             return None
+        if self.cap_plan:                          # 총액 기준 계획이 있으면 그것이 우선
+            return dict(self.cap_plan)
+        if self.cap_target is not None:            # 계획상 지금 금액이 맞으면 다른 올리기 제안은 하지 않는다
+            return None
         if f and f["short"]:
             half = (f["n"] + 1) // 2
             lvl = next((lv for lv in f["levels"] if lv["ok"] >= half), f["levels"][-1] if f["levels"] else None)
@@ -787,15 +806,41 @@ class Engine:
         return v
 
     async def _flow_refresh(self) -> None:
-        """감시 종목 중 필터를 통과한 상위 6개의 수급을 2분마다 갱신 (화면 표시·기록용)."""
-        if not self._flow_ok() or self.phase not in (Phase.TRADING, Phase.NO_NEW_ENTRY):
+        """감시 종목의 수급(국내)과 최우선 호가를 2분마다 기록한다 (화면 표시 + 나중에 필터를 리플레이로 검증할 자료).
+        매매 판단에는 쓰지 않는다. 주문보다 낮은 우선순위로 조회해 실시간 매매를 방해하지 않는다."""
+        if self.phase not in (Phase.TRADING, Phase.NO_NEW_ENTRY):
             return
         if self.clock.monotonic() < self._flow_at:
             return
-        self._flow_at = self.clock.monotonic() + 120
-        syms = [w.symbol for w in self.scanner.watch.values() if not w.blocked][:6] + list(self.pf.positions)
-        for sym in dict.fromkeys(syms):
-            await self._flow_get(sym, 110)
+        self._flow_at = self.clock.monotonic() + SNAP_EVERY_S
+        items = list(self.scanner.watch.values())
+        syms = [w.symbol for w in items if not w.blocked][:6] + list(self.pf.positions)   # 화면 표시용 (먼저)
+        syms += [w.symbol for w in items]                                                   # 기록용 (감시 전체)
+        book_fn = getattr(self.md, "get_orderbook", None)
+        now = self.clock.now()
+        for sym in list(dict.fromkeys(syms))[:SNAP_MAX]:
+            if self._stopping:
+                return
+            flow = await self._flow_get(sym, 110) if self._flow_ok() else None
+            book = None
+            if book_fn is not None:
+                try:
+                    book = await book_fn(sym)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("호가 기록 실패 %s: %r", sym, e)
+            w = self.scanner.watch.get(sym)
+            rec = {"s": sym, "px": self.last_price(sym), "chg": getattr(w, "change", None), "rvol": getattr(w, "rvol", None),
+                   "block": getattr(w, "blocked", "") or ""}
+            if flow:
+                rec.update({k: flow.get(k) for k in ("foreigner", "institution", "program", "fi_ratio", "prog_ratio")})
+            if book and book.get("ask") and book.get("bid"):
+                mid = (book["ask"] + book["bid"]) / 2
+                av, bv = book.get("ask_vol") or 0, book.get("bid_vol") or 0
+                rec.update({"spread_bp": round((book["ask"] - book["bid"]) / mid * 1e4, 2) if mid else None,
+                            "ask_vol": av, "bid_vol": bv,
+                            "imb": round((bv - av) / (bv + av), 3) if av + bv else None})
+            if flow or book:
+                self.journal.write(now, "snap", **rec)
 
     def _flow_view(self, sym: str) -> dict | None:
         t, v = self._flows.get(sym, (0.0, None))
@@ -1198,13 +1243,39 @@ class Engine:
                 await self.md.set_tick_subscriptions(self.scanner.subscriptions(), market=self.market)
             await asyncio.sleep(self._real(self.s.scanner.interval_s))
 
+    def _cache_index_bars(self, force: bool = False) -> None:
+        """국내 지수 1분봉을 10분마다 분봉 캐시에 쌓는다. 토스는 지수 분봉을 최근분만 주므로,
+        이렇게 모아 두면 자동 판단 리플레이가 ETF 대용 대신 실제 지수 흐름을 쓴다."""
+        if self.market != "KR" or not self.interactive or self.regime.proxy:
+            return
+        now = time.monotonic()
+        if not force and now - getattr(self, "_idx_cached_at", 0.0) < 600:
+            return
+        self._idx_cached_at = now
+        rows = {ix: st.bars1 for ix, st in self.regime.indices.items() if st.bars1}
+        if not rows:
+            return
+        try:
+            from storage.logger_db import LoggerDB
+            db = LoggerDB(self.s.db_path.replace(".sqlite3", "_cache.sqlite3"), "cache")
+            try:
+                for ix, bars in rows.items():
+                    db.cache_candles(f"IDX:{ix}", "1m", [(b["t"].isoformat(), b["o"], b["h"], b["l"], b["c"], b.get("v", 0.0))
+                                                         for b in bars])
+            finally:
+                db.close()
+        except Exception as e:  # noqa: BLE001
+            log.debug("지수 분봉 캐시 실패: %r", e)
+
     async def _regime_step(self) -> None:
         """시장 필터 갱신 + 잠금 변화 처리(인버스 정리) + 인버스 보유 진입. 실거래·백테스트 공용."""
         was = self.regime.lock_reason
         await self.regime.update()
         if self.regime.lock_reason != was:
-            self.log("warn" if self.regime.lock_reason else "info",
-                     f"시장 필터: {self.regime.lock_reason or '해제'}", "regime")
+            # 잠금 이유의 숫자(등락률·봉 수)는 매분 바뀌므로, 잠김·해제나 이유의 종류가 바뀔 때만 기록 (로그 도배 방지)
+            if _reason_kind(self.regime.lock_reason) != _reason_kind(was):
+                self.log("warn" if self.regime.lock_reason else "info",
+                         f"시장 필터: {self.regime.lock_reason or '해제'}", "regime")
             inv = self._inverse()
             if inv and self.regime.lock_reason and not was:
                 self.log("info", f"하락장 대응: 인버스 ETF 감시 시작 ({', '.join(sorted(inv))})", "regime")
@@ -1215,6 +1286,7 @@ class Engine:
                     if not p.exiting:
                         p.exiting = True
                         await self._exit(sym, p.qty, ExitReason.REGIME_EXIT, "시장 회복: 인버스 정리")
+        self._cache_index_bars()
         try:
             await self._inverse_hold_tick()
         except Exception as e:

@@ -27,6 +27,9 @@ class DB:
     def recent_trades(self, limit=20):
         return [{"net": x} for x in self._r[:limit]]
 
+    def kv_get(self, key, default=None, shared=False):
+        return getattr(self, "kv", {}).get(key, default)
+
 
 class Saver:
     def __init__(self, on=False, amount=10000, basket=None):
@@ -58,6 +61,16 @@ class Eng:
     def fund_view(self):
         return self._fund
 
+    def _avail_capital(self, bp):
+        return bp
+
+    def capital_advice(self):              # 실제 엔진처럼: 총액 계획이 있으면 그대로 알림으로
+        return getattr(self, "cap_plan", None)
+
+    def _round_cap(self, v):
+        unit = (100_000 if v >= 1_000_000 else 10_000) if self.market == "KR" else (50 if v >= 500 else 10)
+        return float(int(v // unit) * unit)
+
     async def command(self, cmd, arg=None):
         self.cmds.append((cmd, arg))
         return {"ok": True}
@@ -76,10 +89,57 @@ def _alloc(tmp_path, fx_hist):
 
 
 def test_fx_now_when_below_average_and_small(tmp_path):
-    eng = {"KR": Eng("KR", "live", 500_000, 5_949_777, saver=Saver()), "US": Eng("US", "live", 75.6, 75.6, fund=FUND, fx=1300.0)}
-    it = next(i for i in _alloc(tmp_path, [1350.0] * 260).check(eng) if i["key"] == "us_short")
-    assert it["title"].startswith("지금 환전") and "81만원" in it["title"]          # ($700 - $75.6) × 1,300원
+    eng = {"KR": Eng("KR", "live", 500_000, 20_000_000, saver=Saver()), "US": Eng("US", "live", 75.6, 75.6, fund=FUND, fx=1300.0)}
+    al = _alloc(tmp_path, [1350.0] * 260)
+    it = next(i for i in al.check(eng) if i["key"] == "us_short")
+    us_to = al.cap_plan["targets"]["US"]
+    assert us_to == 4400                                   # 총액 계획이 정한 미국 목표까지 채우는 환전
+    assert it["title"].startswith("지금 환전") and "562만원" in it["title"]   # ($4,400 - $75.6) × 1,300원
     assert any("20일 평균" in w for w in it["why"])
+
+
+def test_capital_plan_fills_kr_floor_first_then_us(tmp_path):
+    kr, us = Eng("KR", "live", 2_000_000, 5_949_777, saver=Saver()), Eng("US", "live", 75.6, 75.6, fund=FUND, fx=1300.0)
+    al = _alloc(tmp_path, [1350.0] * 260)
+    items = al.check({"KR": kr, "US": us})
+    t = al.cap_plan["targets"]
+    assert t["KR"] == 3_000_000                            # 국내 검증 바닥 먼저
+    assert t["US"] == 1850                                 # 남는 돈이 $1,500 이상 → 미국
+    assert kr.cap_plan["to"] == 3_000_000 and "총액 기준" in kr.cap_plan["title"]
+    assert us.cap_plan["to"] is None and "달러로 바꾼 뒤" in us.cap_plan["why"]   # 환전 전엔 적용 버튼 없음
+    assert any(i["key"] == "cap_KR_plan" and i["action"]["arg"] == 3_000_000 for i in items)
+
+
+def test_capital_plan_skips_us_below_minimum_and_weak_markets(tmp_path):
+    kr, us = Eng("KR", "live", 2_000_000, 3_600_000, saver=Saver()), Eng("US", "live", 75.6, 75.6, fund=FUND, fx=1300.0)
+    al = _alloc(tmp_path, [1350.0] * 260)
+    al.check({"KR": kr, "US": us})
+    assert al.cap_plan["targets"]["US"] == 75.6 and us.cap_plan is None and any("$1,500" in w for w in al.cap_plan["why"])
+    small = Eng("KR", "live", 500_000, 500_000, saver=Saver())
+    al.check({"KR": small})
+    assert small.cap_plan is None and al.cap_plan["targets"]["KR"] == 500_000   # 줄이자고 하지 않는다
+    weak = Eng("KR", "live", 2_000_000, 9_000_000, saver=Saver(), n=12, recent=[-5, -3, 2, -4, 1])
+    al.check({"KR": weak})
+    assert weak.cap_plan is None                           # 성적이 약하면 늘리지 않는다
+
+
+def test_capital_plan_waits_after_recent_change_and_small_gaps(tmp_path):
+    kr = Eng("KR", "live", 2_000_000, 5_000_000, saver=Saver())
+    import time as _t
+    kr.db.kv = {"cap_changed_at:KR": _t.time() - 3600}
+    al = _alloc(tmp_path, [1350.0] * 260)
+    al.check({"KR": kr})
+    assert kr.cap_plan is None and kr.cap_target is not None   # 바꾼 지 3일 안이면 올리기 제안 쉼
+    kr2 = Eng("KR", "live", 3_000_000, 3_400_000, saver=Saver())
+    al.check({"KR": kr2})
+    assert kr2.cap_plan is None                                 # 차이가 작으면 제안 안 함
+
+
+def test_capital_plan_only_live(tmp_path):
+    kr = Eng("KR", "paper", 2_000_000, 50_000_000, saver=Saver())
+    al = _alloc(tmp_path, [1350.0] * 260)
+    al.check({"KR": kr})
+    assert al.cap_plan is None and kr.cap_plan is None
 
 
 def test_fx_split_when_above_average(tmp_path):

@@ -34,6 +34,7 @@ class IndexState:
     d_spark: list = field(default_factory=list)
     d_day: str = ""
     spark1: list = field(default_factory=list)   # 오늘 1분봉 종가 (지수 카드 그래프)
+    bars1: list = field(default_factory=list)    # 오늘 1분봉 원본 (리플레이용으로 캐시에 쌓는다)
 
 
 NAMES = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "SPY": "S&P 500", "QQQ": "나스닥 100"}
@@ -96,7 +97,7 @@ class RegimeFilter:
                     pass
                 if st.prev_close:
                     st.pc_day = now.date()
-            if st.prev_close:
+            if st.prev_close and st.price > 0:      # 가격을 아직 못 받았으면 등락률을 계산하지 않는다 (0 → -100% 오판 방지)
                 st.change = st.price / st.prev_close - 1.0
             if need_candles:
                 try:
@@ -118,6 +119,7 @@ class RegimeFilter:
             agg[floor_time(b["t"], 5)] = b["c"]
             ones.append(b["c"])
         st.spark1 = ones[-200:]
+        st.bars1 = [b for b in bars if b["t"].date() == now.date()]
         cur5 = floor_time(now, 5)
         closed = sorted((t, c) for t, c in agg.items() if t < cur5)
         st.has_today = bool(agg)
@@ -148,7 +150,7 @@ class RegimeFilter:
         if not self.r.enabled:
             return ""
         for st in self.indices.values():
-            if st.prev_close and st.change <= self.r.index_drop_lock:
+            if st.prev_close and st.price > 0 and st.change <= self.r.index_drop_lock:
                 return f"{st.symbol} {st.change*100:+.2f}% 급락"
             if st.below_count >= self.r.below_ma_bars:
                 return f"{st.symbol} 5분봉 {self.r.ma_period_5m}이평 {st.below_count}봉 하회"

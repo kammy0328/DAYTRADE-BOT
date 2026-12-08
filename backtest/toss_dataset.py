@@ -18,6 +18,28 @@ from storage.logger_db import LoggerDB
 MARKETS_OF = {"KR": ("KOSPI", "KOSDAQ"), "US": ("NYSE", "NASDAQ", "AMEX")}
 
 
+
+INDEX_PROXY = {"KOSPI": "069500", "KOSDAQ": "229200"}   # KODEX 200 · KODEX 코스닥150
+
+
+def proxy_index_bars(bars: dict, prev_close: dict, ipc: dict, days: list) -> dict[str, list[dict]]:
+    """지수 분봉 대용: 지수 ETF 분봉 × (지수 전일 종가 / ETF 전일 종가). 등락률과 이평 위치가 지수와 거의 같다."""
+    out: dict[str, list[dict]] = {}
+    for ix, etf in INDEX_PROXY.items():
+        rows = []
+        by_day: dict = {}
+        for b in bars.get(etf) or []:
+            by_day.setdefault(b["t"].date(), []).append(b)
+        for d in days:
+            ip, ep = ipc.get((ix, d)), prev_close.get((etf, d))
+            if not ip or not ep:
+                continue
+            k = ip / ep
+            rows += [{"t": b["t"], "o": b["o"] * k, "h": b["h"] * k, "l": b["l"] * k, "c": b["c"] * k, "v": 0.0}
+                     for b in by_day.get(d, [])]
+        out[ix] = rows
+    return out
+
 async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print,
                           cli: TossClient | None = None, include_today: bool = False) -> ReplayDataset:
     """cli 를 넘기면 실행 중인 엔진의 클라이언트를 같이 쓴다 (토큰은 클라이언트당 1개만 유효하므로 새로 만들면 안 됨)."""
@@ -61,7 +83,7 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
             universe[d] = [s for _, s in vals[:top_n]]
         # 하락장 인버스 ETF: 순위(유니버스)에는 넣지 않고 분봉·전일 종가만 받아 둔다
         extra = sorted(set(settings.regime.inverse_symbols or []) | set(settings.regime.bull_symbols or [])
-                       | {"069500"} if market == "KR" else set(settings.regime.inverse_symbols or []))   # 상승장 후보 비교용 지수 ETF 도 받아 둔다
+                       | set(INDEX_PROXY.values()) if market == "KR" else set(settings.regime.inverse_symbols or []))   # 지수 대용·상승장 후보용 ETF
         for s in extra:
             try:
                 rows = await cli.get_daily_candles(s, n_days + 20)
@@ -107,13 +129,29 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         ib, ipc = {}, {}
         if market == "KR":
             for ix in ("KOSPI", "KOSDAQ"):
-                ib[ix] = []          # 지수 분봉은 최근분만 제공 → 시장 필터는 리플레이에서 전일 대비만 사용
                 dd = await cli._request("GET", f"/api/v1/market-indicators/{ix}/candles", "MARKET_INDICATOR_CHART",
                                         params={"interval": "1d", "count": n_days + 5})
                 from broker.toss_client import _candles
                 rows = _candles(dd, tz)
                 for a, b in zip(rows, rows[1:]):
                     ipc[(ix, b["t"].date())] = a["c"]
+            # 토스는 지수 분봉을 최근분만 준다 → 지수 ETF 분봉을 전일 종가 비율로 맞춰 지수 흐름을 만든다
+            # (없으면 리플레이 시장 필터가 지수 가격 0 을 -100% 급락으로 읽어 하루 종일 잠겼다)
+            ib = proxy_index_bars(bars, prev_close, ipc, days)
+            # 앱이 장중에 쌓아 둔 실제 지수 분봉이 있는 날은 그것을 쓴다 (engine._cache_index_bars)
+            oh2, om2 = (int(x) for x in settings.profile.open_hm.split(":"))
+            for ix in ib:
+                real_days = {}
+                for d in days:
+                    start = datetime.combine(d, datetime.min.time(), tzinfo=tz).replace(hour=oh2, minute=om2)
+                    got = db.cached_candles(f"IDX:{ix}", "1m", start.isoformat(), (start + timedelta(minutes=391)).isoformat())
+                    if len(got) >= 300:
+                        real_days[d] = [{"t": datetime.fromisoformat(c["ts"]), "o": c["o"], "h": c["h"], "l": c["l"],
+                                         "c": c["c"], "v": c["v"]} for c in got]
+                if real_days:
+                    ib[ix] = sorted([b for b in ib[ix] if b["t"].date() not in real_days]
+                                    + [b for v in real_days.values() for b in v], key=lambda b: b["t"])
+                progress(f"{ix}: 실제 지수 분봉 {len(real_days)}일 · ETF 대용 {len(days) - len(real_days)}일")
         names = {s: syms.get(s, s) for s in need}
         return ReplayDataset(bars, prev_close, names, universe, ib, ipc)
     finally:
