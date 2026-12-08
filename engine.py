@@ -175,6 +175,7 @@ class Engine:
             from backtest.auto_tune import AutoTuner
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
+        self._snap_task: asyncio.Future | None = None
         self.cap_plan: dict | None = None     # 자금 배분 판단이 정한 총액 기준 운용 금액 제안 (실거래)
         self.cap_target: float | None = None
         self._tune_wait = ""
@@ -377,6 +378,8 @@ class Engine:
             return
         self._stopping = True
         self._cache_index_bars(force=True)       # 종료 직전까지의 지수 분봉도 남긴다
+        if self._snap_task and not self._snap_task.done():
+            self._snap_task.cancel()
         if self._tune_task and not self._tune_task.done():
             self._tune_task.cancel()            # 자동 판단 계산 중이면 중단 (닫힌 연결·DB 를 건드리지 않게)
         self.log("info", "종료 중: 진입 주문 취소, 상태 저장")
@@ -1314,8 +1317,9 @@ class Engine:
                 await self._regime_step()
             if self.saver is not None:
                 await self._guard_async("장기 모으기", self._saver_tick)
-            if self.interactive:
-                await self._guard_async("수급·호가 기록", self._flow_refresh)
+            if self.interactive and (self._snap_task is None or self._snap_task.done()):
+                # 따로 돌린다: 감시 종목 20개 조회가 몇 초 걸려도 시장 필터·청산 감시가 기다리지 않게
+                self._snap_task = asyncio.ensure_future(self._guard_async("수급·호가 기록", self._flow_refresh))
             # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다
             if self.interactive and self.regime.need_display:
                 await self._guard_async("지수 표시", self.regime.refresh_display)

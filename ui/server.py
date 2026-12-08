@@ -159,7 +159,7 @@ class UIServer:
         await self.runner.setup()
         site = web.TCPSite(self.runner, self.host, self.port)
         await site.start()
-        log.info("UI: %s", self.url)
+        log.info("UI: %s", self.url.split("?t=")[0] + ("?t=***" if "?t=" in self.url else ""))   # 접속 토큰은 로그에 남기지 않는다
 
     async def stop(self) -> None:
         if self.runner:
@@ -205,7 +205,8 @@ class UIServer:
     async def update(self, req: web.Request) -> web.Response:
         if self.on_update is None:
             return web.json_response({"available": False})
-        return web.json_response(await self.on_update(req.method == "POST", req.query.get("refresh") == "1"))
+        return web.json_response(await self.on_update(req.method == "POST", req.query.get("refresh") == "1",
+                                                      req.query.get("now") == "1"))
 
     async def market_mode(self, req: web.Request) -> web.Response:
         if not self._auth(req):

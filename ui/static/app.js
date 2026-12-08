@@ -862,16 +862,37 @@
     headers: { "Content-Type": "application/json" }, body: action ? JSON.stringify({ action }) : undefined })
     .then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   (async () => {
-    const w = await win("");
+    let w = {};
+    for (let i = 0; i < 10 && !w.windowed; i++) {          // 창이 뜬 뒤 제목줄을 없애므로 잠깐 기다렸다 확인
+      w = await win("");
+      if (!w.windowed) await new Promise((r) => setTimeout(r, 500));
+    }
     if (!w.windowed || !$("#winctl")) return;
     document.body.classList.add("windowed");
     $("#winctl").hidden = false;
+    const setMax = (m) => { $("#wMax").title = m ? "이전 크기" : "최대화"; document.body.classList.toggle("winmax", !!m); };
+    setMax(w.max);
     $("#wMin").addEventListener("click", () => win("minimize"));
-    $("#wMax").addEventListener("click", () => win("toggle"));
-    $("#wClose").addEventListener("click", () => win("close"));
-    document.addEventListener("dblclick", (e) => {
-      if (e.target.closest && e.target.closest("button, input, a, .row, .mkt")) return;
-      if (e.target.closest && e.target.closest(".pywebview-drag-region")) { window.getSelection && window.getSelection().removeAllRanges(); win("toggle"); }
+    $("#wMax").addEventListener("click", async () => setMax((await win("toggle")).max));
+    $("#wClose").addEventListener("click", async () => { const r = await win("close"); if (r.ask && window.__askClose) window.__askClose(); });
+    // 위쪽 막대 끌기 = Windows 기본 창 이동 (스냅·최대화 해제 포함). 버튼·입력칸 위에서는 끌지 않는다
+    const NOT = "button, input, a, select, textarea, .row, .mkt, .chip, .ver, .gear, .mode";
+    let down = null;
+    document.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || !e.target.closest || e.target.closest(NOT) || !e.target.closest(".drag-region")) return;
+      down = { x: e.screenX, y: e.screenY };
+    });
+    document.addEventListener("mousemove", (e) => {
+      if (!down || !(e.buttons & 1)) { down = null; return; }
+      if (Math.abs(e.screenX - down.x) + Math.abs(e.screenY - down.y) < 4) return;   // 살짝 움직이면 시작 (클릭은 무시)
+      down = null;
+      win("drag");
+    });
+    document.addEventListener("mouseup", () => { down = null; });
+    document.addEventListener("dblclick", async (e) => {
+      if (!e.target.closest || e.target.closest(NOT) || !e.target.closest(".drag-region")) return;
+      window.getSelection && window.getSelection().removeAllRanges();
+      setMax((await win("toggle")).max);
     });
   })();
 
@@ -905,7 +926,9 @@
   $("#btnUpdate").addEventListener("click", async () => {
     await checkUpdate(true);
     const u = UPD || {};
-    $("#updMsg").textContent = "";
+    $("#updMsg").textContent = u.pending ? "보유가 정리되거나 장이 끝나면 자동으로 설치하도록 예약되어 있습니다." : "";
+    $("#updOk").dataset.now = u.pending ? "1" : "";
+    $("#updOk").textContent = u.pending ? "그래도 지금 설치" : "지금 업데이트";
     $("#updOk").hidden = !(u.available && u.installable);
     $("#updNotes").hidden = !(u.available && u.notes);
     $("#updNotes").textContent = u.notes ? `바뀐 점: ${u.notes}` : "";
@@ -923,10 +946,13 @@
   $("#updCancel").addEventListener("click", () => $("#updDialog").close());
   $("#updForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const now = $("#updOk").dataset.now === "1";
     $("#updOk").disabled = true; $("#updMsg").textContent = "설치 파일을 받는 중… (몇십 초 걸릴 수 있습니다)";
-    const r = await fetch(`/api/update?t=${T}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    const r = await fetch(`/api/update?t=${T}${now ? "&now=1" : ""}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
     $("#updOk").disabled = false;
     $("#updMsg").textContent = r.msg || "";
+    // 장중 보유 중이면 '보유 정리 후 자동 설치'로 예약된다. 그래도 지금 설치하려면 한 번 더
+    if (r.pending) { $("#updOk").dataset.now = "1"; $("#updOk").textContent = "그래도 지금 설치"; }
     if (!r.ok) { $("#updOk").hidden = true; checkUpdate(); }
   });
 

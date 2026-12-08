@@ -24,6 +24,7 @@ import logging.handlers
 import signal
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -134,12 +135,62 @@ def dark_titlebar(win, title: str = "") -> None:
         pass
 
 
+
+def _hwnd_of(win, title: str = "") -> int:
+    import ctypes
+    try:
+        return int(win.native.Handle.ToInt64())
+    except Exception:  # noqa: BLE001
+        return ctypes.windll.user32.FindWindowW(None, title) if title else 0
+
+
+def strip_caption(win, title: str = "") -> bool:
+    """Windows: 제목줄(캡션)만 없애고 창 테두리는 남긴다. 화면 위쪽 막대가 제목줄 역할을 하고,
+    가장자리 크기 조절·최대화 크기·Win+화살표 스냅은 Windows 기본 동작 그대로 (완전 프레임리스는 이게 깨졌다)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        hwnd = _hwnd_of(win, title)
+        if not hwnd:
+            return False
+        GWL_STYLE, WS_CAPTION, WS_THICKFRAME = -16, 0x00C00000, 0x00040000
+        WS_MINIMIZEBOX, WS_MAXIMIZEBOX, WS_SYSMENU = 0x00020000, 0x00010000, 0x00080000
+        style = u.GetWindowLongW(hwnd, GWL_STYLE)
+        style = (style & ~WS_CAPTION) | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+        u.SetWindowLongW(hwnd, GWL_STYLE, style)
+        u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)   # NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def native_drag(win, title: str = "") -> None:
+    """위쪽 막대를 끌 때: Windows 기본 창 이동 (스냅, 최대화 상태에서 끌면 원래 크기로 돌아가는 것 포함)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        hwnd = _hwnd_of(win, title)
+        if hwnd:
+            u.ReleaseCapture()
+            u.PostMessageW(hwnd, 0x0112, 0xF012, 0)      # WM_SYSCOMMAND, SC_DRAGMOVE
+    except Exception:  # noqa: BLE001
+        pass
+
 class WindowApi:
     """화면 안 창 조절 버튼 (최소화·최대화·닫기) → pywebview 창 제어."""
 
     def __init__(self):
         self._win = None
+        self._title = ""
         self._max = True         # 실제 창 상태 (pywebview maximized/restored 이벤트로 갱신)
+
+    def drag(self):
+        if self._win:
+            native_drag(self._win, self._title)
 
     def _on_max(self, *_):
         self._max = True
@@ -499,19 +550,47 @@ class Runner:
         return new
 
     async def _update_loop(self) -> None:
+        last = 0.0
         while True:
-            await self.updater.check()
-            if self.updater.available:
-                logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)",
-                                               self.updater.latest.get("version"), self.updater.current)
-            await asyncio.sleep(20 * 60)           # 20분마다 새 버전 확인 (화면에 안내만, 설치는 사용자가 누름)
+            if time.monotonic() - last >= 20 * 60:     # 20분마다 새 버전 확인 (화면에 안내만, 설치는 사용자가 누름)
+                last = time.monotonic()
+                await self.updater.check()
+                if self.updater.available:
+                    logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)",
+                                                   self.updater.latest.get("version"), self.updater.current)
+            # 사용자가 '보유 정리 후 설치'로 예약했으면: 보유가 없거나 장이 끝나면 그때 설치
+            if getattr(self, "_upd_pending", False) and not self._held_in_market():
+                self._upd_pending = False
+                logging.getLogger("main").info("예약한 업데이트를 설치합니다 (보유 없음 또는 장 마감)")
+                await self.handle_update(True, now=True)
+            await asyncio.sleep(30)
 
-    async def handle_update(self, apply: bool, refresh: bool = False) -> dict:
+    def _held_in_market(self) -> int:
+        """장중에 실제로 들고 있는 종목 수 (업데이트 재시작 동안 손절 감시가 멈추면 안 되는 경우)."""
+        n = 0
+        for e in (getattr(self, "engines", {}) or {}).values():
+            try:
+                if e.mode == "live" and e.pf.positions and e._is_market_hours():
+                    n += len(e.pf.positions)
+            except Exception:  # noqa: BLE001
+                pass
+        return n
+
+    async def handle_update(self, apply: bool, refresh: bool = False, now: bool = False) -> dict:
         u = self.updater
         if not apply:
             if refresh:
                 await u.check()
-            return u.status()
+            return {**u.status(), "pending": bool(getattr(self, "_upd_pending", False))}
+        held = self._held_in_market()
+        if held and not now:
+            await u.check()
+            if u.available and u.installable:
+                self._upd_pending = True
+                return {**u.status(), "ok": True, "pending": True,
+                        "msg": f"장중 실제 보유 {held}종목이 있어 바로 설치하면 1~2분 동안 손절 감시가 멈춥니다. "
+                               "보유가 정리되거나 장이 끝나면 자동으로 설치합니다."}
+        self._upd_pending = False
         await u.check()                      # 누르는 순간 다시 확인 (예전 확인 결과로 판단하지 않게)
         if not u.available:
             latest = (u.latest or {}).get("version", "?")
@@ -583,7 +662,11 @@ class Runner:
             elif action == "toggle":
                 api.toggle_maximize()
             elif action == "close":
+                if not getattr(self, "_allow_close", False) and self._busy_for_close():
+                    return {"windowed": True, "max": api._max, "ask": True}   # 매매 중이면 화면의 닫기 확인창으로
                 api.close()
+            elif action == "drag":
+                api.drag()
         except Exception as e:  # noqa: BLE001
             return {"windowed": True, "max": api._max, "error": repr(e)}
         return {"windowed": True, "max": api._max}
@@ -781,7 +864,16 @@ class Runner:
             # 검은색으로 칠해서 화면과 한 덩어리로 보이게 한다
             win = webview.create_window(title, url, width=1480, height=920, min_size=(1100, 720),
                                         background_color="#000000", text_select=True, maximized=True)
-            win.events.shown += lambda: dark_titlebar(win, title)
+            api = WindowApi()
+            api._win, api._title = win, title
+            win.events.maximized += api._on_max
+            win.events.restored += api._on_restore
+
+            def _shown():
+                dark_titlebar(win, title)
+                if strip_caption(win, title):        # 제목줄 없이 화면 위쪽 막대 + 창 버튼으로
+                    self._winapi = api
+            win.events.shown += _shown
             win.events.closing += self._on_closing      # 매매 중이면 바로 닫지 않고 확인창
             win.events.closed += self.request_stop
             self._win = win
