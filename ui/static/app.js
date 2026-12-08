@@ -1693,6 +1693,7 @@
     try {
       const seen = JSON.parse(localStorage.getItem("dtb.alSeen") || "{}");
       for (const k of JSON.parse(t.dataset.keys || "[]")) seen[k] = Date.now();
+      for (const k of Object.keys(seen)) if (Date.now() - seen[k] > 30 * 86400e3) delete seen[k];   // 30일 지난 기록은 정리
       localStorage.setItem("dtb.alSeen", JSON.stringify(seen));
     } catch (e) { /* 저장 못 해도 동작 */ }
     t.classList.remove("in"); setTimeout(() => { t.hidden = true; }, 300);

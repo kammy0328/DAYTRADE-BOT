@@ -38,6 +38,9 @@ def _clean(v):
     return v
 
 
+JOURNAL_KEEP_DAYS = 120
+
+
 class Journal:
     def __init__(self, base: Path, market: str, mode: str, tz, enabled: bool = True):
         self.base = Path(base)
@@ -55,7 +58,20 @@ class Journal:
             self.base.mkdir(parents=True, exist_ok=True)
             self._fh = open(self.base / f"{self.market.lower()}_{self.mode}_{day}.jsonl", "a", encoding="utf-8")
             self._day = day
+            self._prune(day)
         return self._fh
+
+    def _prune(self, day: str, keep_days: int = JOURNAL_KEEP_DAYS) -> None:
+        """이 시장·모드의 오래된 일지 파일을 지운다 (매일 점검·재료 검증은 최근 몇 달만 쓴다)."""
+        from datetime import date, timedelta
+        try:
+            cutoff = (date.fromisoformat(day) - timedelta(days=keep_days)).isoformat()
+            for f in self.base.glob(f"{self.market.lower()}_{self.mode}_*.jsonl"):
+                d = f.stem.rsplit("_", 1)[-1]
+                if len(d) == 10 and d < cutoff:
+                    f.unlink()
+        except OSError:
+            pass
 
     def write(self, now: datetime, kind: str, **data) -> None:
         if not self.enabled:

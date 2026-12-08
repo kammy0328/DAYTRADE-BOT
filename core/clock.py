@@ -99,6 +99,7 @@ class MarketSchedule:
         self.open_t: time = settings.t("market_open")
         self.auction_t: time = settings.t("closing_auction")
         self.close_t: time = settings.t("market_close")
+        self.base_close: time = self.close_t
         self.calendar_note = ""
 
     def apply_calendar(self, regular: dict | None) -> None:
@@ -125,6 +126,14 @@ class MarketSchedule:
             return
         self.open_t, self.close_t, self.auction_t = o, c, a
 
+    def _end(self, base: time) -> time:
+        """장 끝 쪽 시각(진입 마감·청산 시작): 개장 기준으로 민 시각과, 폐장 기준(폐장 몇 분 전)으로 당긴 시각 중 이른 쪽.
+        조기 폐장(예: 미국 12/24 13:00)에도 마감 전에 청산하도록. 예전엔 개장 기준으로만 밀어서 장이 닫힌 뒤에도 '매매 중'이었다."""
+        by_open = self._shift(base)
+        before_close = datetime.combine(date.today(), self.base_close) - datetime.combine(date.today(), base)
+        by_close = (datetime.combine(date.today(), self.close_t) - before_close).time()
+        return min(by_open, by_close)
+
     def _shift(self, base: time) -> time:
         """설정 시각은 기본 개장 시각 기준. 개장 시각이 바뀌면 같은 만큼 민다."""
         delta = (datetime.combine(date.today(), self.open_t) - datetime.combine(date.today(), self.base_open))
@@ -142,9 +151,9 @@ class MarketSchedule:
             return Phase.PREOPEN
         if t < self._shift(s.t("no_entry_until")):
             return Phase.OPENING
-        if t < self._shift(s.t("entry_cutoff")):
+        if t < self._end(s.t("entry_cutoff")):
             return Phase.TRADING
-        if t < self._shift(s.t("liquidation_start")):
+        if t < self._end(s.t("liquidation_start")):
             return Phase.NO_NEW_ENTRY
         if t < self.auction_t:
             return Phase.LIQUIDATION
@@ -169,4 +178,5 @@ class MarketSchedule:
 
     def at(self, now: datetime, key: str) -> datetime:
         now = now.astimezone(self.tz)
-        return datetime.combine(now.date(), self._shift(self.s.t(key)), tzinfo=self.tz)
+        t = self._end(self.s.t(key)) if key in ("entry_cutoff", "liquidation_start", "liquidation_deadline") else self._shift(self.s.t(key))
+        return datetime.combine(now.date(), t, tzinfo=self.tz)

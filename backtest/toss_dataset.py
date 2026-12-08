@@ -153,6 +153,12 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                                     + [b for v in real_days.values() for b in v], key=lambda b: b["t"])
                 progress(f"{ix}: 실제 지수 분봉 {len(real_days)}일 · ETF 대용 {len(days) - len(real_days)}일")
         names = {s: syms.get(s, s) for s in need}
+        try:
+            gone = db.prune_candles(130)          # 캐시가 끝없이 커지지 않게 (12-08: 하루에 약 300MB 늘었음)
+            if gone:
+                progress(f"오래된 분봉 캐시 {gone:,}줄 정리")
+        except Exception:  # noqa: BLE001
+            pass
         return ReplayDataset(bars, prev_close, names, universe, ib, ipc)
     finally:
         db.close()

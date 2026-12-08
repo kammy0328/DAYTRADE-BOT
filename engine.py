@@ -935,10 +935,10 @@ class Engine:
             cap += f". 제안: {a['title']}"
         lines.append({"k": "자금", "t": cap + "."})
         # 다음
-        sch = self.s.schedule
         nx = sit["todo"]
         if self.phase == Phase.TRADING:
-            nx += f". {sch.entry_cutoff} 신규 매수 마감, {sch.liquidation_start} 부터 보유 정리"
+            cut, liq = self.schedule.at(now, "entry_cutoff"), self.schedule.at(now, "liquidation_start")
+            nx += f". {cut:%H:%M} 신규 매수 마감, {liq:%H:%M} 부터 보유 정리" + (" (오늘은 일찍 닫는 날)" if self.schedule.close_t < self.schedule.base_close else "")
         lines.append({"k": "다음", "t": nx + "."})
         # 주의
         warn = []

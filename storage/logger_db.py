@@ -190,6 +190,14 @@ class LoggerDB:
                 "INSERT OR REPLACE INTO candles_cache(symbol,interval,ts,o,h,l,c,v) VALUES(?,?,?,?,?,?,?,?)",
                 [(symbol, interval, *r) for r in rows])
 
+    def prune_candles(self, keep_days: int = 130) -> int:
+        """오래된 분봉 캐시를 지운다 (자동 판단은 최근 60거래일만 쓴다). 일봉은 작아서 그대로 둔다. 지운 줄 수."""
+        from datetime import datetime, timedelta
+        cutoff = (datetime.now() - timedelta(days=keep_days)).date().isoformat()
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM candles_cache WHERE interval='1m' AND ts < ?", (cutoff,))
+            return cur.rowcount or 0
+
     def cached_candles(self, symbol: str, interval: str, start_iso: str, end_iso: str) -> list[dict]:
         return self._query("""SELECT ts,o,h,l,c,v FROM candles_cache WHERE symbol=? AND interval=? AND ts>=? AND ts<?
                               ORDER BY ts""", (symbol, interval, start_iso, end_iso))
