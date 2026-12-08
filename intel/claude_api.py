@@ -145,7 +145,9 @@ class Claude:
                         usage = data.get("usage") or {}
                         self._add_usage(model, int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), purpose)
                         self.last_error = ""
-                        return "".join(c.get("text", "") for c in data.get("content") or [] if c.get("type") == "text").strip()
+                        self.last_stop = data.get("stop_reason") or ""          # "max_tokens" 면 답이 잘림
+                        # 끝 공백만 뗀다 (이어 받은 답의 앞 공백은 문장을 잇는 데 필요)
+                        return "".join(c.get("text", "") for c in data.get("content") or [] if c.get("type") == "text").rstrip()
                     err = (data.get("error") or {}).get("message") if isinstance(data, dict) else ""
                     self.last_error = f"HTTP {r.status}: {err or ''}"[:160]
                     if r.status in (429, 500, 502, 503, 529) and attempt < 2:

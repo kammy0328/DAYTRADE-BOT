@@ -161,3 +161,21 @@ def test_is_busy_uses_clock_not_stale_phase(settings, clock):
         assert e._is_busy()
     finally:
         e.db.close()
+
+
+async def test_asker_continues_when_cut():
+    from intel.ask import Asker
+    calls = []
+
+    class C:
+        last_error, daily_usd, last_stop = "", 1.0, ""
+
+        async def ask_text(self, system, messages, model, max_tokens, purpose):
+            calls.append(messages)
+            self.last_stop = "max_tokens" if len(calls) == 1 else "end_turn"
+            return "앞부분 " if len(calls) == 1 else " 뒷부분."
+
+        def usage(self):
+            return {"usd": 0.0}
+    r = await Asker().ask(C(), "왜 안 사?", "{}")
+    assert r["answer"] == "앞부분 뒷부분." and calls[1][-1] == {"role": "assistant", "content": "앞부분"}

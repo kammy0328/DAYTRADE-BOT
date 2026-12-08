@@ -23,6 +23,7 @@ SYSTEM = """너는 사용자의 토스증권 단타 자동매매 프로그램 �
 - 너는 주문을 내거나 설정을 바꿀 수 없다."""
 
 MAX_CTX = 16_000
+MAX_TOKENS = 2_000                # 한국어는 토큰을 많이 써서 900 이면 잘렸다
 _SECRET = re.compile(r"(api[_-]?key|secret|token|password|vault|chat_id|account_seq|accountNo)", re.I)
 
 
@@ -67,6 +68,12 @@ def engine_state(e, data_dir: Path) -> dict:
         "자동 매매": "정지" if r.get("manual_pause") else "켜짐",
         "오늘 전략": (s.get("auto") or {}).get("label"), "전략 계산 상태": (s.get("auto") or {}).get("status"),
         "신규 진입 마감(현지)": s.get("entry_until"),
+        "매수 조건 기준": {"거래량 배수(RVOL) 최소": e.s.scanner.min_rvol,
+                       "당일 등락률 범위": [e.s.scanner.change_min, e.s.scanner.change_max],
+                       "추격 금지 등락률": e.s.scanner.overheat_block,
+                       "시장 필터: 5분봉 20이평 아래 연속 봉수": e.s.regime.below_ma_bars,
+                       "시장 필터: 지수 급락 잠금": e.s.regime.index_drop_lock,
+                       "호가 차이 최대": e.s.execution.max_spread_pct},
         "운용 금액": r.get("capital"), "주문가능": (s.get("account") or {}).get("buying_power"),
         "위험 관리": {k: r.get(k) for k in ("slow_reason", "safe_mode", "auto_hold", "event_reason", "vol_reason",
                                          "daily_pnl", "max_positions", "kill") if r.get(k) not in (None, "", False, 0)},
@@ -128,9 +135,18 @@ class Asker:
         for h in self.history[-6:]:
             msgs += [{"role": "user", "content": h["q"]}, {"role": "assistant", "content": h["a"]}]
         msgs.append({"role": "user", "content": f"지금 상태 (JSON):\n{context}\n\n질문: {q}"})
-        ans = await claude.ask_text(SYSTEM, msgs, MODEL_SMART, 900, "ask")
+        ans = await claude.ask_text(SYSTEM, msgs, MODEL_SMART, MAX_TOKENS, "ask")
+        ans = (ans or "").lstrip() or None
         if not ans:
             return {"ok": False, "msg": claude.last_error or "답을 받지 못했습니다"}
+        if getattr(claude, "last_stop", "") == "max_tokens":
+            # 12-09: 한국어 답이 900토큰에서 문장 중간에 잘렸다 → 한 번 이어서 받는다
+            ans = ans.rstrip()                    # 이어 받기(assistant 미리 채우기)는 끝 공백이 있으면 거절됨
+            more = await claude.ask_text(SYSTEM, msgs + [{"role": "assistant", "content": ans}], MODEL_SMART, MAX_TOKENS, "ask")
+            if more:
+                ans = ans + more
+            if getattr(claude, "last_stop", "") == "max_tokens":
+                ans += "\n\n(답이 길어 여기서 끊겼습니다. '이어서'라고 보내면 계속 답합니다)"
         self.history = (self.history + [{"q": q, "a": ans}])[-6:]
         u = claude.usage()
         return {"ok": True, "answer": ans, "usage": {"spent_usd": u.get("usd", 0.0), "limit_usd": claude.daily_usd}}
