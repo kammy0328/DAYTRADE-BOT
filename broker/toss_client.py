@@ -101,6 +101,8 @@ class TossClient(MarketDataClient, TradingClient):
         self.on_alert: Callable[[str, str], None] | None = None
         self._handlers: dict[str, dict] = {}   # 시장별 콜백 (국내·미국 엔진이 클라이언트 하나를 공유)
         self._followers: dict[str, dict] = {}  # 실거래 옆 페이퍼 엔진: 같은 연결로 시세만 받는다 (주문·잔고 이벤트 없음)
+        self.err_counts: dict[str, int] = {}   # API 오류 (코드별, 데이터 품질 기록용. 기록할 때 비운다)
+        self.retry_429 = 0                     # 한도 초과로 기다린 횟수
         self._market_hours_fns: list[Callable[[], bool]] = []
 
     def register(self, market: str, *, on_tick=None, on_order_update=None, on_conditional_update=None,
@@ -277,6 +279,7 @@ class TossClient(MarketDataClient, TradingClient):
                     code = err.get("code", "unknown") if isinstance(err, dict) else str(err)
                     msg = err.get("message", "") if isinstance(err, dict) else ""
                     if r.status == 429 and attempt <= retries:
+                        self.retry_429 += 1
                         ra = _f(r.headers.get("Retry-After"), 1.0)
                         self.limiter.penalize(group, ra)
                         await asyncio.sleep(ra * (2 ** (attempt - 1)) + random.random() * 0.2)
@@ -291,11 +294,14 @@ class TossClient(MarketDataClient, TradingClient):
                     if r.status >= 500 and idempotent and attempt <= retries:
                         await asyncio.sleep(0.5 * 2 ** (attempt - 1))
                         continue
+                    k = f"{r.status} {code}"
+                    self.err_counts[k] = self.err_counts.get(k, 0) + 1
                     raise BrokerError(r.status, code, msg, err.get("data") if isinstance(err, dict) else None)
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 if idempotent and attempt <= retries:
                     await asyncio.sleep(0.4 * 2 ** (attempt - 1))
                     continue
+                self.err_counts["network"] = self.err_counts.get("network", 0) + 1
                 raise BrokerError(0, "network", repr(e)) from e
 
     def _observe_date(self, headers) -> None:

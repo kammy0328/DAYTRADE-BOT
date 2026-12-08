@@ -31,11 +31,12 @@ MIN_DAYS = 20          # 이만큼 쌓이기 전에는 기본 전략 유지
 SWITCH_MARGIN = 0.01
 BROKEN = -0.03         # 기본 전략이 이 이하 + 모든 후보 손실 → 관망
 KEEP_DAYS = 40
-MATRIX_VERSION = 7     # 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
+MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
 # v2: 1.1.17~1.1.20 은 리플레이 엔진이 '정지' 상태로 시작해 거래 0회로 기록됨 → 다시 계산
 
 LABELS = {
     "mom_base": "모멘텀 돌파 (기본)",
+    "ev_off": "기본 · 경제 일정 규칙 끔",
     "mom_classic": "모멘텀 돌파 (예전 기본값)",
     "mom_classic_exit": "모멘텀 돌파 (일반 청산)",
     "mom_staged": "모멘텀 돌파 + 단계별 청산",
@@ -128,6 +129,9 @@ def calibrate_from_paper(market: str, db, day: str) -> dict | None:
             "penalty_ticks": cal["penalty_ticks"], "changed": cal["penalty_ticks"] != used}
 
 
+CHALLENGER_SKIP = {"ev_off"}   # 규칙 검증용 후보는 리플레이로만 비교 (후보 페이퍼 자리는 다른 전략에)
+
+
 def challenger(market: str) -> dict | None:
     """후보 전략 페이퍼에 쓸 전략: 자동 판단 성적표에서 지금 쓰는 전략을 뺀 최근 성적 1등.
     리플레이(과거 시세 재생)로만 보던 후보를 실시간 시세로 지금 전략과 나란히 돌려 본다. 표가 없으면 None."""
@@ -147,7 +151,7 @@ def challenger(market: str) -> dict | None:
         return None
     best, score = None, float("-inf")
     for name, row in mat.items():
-        if name == act or name not in cands:
+        if name == act or name not in cands or name in CHALLENGER_SKIP:
             continue
         v = sum(row.get(d, 0.0) for d in days)
         if v > score:

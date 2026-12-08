@@ -200,6 +200,7 @@ class RiskSettings:
     perf_slow_days: int = 5
     perf_slow_pct: float = 0.015
     perf_slow_factor: float = 0.5
+    event_rules: bool = True          # 경제 일정(CPI·고용·FOMC·금통위·동시만기) 날 수량 절반 등 (자동 판단 표에서 끔과 비교)
     max_positions: int = 2
     max_weight: float = 0.4           # 종목당 최대 비중
     max_order_krw: int = 5_000_000    # 종목당 최대 투입금 (원)

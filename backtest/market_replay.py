@@ -207,6 +207,7 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
     eng = Engine(settings, clock, md=md, trading=paper)
     eng.trading.on_order_update = eng.om.on_broker_update
     eng.schedule.apply_calendar(await md.get_market_calendar())
+    eng._apply_events()                        # 경제 일정 규칙도 실전과 같게 (끈 후보와 비교해 검증)
     end = until or open_dt + timedelta(minutes=391)
     m = start
     while m <= end:

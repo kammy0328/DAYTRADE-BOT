@@ -153,6 +153,11 @@ def format_summary(ov: dict, now: datetime) -> str:
             fx = " (환율 확인 중)" if r.get("fx_missing") else ""
             lines.append(f"{r['label']}: 오늘 {_won(td)}{hold} · {cum}{fx}")
         lines.append(f"합계: 오늘 {_won(tot[kind][0])} · 누적 {_won(tot[kind][1])}")
+    dq = [d for d in (ov.get("dq") or []) if d.get("flags") and d.get("day") in (today, (now - timedelta(days=1)).date().isoformat())]
+    if dq:
+        lines.append("\n[데이터 품질]")
+        for d in dq:
+            lines.append(f"{'국내' if d['market'] == 'KR' else '미국'} {d['day'][5:]}: " + " · ".join(d["flags"]))
     hold = [r for r in ov.get("rows", []) if r.get("hold") and (r.get("running") or r.get("positions"))]
     if hold:
         lines.append("\n[장기 모으기]")

@@ -66,6 +66,8 @@ def candidates(market: str) -> dict[str, dict]:
     from backtest import ai_candidates
     return {**_BASE_CANDIDATES, **extra,
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning},
+            # 경제 일정 규칙(수량 절반·FOMC 전 정리)을 끈 기본 전략: 일정 있는 날만 결과가 달라져 규칙 검증용
+            "ev_off": {"risk.event_rules": False},
             **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
 
 

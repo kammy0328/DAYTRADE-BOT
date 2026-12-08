@@ -188,8 +188,11 @@
       <div class="tt-rows" id="ttRows"></div><p class="muted tt-note">최근 60거래일 · 수익률은 거래 금액 대비 (현지 시각)</p></section>
     <section class="panel" aria-label="자동 제외 종목"><div class="panel-head"><h2>자주 진 종목 (자동 제외)</h2><span class="muted">최근 20거래일 3회 이상 · 승률 1/3 이하 · 합 -2% 이하 → 2주</span></div>
       <ul class="ab-list" id="abList"></ul></section>
-    <section class="panel" aria-label="미국 경제 일정"><div class="panel-head"><h2>미국 경제 일정</h2><span class="muted">CPI·고용·FOMC 날은 매수 수량 절반, FOMC 는 13:30 ET 부터 신규 매수 없음·13:50 정리</span></div>
-      <ul class="ev-list" id="evList"></ul></section>
+    <section class="panel" aria-label="경제 일정"><div class="panel-head"><h2>경제 일정</h2><span class="muted">굵은 날은 매수 수량 절반 · FOMC 는 13:30 ET 부터 신규 매수 없음·13:50 정리</span></div>
+      <div class="ev-check" id="evCheck"></div><ul class="ev-list" id="evList"></ul></section>
+    <section class="panel dq" aria-label="시세 데이터 품질"><div class="panel-head"><h2>시세 데이터 품질</h2><span class="muted">장 마감 뒤 하루 한 번 · 페이퍼와 실거래 차이가 크면 이 날부터 의심</span></div>
+      <div class="dq-head"><span>날짜</span><span>시장</span><span>시세 끊김</span><span>재연결</span><span>빈 1분봉 (실·페)</span><span>API 오류</span><span>시계</span></div>
+      <div class="dq-rows" id="dqRows"></div></section>
   </div>
   <div class="dash-low">
     <section class="panel"><div class="panel-head"><h2>백테스트로 본 전략별 성적</h2><span class="muted">과거 기록이며 앞으로의 수익을 보장하지 않습니다</span></div>

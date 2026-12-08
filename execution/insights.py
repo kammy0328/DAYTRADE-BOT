@@ -274,3 +274,38 @@ def losing_symbols(db) -> dict[str, dict]:
         a["ret"] += _ret(r)
     return {s: a for s, a in agg.items()
             if a["n"] >= BLOCK_MIN_TRADES and a["win"] / a["n"] <= BLOCK_MAX_WINRATE and a["ret"] <= BLOCK_MAX_RET}
+
+
+# ---------------------------------------------------------------------- 시세 데이터 품질
+def bar_gaps(journal_file: Path, trades: list[dict]) -> dict:
+    """보유 중(매수 10분 전 ~ 매도)에 1분봉이 빈 분 수. 보유 종목은 거래가 많아 빈칸이면 시세가 끊겼을 가능성이 크다."""
+    want: dict[str, list] = {}
+    for t in trades:
+        a, b = _t(t.get("entry_time")), _t(t.get("exit_time"))
+        if a and b and b > a:
+            want.setdefault(t["symbol"], []).append((a - 600, b))
+    if not want:
+        return {"checked": 0, "missing": 0, "symbols": []}
+    seen: dict[str, set] = {}
+    for r in _journal(journal_file):
+        if r.get("k") == "bar" and r.get("s") in want and r.get("ts"):
+            t = _t(r["ts"])
+            if t is not None:
+                seen.setdefault(r["s"], set()).add(int(t // 60))
+    checked = missing = 0
+    bad = []
+    for sym, wins in want.items():
+        mins = set()
+        for a, b in wins:
+            mins |= set(range(int(a // 60) + 1, int(b // 60)))
+        have = seen.get(sym, set())
+        if not have:
+            continue                         # 그 종목 분봉을 일지에 안 남긴 경우 (판단 불가)
+        lo, hi = min(have), max(have)
+        mins = {m for m in mins if lo <= m <= hi}
+        miss = len(mins - have)
+        checked += len(mins)
+        missing += miss
+        if miss:
+            bad.append({"symbol": sym, "missing": miss})
+    return {"checked": checked, "missing": missing, "symbols": sorted(bad, key=lambda x: -x["missing"])[:5]}

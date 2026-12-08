@@ -2162,7 +2162,7 @@
     const v = (t || {})[ttMarket];
     const cell = (c) => (!c ? "<span>-</span>" : `<span>${c.n}회 · ${Math.round(c.win * 100)}% · <b class="${cls(c.avg)}">${pct(c.avg)}</b>`
       + `<i style="width:${Math.min(60, Math.abs(c.sum) * 1500)}px;background:${c.sum >= 0 ? "#ff5c5c" : "#4f8cff"}"></i></span>`);
-    const rows = v ? [...(v.hours || []), { k: "—" }, ...(v.weekdays || [])] : [];
+    const rows = v && ((v.hours || []).length || (v.weekdays || []).length) ? [...(v.hours || []), { k: "—" }, ...(v.weekdays || [])] : [];
     $("#ttRows").innerHTML = rows.length ? rows.map((r) => r.k === "—" ? '<div class="tt-row muted"><span>요일</span></div>'
       : `<div class="tt-row"><span>${r.k}</span>${cell(r.live)}${cell(r.paper)}</div>`).join("") : '<p class="empty">거래가 쌓이면 시각별로 나눠 봅니다</p>';
   }
@@ -2180,14 +2180,39 @@
     toast(r.ok ? "자동 제외를 풀었습니다 (이번 기간 동안)" : r.msg, !r.ok);
     setTimeout(pollDash, 500);
   });
-  function renderEvents(ev) {
-    const list = [];
-    if (ev && ev.today && (ev.today.names || []).length) list.push({ day: ev.today.day, names: ev.today.names, today: true });
-    (ev && ev.upcoming || []).forEach((u) => list.push(u));
-    const stale = ev && ev.today && ev.today.stale;
-    $("#evList").innerHTML = (stale ? '<li class="down">경제 일정표가 끝났습니다. 업데이트가 필요합니다</li>' : "")
-      + (list.length ? list.map((u) => `<li><span>${u.day.slice(5).replace("-", "/")}${u.today ? " (오늘)" : ""}</span><span>${u.names.map(escapeHtml).join(" · ")}</span></li>`).join("")
+  function renderEvents(evs) {
+    const list = [], checks = [];
+    let stale = false;
+    Object.entries(evs || {}).forEach(([m, ev]) => {
+      if (!ev) return;
+      const t = ev.today;
+      if (t && (t.names || []).length) list.push({ m, day: t.day, names: t.names, big: t.size_factor < 1, today: true, off: t.rules_on === false });
+      (ev.upcoming || []).forEach((u) => list.push({ m, ...u }));
+      if (t && t.stale) stale = true;
+      const c = ev.check;
+      if (c) checks.push(`${mkLabel(m)} 리플레이 검증: 일정 있는 ${c.days}일 · 규칙 켬 <b class="${cls(c.on)}">${pct(c.on)}</b> vs 끔 <b class="${cls(c.off)}">${pct(c.off)}</b> → ${escapeHtml(c.verdict)}`);
+    });
+    list.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.m.localeCompare(b.m)));
+    $("#evCheck").innerHTML = checks.map((x) => `<span>${x}</span>`).join("") || '<span class="muted">자동 판단 표가 다시 계산되면 규칙 켬·끔을 같은 날들로 비교합니다</span>';
+    $("#evList").innerHTML = (stale ? '<li class="down">경제 일정표가 끝났습니다. 자동 갱신이 안 되면 업데이트가 필요합니다</li>' : "")
+      + (list.length ? list.map((u) => `<li class="${u.big ? "big" : ""}"><span>${u.day.slice(5).replace("-", "/")}${u.today ? " 오늘" : ""}</span><span>${mkLabel(u.m)}</span><span>${u.names.map(escapeHtml).join(" · ")}${u.off ? " (규칙 꺼짐)" : ""}</span></li>`).join("")
         : '<li class="muted">앞으로 7일 동안 큰 일정이 없습니다</li>');
+  }
+  function renderDq(days) {
+    const rows = (days || []).slice().reverse();
+    const warn = (bad, txt) => `<span class="${bad ? "bad" : ""}">${txt}</span>`;
+    $("#dqRows").innerHTML = rows.length ? rows.map((r) => {
+      const err = Object.values(r.api_errors || {}).reduce((a, b) => a + b, 0);
+      const gl = r.gaps_live || {}, gp = r.gaps_paper || {};
+      return `<div class="dq-row ${(r.flags || []).length ? "flag" : ""}" title="${escapeHtml((r.flags || []).join(" · ") || "이상 없음")}">`
+        + `<span>${r.day.slice(5).replace("-", "/")}</span><span>${mkLabel(r.market)}</span>`
+        + warn(r.ws_down_s >= 60, r.ws_down_s ? `${Math.round(r.ws_down_s / 60)}분 (${r.ws_outages}번)` : "없음")
+        + warn(r.reconnects >= 5, `${r.reconnects}회`)
+        + warn((gl.missing || 0) + (gp.missing || 0) >= 3, `${gl.missing || 0}/${gl.checked || 0} · ${gp.missing || 0}/${gp.checked || 0}`)
+        + warn(err >= 20 || r.api_429 >= 20, `${err}회${r.api_429 ? ` · 한도 ${r.api_429}` : ""}`)
+        + warn(r.clock_skew != null && Math.abs(r.clock_skew) > 3, r.clock_skew == null ? "-" : `${r.clock_skew > 0 ? "+" : ""}${Number(r.clock_skew).toFixed(1)}초`)
+        + "</div>";
+    }).join("") : '<p class="empty">장이 끝나면 그날 기록이 생깁니다</p>';
   }
   function renderDash(d, redraw) {
     renderAlloc(d.alloc);
@@ -2199,6 +2224,7 @@
     renderTimes(d.times);
     renderAutoblock(d.autoblock);
     renderEvents(d.events);
+    renderDq(d.dq);
     const rows = d.rows || [];
     const sum = (list, k) => list.reduce((a, r) => a + (r[k] || 0), 0);
     const live = rows.filter((r) => r.kind === "live" && !r.hold), paper = rows.filter((r) => r.kind !== "live" && !r.hold);

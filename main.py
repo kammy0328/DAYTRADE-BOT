@@ -493,6 +493,11 @@ class Runner:
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("전체 자산 기록 실패", exc_info=True)
                     await self._calibrate_fills()
+                    try:                     # 경제 일정 자동 갱신 (한 달에 한 번, 실패하면 예전 표 그대로)
+                        from core.econ import refresh as _econ_refresh
+                        await _econ_refresh()
+                    except Exception:  # noqa: BLE001
+                        logging.getLogger("main").debug("econ refresh", exc_info=True)
                     try:
                         await self._review_tick()
                     except Exception:  # noqa: BLE001
@@ -572,9 +577,18 @@ class Runner:
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").debug("time table", exc_info=True)
             out["autoblock"][m] = getattr(e, "autoblock_view", [])
-            if m == "US":
-                out["events"] = e._events_view()
+            out.setdefault("events", {})[m] = e._events_view()
+            try:
+                from core.econ import event_check
+                mat = _json.loads((DATA_DIR / f"wf_matrix_{m.lower()}.json").read_text(encoding="utf-8")).get("matrix", {})
+                out["events"][m]["check"] = event_check(m, mat)
+            except (OSError, ValueError):
+                pass
         out["review"] = self._review_view()
+        try:
+            out["dq"] = _json.loads((DATA_DIR / "data_quality.json").read_text(encoding="utf-8")).get("days", [])[-20:]
+        except (OSError, ValueError):
+            out["dq"] = []
         us = (getattr(self, "engines", {}) or {}).get("US")
         if us is not None and us.mode == "live":
             try:
@@ -603,6 +617,10 @@ class Runner:
                 self._stop_followup(m, e, day)
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").warning("%s 손절 사후 분석 실패", m, exc_info=True)
+            try:
+                self._dq_record(m, e, day)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("%s 데이터 품질 기록 실패", m, exc_info=True)
             if not r:
                 continue
             for x in (self.paper_engines.get(m), self.cand_engines.get(m)):   # 페이퍼 체결에 바로 반영
@@ -683,6 +701,44 @@ class Runner:
         if not self._review_view().get("key"):
             return
         await self.run_review()
+
+    def _dq_record(self, m: str, e, day: str) -> None:
+        """장 마감 뒤 하루 한 번: 실시간 시세 끊김, 보유 중 빈 1분봉, API 오류·한도 초과, 시계 차이 (최근 30일)."""
+        import json as _json
+        from execution.insights import bar_gaps
+        path = DATA_DIR / "data_quality.json"
+        try:
+            body = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            body = {"days": []}
+        rows = e.db._query("SELECT symbol, entry_time, exit_time FROM trades WHERE day=? AND mode='live'", (day,))
+        prow = e.db._query("SELECT symbol, entry_time, exit_time FROM trades WHERE day=? AND mode='paper'", (day,))
+        g_live = bar_gaps(DATA_DIR / "journal" / f"{m.lower()}_live_{day}.jsonl", rows)
+        g_paper = bar_gaps(DATA_DIR / "journal" / f"{m.lower()}_paper_{day}.jsonl", prow)
+        sh = self._shared
+        errs = dict(getattr(sh, "err_counts", {}) or {})
+        r429 = int(getattr(sh, "retry_429", 0) or 0)
+        if sh is not None:                       # 공유 연결의 오류는 기록한 시장 몫으로 넘기고 비운다
+            sh.err_counts, sh.retry_429 = {}, 0
+        rec = {"day": day, "market": m, **e.dq_view(), "gaps_live": g_live, "gaps_paper": g_paper,
+               "api_errors": errs, "api_429": r429}
+        flags = []
+        if rec["ws_down_s"] >= 60:
+            flags.append(f"실시간 시세 {rec['ws_down_s'] // 60}분 끊김")
+        miss = g_live["missing"] + g_paper["missing"]
+        if miss >= 3:
+            flags.append(f"보유 중 빈 1분봉 {miss}개")
+        if sum(errs.values()) >= 20:
+            flags.append(f"API 오류 {sum(errs.values())}회")
+        if r429 >= 20:
+            flags.append(f"한도 초과 대기 {r429}회")
+        if rec["clock_skew"] is not None and abs(rec["clock_skew"]) > 3:
+            flags.append(f"PC 시계 {rec['clock_skew']:+.1f}초")
+        rec["flags"] = flags
+        body["days"] = ([d for d in body.get("days", []) if not (d["day"] == day and d["market"] == m)] + [rec])[-60:]
+        path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        if flags:
+            e.log("warn", "데이터 품질: " + " · ".join(flags) + " (페이퍼·실거래 차이가 크면 이 날을 먼저 의심)", "ws")
 
     def _stop_followup(self, m: str, e, day: str) -> None:
         """그날 손절한 거래(실거래·페이퍼)의 손절 뒤 60분 가격을 일지로 확인해 쌓는다 (최근 30거래일 보관)."""

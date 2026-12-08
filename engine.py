@@ -558,28 +558,36 @@ class Engine:
     # ------------------------------------------------------------------ 장전 준비
     # ------------------------------------------------------------------ 경제 일정 · 자주 진 종목
     def _apply_events(self) -> None:
-        """미국 경제 일정(CPI·고용·FOMC): 매수 수량 절반, FOMC 는 발표 전 신규 매수 중단·보유 정리. 국내는 없음."""
+        """경제 일정: 미국 CPI·고용·FOMC, 국내 금통위·동시만기 날 매수 수량 절반, FOMC 는 발표 전 신규 매수 중단·보유 정리.
+        자동 판단 리플레이에도 똑같이 들어간다 (규칙을 끈 후보와 비교해 검증)."""
         self.risk.event_factor, self.risk.event_reason, self.risk.event_no_entry = 1.0, "", None
         self.events_today = None
         self._event_flattened = False
-        if self.market != "US":
-            return
         from core.econ import events
-        ev = events(self.clock.now().astimezone(self.tz).date())
+        ev = events(self.clock.now().astimezone(self.tz).date(), self.market)
+        on = bool(getattr(self.s.risk, "event_rules", True))
+        ev["rules_on"] = on
         self.events_today = ev
-        if ev["size_factor"] < 1.0:
+        if on and ev["size_factor"] < 1.0:
             self.risk.event_factor = ev["size_factor"]
-            self.risk.event_reason = " · ".join(n for n in ev["names"] if "만기" not in n)
-        if ev["no_entry_after"]:
+            self.risk.event_reason = " · ".join(n for n in ev["names"] if n not in ("옵션 만기", "월간 옵션 만기")
+                                                and "위칭" not in n)
+        if on and ev["no_entry_after"]:
             self.risk.event_no_entry = (self.tz, ev["no_entry_after"],
                                         f"FOMC 발표 전 신규 매수 중단 ({ev['no_entry_after'].strftime('%H:%M')} ET 부터)")
-        if ev["names"] and not self.shadow:
-            rule = (" → 매수 수량 절반" if ev["size_factor"] < 1 else "") + \
-                   (f", {ev['no_entry_after'].strftime('%H:%M')} 부터 신규 매수 없음, {ev['flatten_at'].strftime('%H:%M')} 보유 정리"
-                    if ev["flatten_at"] else "")
+        if not on:
+            ev["flatten_at"] = None
+        if ev["names"] and self.interactive and not self.shadow:
+            rule = ""
+            if on and ev["size_factor"] < 1:
+                rule = " → 매수 수량 절반"
+            if on and ev["flatten_at"]:
+                rule += f", {ev['no_entry_after'].strftime('%H:%M')} 부터 신규 매수 없음, {ev['flatten_at'].strftime('%H:%M')} 보유 정리"
+            if not on:
+                rule = " (규칙 꺼짐)"
             self.log("info", f"오늘 경제 일정: {' · '.join(ev['names'])}{rule}", "schedule")
-        if ev["stale"] and not self.shadow:
-            self.log("warn", "경제 일정표가 끝났습니다 (2027년까지). 업데이트에서 새 일정표를 받아야 합니다", "schedule")
+        if ev["stale"] and self.interactive and not self.shadow:
+            self.log("warn", "경제 일정표가 끝났습니다. 자동 갱신이 실패하고 있으면 업데이트가 필요합니다", "schedule")
 
     async def _event_flatten(self, now: datetime) -> None:
         ev = getattr(self, "events_today", None)
@@ -1457,8 +1465,9 @@ class Engine:
                 if not p.exiting and not self.om.active_order(sym):
                     p.exiting = True
                     asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
-        # WS 장기 단절 알림
+        # WS 장기 단절 알림 + 데이터 품질 기록 (장중 끊긴 시간·횟수)
         conn = self.md.conn
+        self._dq_track(conn)
         if conn.down_since_mono and self._is_market_hours():
             down = self.clock.monotonic() - conn.down_since_mono if self.mode == "demo" else \
                 asyncio.get_event_loop().time() - conn.down_since_mono
@@ -1502,12 +1511,32 @@ class Engine:
                 self._maybe_start_tune("장 마감")
 
     def _events_view(self) -> dict | None:
-        if self.market != "US":
-            return None
         from core.econ import upcoming
         ev = getattr(self, "events_today", None)
-        up = upcoming(self.clock.now().astimezone(self.tz).date() + timedelta(days=1), 7)
-        return {"today": ev, "upcoming": [{"day": u["day"], "names": u["names"]} for u in up]}
+        up = upcoming(self.clock.now().astimezone(self.tz).date() + timedelta(days=1), 7, self.market)
+        return {"today": ev, "upcoming": [{"day": u["day"], "names": u["names"], "big": u["size_factor"] < 1} for u in up]}
+
+    # ------------------------------------------------------------------ 시세 데이터 품질
+    def _dq_track(self, conn) -> None:
+        dq = self.__dict__.setdefault("_dq", {"day": "", "down_s": 0.0, "outages": 0, "rc0": None, "last": None, "was_down": False})
+        day = self.day.isoformat()
+        if dq["day"] != day:
+            dq.update(day=day, down_s=0.0, outages=0, rc0=getattr(conn, "reconnects", 0), last=None, was_down=False)
+        now = self.clock.monotonic()
+        down = bool(getattr(conn, "down_since_mono", 0)) and not getattr(conn, "connected", True)
+        if self._is_market_hours() and dq["last"] is not None and down:
+            dq["down_s"] += min(60.0, now - dq["last"])
+        if down and not dq["was_down"] and self._is_market_hours():
+            dq["outages"] += 1
+        dq["was_down"], dq["last"] = down, now
+
+    def dq_view(self) -> dict:
+        dq = getattr(self, "_dq", None) or {}
+        conn = self.md.conn
+        rc0 = dq.get("rc0")
+        return {"ws_down_s": round(dq.get("down_s", 0.0)), "ws_outages": dq.get("outages", 0),
+                "reconnects": (getattr(conn, "reconnects", 0) - rc0) if rc0 is not None else 0,
+                "clock_skew": self.clock_skew}
 
     def _maybe_brief(self, now: datetime) -> None:
         """개장 10분 전 텔레그램 브리핑 (시장마다 하루 한 번). 화면에서 쓰는 실거래·페이퍼 엔진만."""

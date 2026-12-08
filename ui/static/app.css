@@ -1199,3 +1199,11 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .dash { display: block; overflow-y: auto; }
 .dash .dash-mid { height: 440px; }
 .dash .panel.rv, .dash .panel.cmp, .dash .dash-ins > .panel { overflow: visible; }
+.ev-check { padding: 0 10px 6px; font-size: 12.5px; color: var(--ink-2); display: flex; flex-direction: column; gap: 3px; }
+.ev-list li.big span:last-child { font-weight: 600; }
+.dash-ins > .panel.dq { grid-column: 1 / -1; }
+.dq-head, .dq-row { display: grid; grid-template-columns: 60px 50px 1fr 0.7fr 1.2fr 1.2fr 0.7fr; gap: 10px; padding: 5px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.dq-head { color: var(--ink-3); font-size: 11.5px; border-bottom: 1px solid var(--line); }
+.dq-row.flag { background: rgba(242, 179, 61, .07); }
+.dq-row .bad { color: var(--amber); }
+.dq-rows { max-height: 220px; overflow: auto; }
