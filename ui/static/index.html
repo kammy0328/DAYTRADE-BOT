@@ -134,7 +134,7 @@
   </div>
   <section class="alloc" id="alloc" hidden aria-label="자금 배분 제안">
     <div class="alloc-head"><h2>자금 배분 판단</h2><span class="muted">5분마다 단타 실력·규모·환율·시장을 보고 판단 · 투자 자문이 아닙니다 · 환전·입금은 토스 앱에서 직접</span>
-      <button type="button" class="btn ghost al-auto" id="alAuto" title="국내 단타 수익을 장기 모으기로 덜어 두는 판단을 프로그램이 바로 적용합니다 (실거래만, 환전은 하지 않음)">수익 덜어 두기: 직접 적용</button></div>
+      <button type="button" class="btn ghost al-auto" id="alAuto" title="장기 모으기 계획 제안을 묻지 않고 바로 적용합니다 (실거래만, 환전은 하지 않음)">장기 계획 제안: 직접 수락</button></div>
     <div class="alloc-list" id="allocList"></div>
   </section>
   <div class="dash-mid">
@@ -169,21 +169,32 @@
   <div class="hold-mid">
     <section class="panel"><div class="panel-head"><h2>넣은 돈과 평가액</h2><div class="legend"><span class="lg c0">평가액</span><span class="lg c1">넣은 돈</span></div></div>
       <div class="chart" id="holdChart"></div><p class="empty" id="holdEmpty" hidden>매수가 쌓이면 넣은 돈과 평가액이 그려집니다.</p></section>
-    <section class="panel hold-set" id="svSec"><div class="panel-head"><h2>대기 자금 모으기</h2><span class="tag" id="svKind">가상</span></div>
-      <p class="muted hold-desc">매 거래일 오전 10시 이후에 정해 둔 금액만큼 지수·금 ETF 를 사서 그대로 둡니다. 단타와 달리 팔지 않고 쌓아 가는 방식이라 단타 손익과 따로 집계합니다. 하루 금액이 1주 값보다 적으면 모았다가 1주가 될 때 삽니다.</p>
+    <section class="panel hold-set" id="svSec"><div class="panel-head"><h2>장기 모으기 계획</h2><span class="tag" id="svKind">가상</span></div>
+      <div class="hp-card" id="hpCard" hidden>
+        <div class="hp-top"><span class="al-lv">프로그램 제안</span><b id="hpTitle"></b></div>
+        <p id="hpDetail"></p>
+        <details class="al-why" id="hpWhyBox"><summary>판단 근거</summary><ul id="hpWhy"></ul></details>
+        <div class="al-btns"><button type="button" class="btn arm" id="hpAccept">수락</button><button type="button" class="btn ghost" id="hpDecline">거절 (30일 동안 묻지 않음)</button></div>
+      </div>
+      <div class="hp-now" id="hpNow"></div>
+      <p class="muted hold-desc">무엇을 얼마나 살지는 프로그램이 쉬는 돈·단타 수익·환전 계획을 보고 정해 제안합니다. 수락하면 매 거래일 10시 이후 종목마다 1주가 될 때 사서 그대로 둡니다 (팔지 않음, 단타 손익과 따로).</p>
+      <details class="hp-manual"><summary>직접 정하기</summary>
       <label class="set-row"><span>종목</span><select id="svSym"></select></label>
       <label class="set-row" id="svCustomRow" hidden><span>종목 코드</span><input id="svCustom" autocomplete="off" spellcheck="false" maxlength="6" placeholder="6자리"></label>
       <label class="set-row"><span>하루 금액 (원)</span><input id="svAmt" inputmode="numeric" autocomplete="off"></label>
       <p class="muted set-hint" id="svHint"></p>
       <div class="sv-btns"><button type="button" class="btn wide" id="svBtn">켜기</button><button type="button" class="btn ghost" id="svSave" hidden>저장</button></div>
       <p class="muted sv-ref">산 만큼 단타에 쓸 주문가능금액이 줄어듭니다. 자동 매매가 정지 상태면 사지 않고 기다립니다. 모은 주식을 파는 것은 토스 앱에서 직접 합니다.</p>
+      </details>
     </section>
   </div>
   <div class="hold-low">
-    <section class="panel"><div class="panel-head"><h2>매수 기록</h2><span class="muted" id="hvCount"></span></div>
+    <section class="panel"><div class="panel-head"><h2>종목별 · 매수 기록</h2><span class="muted" id="hvCount"></span></div>
+      <div class="hold-items" id="hvItems"></div>
       <div class="hold-buys" id="hvBuys"></div><p class="empty" id="hvNoBuys">아직 매수가 없습니다.</p></section>
     <section class="panel"><div class="panel-head"><h2>과거 5년 동안 매일 1만 원씩 샀다면</h2><span class="muted">지난 기록이며 앞으로의 수익을 보장하지 않습니다</span></div>
       <div class="exp-grid hold-ref">
+        <div><b>세 종목 똑같이 (2003~2026)</b><span>5년 구간 중앙값 +30%</span><small>5년 뒤 손실 구간 0% · 도중 최대 하락 중앙값 -4.2% (국내만이면 -30.5%)</small></div>
         <div><b>KODEX 200</b><span>+102% · 연 +30%</span><small>가장 나빴을 때 원금 대비 -18% · 10년으로 보면 연 +17%, -30%</small></div>
         <div><b>ACE KRX금현물</b><span>+46% · 연 +16%</span><small>가장 나빴을 때 -4%</small></div>
         <div><b>TIGER 미국S&amp;P500</b><span>+35% · 연 +13%</span><small>가장 나빴을 때 -11%</small></div>

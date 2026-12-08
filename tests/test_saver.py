@@ -5,7 +5,7 @@ import pytest
 
 from core.clock import Phase
 from core.models import Side
-from tests.test_order_test import FakeToss, data_dir  # noqa: F401
+from tests.test_order_test import FakeToss, data_dir  # noqa: F401,F811
 
 KST = timezone(timedelta(hours=9))
 
@@ -60,7 +60,7 @@ async def test_buys_once_a_day_and_keeps_shares_out_of_bot_book(eng):
 async def test_carries_over_until_one_share(eng):
     await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 1000})
     await eng._saver_tick()
-    assert eng.trading.placed == [] and eng.saver.st["carry"] == 1000 and "모으는 중" in eng.saver.st["note"]
+    assert eng.trading.placed == [] and eng.saver.view()["carry"] == 1000 and "모으는 중" in eng.saver.st["note"]
     eng.clock._now += timedelta(days=1)
     await eng._saver_tick()
     assert eng.trading.placed == [("114800", Side.BUY, 1, "MARKET")]
@@ -80,7 +80,7 @@ async def test_waits_when_paused_before_ten_or_not_armed(eng):
     assert eng.trading.placed == []
     eng.clock._now = eng.clock._now.replace(hour=10, minute=1)
     await eng._saver_tick()
-    assert len(eng.trading.placed) == 1 and eng.saver.st["carry"] < 3000        # 기다린 동안 금액이 두 번 쌓이지 않음
+    assert len(eng.trading.placed) == 1 and eng.saver.view()["carry"] < 3000    # 기다린 동안 금액이 두 번 쌓이지 않음
 
 
 async def test_config_validation_and_symbol_lock(eng):
@@ -89,7 +89,9 @@ async def test_config_validation_and_symbol_lock(eng):
     await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 3000})
     await eng._saver_tick()
     r = await eng.command("save_config", {"symbol": "069500"})
-    assert not r["ok"] and "이미" in r["msg"]                                    # 모은 주식이 있으면 종목을 못 바꿈
+    v = r["save"]
+    assert r["ok"] and v["shares"] == 2                                         # 종목을 바꿔도 모은 주식은 그대로 남고
+    assert [(i["symbol"], i["weight"]) for i in v["basket"]] == [("114800", 0.0), ("069500", 1.0)]   # 앞으로 살 몫만 바뀜
     assert (await eng.command("save_config", {"reset": True}))["ok"] and eng.saver.view()["shares"] == 0
 
 
@@ -123,3 +125,31 @@ def test_near_miss_recorded_and_signal_unchanged(settings):
     assert st.on_bar_close("X", weak, Ser(base + [weak]), t) is None
     assert st.last_miss["miss"] == "volume" and st.last_miss["vol_x"] == 2.0
     assert st.waiting_for("X", Ser(base + [weak])).startswith("돌파 대기")
+
+
+async def test_basket_splits_daily_amount(eng):
+    """바구니: 하루 금액을 비율대로 나눠 종목마다 1주가 되면 산다."""
+    basket = [{"symbol": "114800", "weight": 2}, {"symbol": "069500", "weight": 1}]
+    assert (await eng.command("save_config", {"on": True, "amount": 3000, "basket": basket}))["ok"]
+    await eng._saver_tick()
+    # 114800: 2,000원 → 1,305원 1주 / 069500(가짜 시세 1,305원): 1,000원 → 아직 못 삼
+    assert eng.trading.placed == [("114800", Side.BUY, 1, "MARKET")]
+    v = eng.saver.view()
+    assert v["shares"] == 1 and abs(next(i for i in v["basket"] if i["symbol"] == "069500")["carry"] - 1000) < 1e-6
+    eng.clock._now += timedelta(days=1)
+    await eng._saver_tick()
+    assert ("069500", Side.BUY, 1, "MARKET") in eng.trading.placed and len(eng.saver.view()["series"]) == 2
+
+
+def test_legacy_single_symbol_migrates(settings):
+    from execution.saver import Saver
+
+    class DB:
+        def __init__(self): self.v = {"symbol": "069500", "name": "KODEX 200", "shares": 3, "invested": 170000.0, "carry": 500.0,
+                                      "px": 58000.0, "on": True, "amount": 10000, "buys": [["2026-12-01", 3, 56000.0]]}
+        def kv_get(self, k): return self.v
+        def kv_set(self, k, v): self.v = v
+    sv = Saver(DB())
+    v = sv.view()
+    assert v["shares"] == 3 and v["basket"][0]["symbol"] == "069500" and v["basket"][0]["weight"] == 1.0
+    assert v["buys"][0][3] == "069500" and "symbol" not in sv.st

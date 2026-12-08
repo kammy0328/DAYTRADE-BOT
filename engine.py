@@ -1361,88 +1361,104 @@ class Engine:
         if sv is None or self.phase not in (Phase.TRADING, Phase.NO_NEW_ENTRY):
             return
         now = self.clock.now()
-        day, sym = now.date().isoformat(), sv.st["symbol"]
-        if sv.st["shares"] > 0 and self.clock.monotonic() >= self._saver_px_at:      # 평가액 갱신 (5분마다)
+        day = now.date().isoformat()
+        held_items = [i for i in sv.st["basket"] if i["shares"] > 0]
+        if held_items and self.clock.monotonic() >= self._saver_px_at:       # 평가액 갱신 (5분마다)
             self._saver_px_at = self.clock.monotonic() + 300
-            px = await self._saver_price(sym)
-            if px:
-                sv.st["px"] = px
+            for it in held_items:
+                px = await self._saver_price(it["symbol"])
+                if px:
+                    it["px"] = px
         if not sv.due(day, now.time()):
             return
         if self.risk.manual_pause or (self.mode == "live" and not self.risk.armed):
             sv.skip(day, "자동 매매가 꺼져 있어 기다리는 중", done=False)
             return
-        if sym in self.pf.positions or self.om.active_order(sym) is not None:
-            sv.skip(day, "봇이 같은 종목을 거래 중이라 기다리는 중", done=False)
+        busy = [i["name"] for i in sv.active() if i["symbol"] in self.pf.positions or self.om.active_order(i["symbol"]) is not None]
+        if busy:
+            sv.skip(day, f"봇이 {busy[0]} 을(를) 단타로 거래 중이라 기다리는 중", done=False)
             return
         sv.busy = True
+        notes: list[str] = []
         try:
             sv.fund(day)
-            ask = await self._saver_price(sym)
-            if not ask:
-                sv.skip(day, "가격을 받지 못해 잠시 뒤 다시 시도", done=False)
-                return
-            qty = sv.plan(ask)
-            if qty <= 0:
-                sv.skip(day, f"1주({fmt_px(sym, ask)})가 될 때까지 모으는 중 · 지금 {fmt_money(self.market, sv.st['carry'])}")
-                return
-            if self.mode != "live" or not isinstance(self.trading, TossClient):
-                sv.filled(day, qty, ask, qty * ask * 0.00015)            # 페이퍼·데모: 가상 체결
-                self.log("info", f"모으기(가상): {sv.st['name']} {qty}주 · {fmt_px(sym, ask)}", "save")
-                self.journal.write(now, "save_buy", s=sym, qty=qty, px=ask, paper=True)
-                return
-            try:
-                bp = await self.trading.get_buying_power(market=self.market)
-            except BrokerError as e:
-                sv.skip(day, f"주문가능금액 조회 실패 ({e.code}), 잠시 뒤 다시 시도", done=False)
-                return
-            qty = min(qty, int(bp // (ask * 1.01)))
-            if qty <= 0:
-                sv.skip(day, f"주문가능금액이 부족해 오늘은 건너뜀 ({fmt_money(self.market, bp)})")
-                return
-            self.rec.ignore = set(self.rec.ignore) | {sym}
-            try:
+            bp = None
+            if self.mode == "live" and isinstance(self.trading, TossClient):
                 try:
-                    oid = await self.trading.place_order(new_client_id("sav"), sym, Side.BUY, qty, OrderType.MARKET, None)
+                    bp = await self.trading.get_buying_power(market=self.market)
                 except BrokerError as e:
-                    sv.skip(day, f"매수 주문 거부: {e.code} {e.message}")
-                    self.log("warn", f"모으기 주문 거부: {e.code} {e.message}", "save")
+                    sv.skip(day, f"주문가능금액 조회 실패 ({e.code}), 잠시 뒤 다시 시도", done=False)
                     return
-                u, st = await self._await_order(oid)
-                got = int(getattr(u, "filled_qty", 0) or 0) if u else 0
-                if st != OrderState.FILLED:
-                    try:
-                        await self.trading.cancel_order(oid)
-                    except BrokerError:
-                        pass
-                    try:                                   # 취소 사이에 일부 체결됐을 수 있어 한 번 더 확인
-                        u = await self.trading.get_order(oid)
-                        got = int(getattr(u, "filled_qty", 0) or 0)
-                    except BrokerError:
-                        pass
-                    if st is None and u is None:
-                        # 주문 상태를 확인하지 못함: 체결됐을 수도 있으니 오늘은 다시 주문하지 않는다
-                        sv.skip(day, "주문 결과를 확인하지 못했습니다. 토스 앱에서 확인해 주세요")
-                        self.log("warn", "모으기: 주문 결과 확인 실패. 오늘은 다시 주문하지 않습니다", "save")
-                        self.notifier.fire("SAVE", f"모으기 주문 결과를 확인하지 못했습니다 ({sv.st['name']} {qty}주). 토스 앱에서 확인해 주세요", 0)
-                        return
+            for it in list(sv.active()):
+                sym = it["symbol"]
+                ask = await self._saver_price(sym)
+                if not ask:
+                    notes.append(f"{it['name']} 가격 없음")
+                    continue
+                qty = sv.plan(sym, ask)
+                if qty <= 0:
+                    notes.append(f"{it['name']} 1주({fmt_px(sym, ask)})까지 모으는 중")
+                    continue
+                if bp is None:                                            # 페이퍼·데모: 가상 체결
+                    sv.filled(day, sym, qty, ask, qty * ask * 0.00015)
+                    notes.append(f"{it['name']} {qty}주")
+                    self.log("info", f"모으기(가상): {it['name']} {qty}주 · {fmt_px(sym, ask)}", "save")
+                    self.journal.write(now, "save_buy", s=sym, qty=qty, px=ask, paper=True)
+                    continue
+                qty = min(qty, int(bp // (ask * 1.01)))
+                if qty <= 0:
+                    notes.append(f"{it['name']} 주문가능금액 부족")
+                    continue
+                got, px, fees, why = await self._saver_buy(sym, qty, ask)
                 if got > 0:
-                    px = u.avg_fill_price or ask
-                    self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + got       # 봇이 팔지 않는 보유분으로
-                    self.db.kv_set(f"{self.day.isoformat()}:baseline", self.pf.baseline)
-                    sv.filled(day, got, px, (u.commission or 0.0) + (u.tax or 0.0))
-                    self.log("info", f"모으기: {sv.st['name']} {got}주 매수 · {fmt_px(sym, px)} · 지금까지 {sv.st['shares']}주", "save")
-                    self.notifier.fire("SAVE", f"모으기: {sv.st['name']} {got}주 매수 {fmt_px(sym, px)} (지금까지 {sv.st['shares']}주)", 0)
+                    bp -= got * px + fees
+                    sv.filled(day, sym, got, px, fees)
+                    notes.append(f"{it['name']} {got}주")
+                    self.log("info", f"모으기: {it['name']} {got}주 매수 · {fmt_px(sym, px)}", "save")
+                    self.notifier.fire("SAVE", f"모으기: {it['name']} {got}주 매수 {fmt_px(sym, px)}", 0)
                     self.journal.write(now, "save_buy", s=sym, qty=got, px=px)
-                else:
-                    sv.skip(day, "매수가 체결되지 않아 취소했습니다. 내일 다시 삽니다")
-            finally:
-                asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
+                elif why:
+                    notes.append(f"{it['name']} {why}")
+            sv.skip(day, f"{day} " + (" · ".join(notes) if notes else "살 것 없음"))
         except Exception as e:  # noqa: BLE001
             log.exception("saver: %r", e)
             sv.skip(day, f"오류로 오늘은 건너뜀: {e!r}")
         finally:
             sv.busy = False
+
+    async def _saver_buy(self, sym: str, qty: int, ask: float) -> tuple[int, float, float, str]:
+        """실거래 시장가 매수 1건. (체결 수량, 평균가, 수수료+세금, 실패 이유). 산 수량은 '사용자 보유분'으로 돌려 봇이 팔지 않게 한다."""
+        self.rec.ignore = set(self.rec.ignore) | {sym}
+        try:
+            try:
+                oid = await self.trading.place_order(new_client_id("sav"), sym, Side.BUY, qty, OrderType.MARKET, None)
+            except BrokerError as e:
+                self.log("warn", f"모으기 주문 거부: {e.code} {e.message}", "save")
+                return 0, 0.0, 0.0, f"주문 거부 {e.code}"
+            u, st = await self._await_order(oid)
+            got = int(getattr(u, "filled_qty", 0) or 0) if u else 0
+            if st != OrderState.FILLED:
+                try:
+                    await self.trading.cancel_order(oid)
+                except BrokerError:
+                    pass
+                try:                                   # 취소 사이에 일부 체결됐을 수 있어 한 번 더 확인
+                    u = await self.trading.get_order(oid)
+                    got = int(getattr(u, "filled_qty", 0) or 0)
+                except BrokerError:
+                    pass
+                if st is None and u is None:
+                    self.log("warn", "모으기: 주문 결과 확인 실패. 오늘은 다시 주문하지 않습니다", "save")
+                    self.notifier.fire("SAVE", f"모으기 주문 결과를 확인하지 못했습니다 ({sym} {qty}주). 토스 앱에서 확인해 주세요", 0)
+                    return 0, 0.0, 0.0, "결과 확인 실패 (토스 앱에서 확인)"
+            if got <= 0:
+                return 0, 0.0, 0.0, "체결 안 돼 취소"
+            px = u.avg_fill_price or ask
+            self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + got        # 봇이 팔지 않는 보유분으로
+            self.db.kv_set(f"{self.day.isoformat()}:baseline", self.pf.baseline)
+            return got, px, (u.commission or 0.0) + (u.tax or 0.0), ""
+        finally:
+            asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
 
     async def save_config(self, arg) -> dict:
         sv = self.saver
@@ -1451,23 +1467,40 @@ class Engine:
         arg = arg if isinstance(arg, dict) else {}
         if arg.get("reset"):
             return {**sv.reset(), "save": sv.view()}
-        sym, name = arg.get("symbol"), None
-        if sym is not None and str(sym).strip().upper() != sv.st["symbol"]:
+        from execution.saver import PRESETS
+
+        async def name_of(sym):
+            if sym in PRESETS:
+                return PRESETS[sym], None
+            try:
+                info = await self.md.get_stocks([sym])
+            except BrokerError as e:
+                return None, f"종목을 확인하지 못했습니다: {e.code}"
+            return (info[sym].name, None) if sym in info else (None, f"종목을 찾을 수 없습니다 ({sym})")
+        sym, name, basket = arg.get("symbol"), None, arg.get("basket")
+        if sym is not None:
             sym = str(sym).strip().upper()
-            from execution.saver import PRESETS
-            name = PRESETS.get(sym)
-            if name is None:
-                try:
-                    info = await self.md.get_stocks([sym])
-                except BrokerError as e:
-                    return {"ok": False, "msg": f"종목을 확인하지 못했습니다: {e.code}"}
-                if sym not in info:
-                    return {"ok": False, "msg": f"종목을 찾을 수 없습니다 ({sym})"}
-                name = info[sym].name
-        res = sv.configure(on=arg.get("on"), symbol=sym, amount=arg.get("amount"), name=name)
+            if not (sv.item(sym) and len(sv.active()) == 1 and sv.active()[0]["symbol"] == sym):
+                name, err = await name_of(sym)
+                if err:
+                    return {"ok": False, "msg": err}
+            else:
+                sym = None                                   # 이미 그 종목 하나만 → 바꿀 것 없음
+        if basket:
+            for b in basket:
+                b["symbol"] = str(b.get("symbol", "")).strip().upper()
+                if not b.get("name"):
+                    b["name"], err = await name_of(b["symbol"])
+                    if err:
+                        return {"ok": False, "msg": err}
+        res = sv.configure(on=arg.get("on"), symbol=sym, amount=arg.get("amount"), name=name, basket=basket)
         if res.get("ok"):
+            if arg.get("plan"):
+                sv.st["plan_from"] = str(arg["plan"])[:80]
+                sv.save()
             v = sv.view()
-            self.log("info", f"모으기 설정: {'켜짐' if v['on'] else '꺼짐'} · {v['name']} · 하루 {fmt_money(self.market, v['amount'])}", "save")
+            mix = " · ".join(f"{i['name']} {i['weight'] * 100:.0f}%" for i in v["basket"] if i["weight"] > 0)
+            self.log("info", f"모으기 설정: {'켜짐' if v['on'] else '꺼짐'} · {mix} · 하루 {fmt_money(self.market, v['amount'])}", "save")
             res["save"] = v
         return res
 

@@ -847,7 +847,7 @@ body.view-in .hold { opacity: 0; transform: translateX(18px); transition: none; 
 .hold-set .set-row { grid-template-columns: 110px 1fr; }
 .hold-set .set-row input { width: 100%; height: 34px; border-radius: 8px; border: 1px solid var(--line-2); background: #000; color: var(--ink); padding: 0 12px; font: inherit; font-size: 13.5px; }
 .hold-desc { font-size: 12.5px; line-height: 1.6; margin: 0 0 14px; max-width: 62ch; }
-.hold-ref { grid-template-columns: repeat(3, 1fr); }
+.hold-ref { grid-template-columns: repeat(4, 1fr); }
 .hb-h, .hb-r { display: grid; grid-template-columns: 1.2fr .7fr 1fr 1fr; gap: 10px; padding: 7px 4px; font-variant-numeric: tabular-nums; font-size: 12.5px; }
 .hb-h { color: var(--ink-3); font-size: 11.5px; border-bottom: 1px solid var(--line); }
 .hb-r { border-bottom: 1px solid var(--line); }
@@ -1060,3 +1060,18 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .mkt button[data-m="ALL"]::after, .mkt button[data-m="COIN"]::before { top: 9px; bottom: 9px; background: rgba(255, 255, 255, .1); }
 @media (prefers-reduced-motion: reduce) { .mkt .pill { transition: none; } .mkt .pill.squish { animation: none; } }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .mkt .pill { background-color: rgba(70, 76, 88, .9); } }
+
+/* 장기 탭: 프로그램 제안 · 종목별 */
+.hp-card { border: 1px solid rgba(242, 179, 61, .45); background: rgba(242, 179, 61, .05); border-radius: 12px; padding: 12px 14px; margin: 0 0 12px;
+  display: flex; flex-direction: column; gap: 6px; animation: rowIn .42s var(--ease) both; }
+.hp-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .hp-top b { font-size: 14px; font-weight: 650; }
+.hp-card .al-lv { background: #f2b33d; color: #000; }
+.hp-card p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); }
+.hp-now { font-size: 12.5px; color: var(--ink); margin: 0 0 8px; }
+.hp-manual { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
+.hp-manual > summary { cursor: pointer; font-size: 12px; color: var(--ink-3); margin-bottom: 10px; list-style: none; }
+.hp-manual > summary::before { content: "▸ "; } .hp-manual[open] > summary::before { content: "▾ "; }
+.hold-items { margin-bottom: 10px; }
+.hi-r { display: grid; grid-template-columns: 1.6fr .6fr .8fr 1.2fr; gap: 10px; padding: 7px 4px; border-bottom: 1px solid var(--line); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hi-r span { text-align: right; } .hi-r b { font-weight: 550; } .hi-r.off { opacity: .5; }
+.hb-h, .hb-r { grid-template-columns: 1fr 1.3fr .6fr .9fr; }

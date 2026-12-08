@@ -307,6 +307,8 @@ class UIServer:
         key = str(body.get("key", ""))
         if body.get("dismiss"):
             return web.json_response(self.alloc.dismiss(key, float(body.get("days", 3))))
+        if body.get("decline"):
+            return web.json_response(self.alloc.decline(key))
         if "auto" in body:
             return web.json_response({**self.alloc.set_auto(bool(body["auto"])), **self.alloc.view()})
         if body.get("applied"):

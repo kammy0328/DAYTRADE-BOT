@@ -1,9 +1,10 @@
-"""대기 자금 모으기: 매 거래일 정해 둔 금액만큼 지수·금 ETF 를 사서 그대로 둔다 (팔지 않음).
+"""장기 모으기: 매 거래일 정한 금액을 지수·금 ETF 바구니에 비율대로 나눠 사서 그대로 둔다 (팔지 않음).
 
-- 기본은 꺼짐. 설정에서 사용자가 켜야 동작한다. 모드(페이퍼/실거래)마다 따로 기억한다.
-- 하루 금액이 1주 값보다 적으면 다음 날로 넘겨 모았다가 1주가 될 때 산다.
+- 무엇을 얼마나 살지는 프로그램이 계획(execution/hold_plan.py)을 세워 제안하고, 사용자는 수락·거절만 한다.
+  직접 정하기도 그대로 된다. 기본은 꺼짐. 모드(페이퍼/실거래)마다 따로 기억한다.
+- 종목마다 하루 몫(금액×비율)을 쌓아 두었다가 1주 값이 되면 산다.
 - 산 주식은 봇의 단타 장부에 넣지 않는다 (baseline 에 더해 '사용자 보유분'으로 취급 → 봇이 팔지 않음).
-- 장부(주수·넣은 돈·이월)는 DB kv 에 둔다.
+- 비율을 바꿔도 이미 모은 주식은 그대로 두고, 앞으로 살 몫만 바뀐다.
 """
 from __future__ import annotations
 
@@ -12,22 +13,53 @@ from datetime import time as dtime
 PRESETS = {"069500": "KODEX 200", "360750": "TIGER 미국S&P500", "411060": "ACE KRX금현물"}
 MIN_AMOUNT, MAX_AMOUNT = 1_000, 1_000_000
 START = dtime(10, 0)          # 개장 직후 흔들림을 피해 10시 이후에 산다
-DEFAULT = {"on": False, "symbol": "069500", "name": PRESETS["069500"], "amount": 10_000, "carry": 0.0, "shares": 0,
-           "invested": 0.0, "funded_day": "", "done_day": "", "note": "", "px": 0.0, "buys": []}
+DEFAULT = {"on": False, "amount": 10_000, "basket": [], "funded_day": "", "done_day": "", "note": "", "buys": [], "plan_from": ""}
+
+
+def _item(symbol: str, name: str, weight: float) -> dict:
+    return {"symbol": symbol, "name": name, "weight": float(weight), "carry": 0.0, "shares": 0, "invested": 0.0, "px": 0.0}
 
 
 class Saver:
     def __init__(self, db):
         self.db = db
         st = db.kv_get("saver") or {}
-        self.st = {**DEFAULT, **st, "buys": list(st.get("buys") or [])}
+        self.st = {**DEFAULT, **st, "buys": list(st.get("buys") or []), "basket": list(st.get("basket") or [])}
+        if not self.st["basket"]:                     # 예전 한 종목 기록 → 바구니 한 칸으로 옮김
+            sym = st.get("symbol") or "069500"
+            it = _item(sym, st.get("name") or PRESETS.get(sym, sym), 1.0)
+            it.update(carry=float(st.get("carry") or 0.0), shares=int(st.get("shares") or 0),
+                      invested=float(st.get("invested") or 0.0), px=float(st.get("px") or 0.0))
+            self.st["basket"] = [it]
+            self.st["buys"] = [b if len(b) >= 4 else [*b, sym] for b in self.st["buys"]]
+        for k in ("symbol", "name", "carry", "shares", "invested", "px"):
+            self.st.pop(k, None)
         self.busy = False
 
     def save(self) -> None:
         self.db.kv_set("saver", self.st)
 
+    def item(self, sym: str) -> dict | None:
+        return next((i for i in self.st["basket"] if i["symbol"] == sym), None)
+
+    def active(self) -> list[dict]:
+        return [i for i in self.st["basket"] if i["weight"] > 0]
+
     # ---- 설정 ----
-    def configure(self, on=None, symbol=None, amount=None, name=None) -> dict:
+    def set_basket(self, weights: list[tuple[str, str, float]]) -> None:
+        """비율만 바꾼다. 빠진 종목은 비율 0 으로 남겨 모은 주식을 계속 보여 준다."""
+        tot = sum(max(0.0, w) for _, _, w in weights) or 1.0
+        new = {s: (n, max(0.0, w) / tot) for s, n, w in weights}
+        for it in self.st["basket"]:
+            if it["symbol"] in new:
+                it["name"], it["weight"] = new[it["symbol"]][0] or it["name"], new.pop(it["symbol"])[1]
+            else:
+                it["weight"] = 0.0
+        for s, (n, w) in new.items():
+            self.st["basket"].append(_item(s, n or PRESETS.get(s, s), w))
+        self.st["basket"] = [i for i in self.st["basket"] if i["weight"] > 0 or i["shares"] > 0 or i["carry"] > 0]
+
+    def configure(self, on=None, symbol=None, amount=None, name=None, basket=None) -> dict:
         st = self.st
         if amount is not None:
             try:
@@ -37,14 +69,21 @@ class Saver:
             if not MIN_AMOUNT <= a <= MAX_AMOUNT:
                 return {"ok": False, "msg": f"하루 금액은 {MIN_AMOUNT:,}원 ~ {MAX_AMOUNT:,}원 사이로 정하세요"}
             st["amount"] = a
-        if symbol is not None:
+        if basket is not None:
+            rows = []
+            for b in basket:
+                sym = str(b.get("symbol", "")).strip().upper()
+                if not (len(sym) == 6 and sym.isalnum()):
+                    return {"ok": False, "msg": f"종목 코드가 잘못됐습니다: {sym or '빈 값'}"}
+                rows.append((sym, b.get("name") or PRESETS.get(sym, sym), float(b.get("weight", 0))))
+            if not rows or sum(w for _, _, w in rows) <= 0:
+                return {"ok": False, "msg": "비율이 0 입니다"}
+            self.set_basket(rows)
+        elif symbol is not None:
             sym = str(symbol).strip().upper()
             if not (len(sym) == 6 and sym.isalnum()):
                 return {"ok": False, "msg": "종목 코드는 6자리입니다 (예: 069500)"}
-            if sym != st["symbol"]:
-                if st["shares"] > 0:
-                    return {"ok": False, "msg": f"이미 {st['name']} {st['shares']}주를 모았습니다. 종목을 바꾸려면 토스 앱에서 정리한 뒤 '기록 지우기'를 누르세요"}
-                st.update(symbol=sym, name=name or PRESETS.get(sym, sym), px=0.0)
+            self.set_basket([(sym, name or PRESETS.get(sym, sym), 1.0)])
         if on is not None:
             st["on"] = bool(on)
             st["note"] = "" if st["on"] else "꺼져 있음"
@@ -52,24 +91,27 @@ class Saver:
         return {"ok": True}
 
     def reset(self) -> dict:
-        """모은 기록만 지운다 (실제 주식은 건드리지 않음). 종목을 바꾸거나 직접 판 뒤에 쓴다."""
-        keep = {k: self.st[k] for k in ("on", "symbol", "name", "amount")}
-        self.st = {**DEFAULT, **keep, "buys": []}
+        """모은 기록만 지운다 (실제 주식은 건드리지 않음). 직접 판 뒤에 쓴다."""
+        keep = {k: self.st[k] for k in ("on", "amount")}
+        basket = [_item(i["symbol"], i["name"], i["weight"]) for i in self.st["basket"] if i["weight"] > 0]
+        self.st = {**DEFAULT, **keep, "basket": basket, "buys": []}
         self.save()
         return {"ok": True}
 
     # ---- 하루 한 번 ----
     def due(self, day: str, now: dtime) -> bool:
-        return bool(self.st["on"]) and self.st["done_day"] != day and now >= START and not self.busy
+        return bool(self.st["on"]) and self.st["done_day"] != day and now >= START and not self.busy and bool(self.active())
 
     def fund(self, day: str) -> None:
         if self.st["funded_day"] != day:
             self.st["funded_day"] = day
-            self.st["carry"] = float(self.st["carry"]) + float(self.st["amount"])
+            for it in self.active():
+                it["carry"] = float(it["carry"]) + float(self.st["amount"]) * it["weight"]
             self.save()
 
-    def plan(self, ask: float) -> int:
-        return int(self.st["carry"] // (ask * 1.003)) if ask and ask > 0 else 0
+    def plan(self, sym: str, ask: float) -> int:
+        it = self.item(sym)
+        return int(it["carry"] // (ask * 1.003)) if it and ask and ask > 0 else 0
 
     def skip(self, day: str, note: str, done: bool = True) -> None:
         self.st["note"] = note
@@ -77,25 +119,51 @@ class Saver:
             self.st["done_day"] = day
         self.save()
 
-    def filled(self, day: str, qty: int, px: float, fees: float = 0.0) -> None:
+    def filled(self, day: str, sym: str, qty: int, px: float, fees: float = 0.0) -> None:
+        it = self.item(sym)
+        if it is None:
+            return
         cost = qty * px + fees
-        st = self.st
-        st["shares"] = int(st["shares"]) + qty
-        st["invested"] = float(st["invested"]) + cost
-        st["carry"] = max(0.0, float(st["carry"]) - cost)
-        st["px"] = px
-        st["done_day"] = day
-        st["note"] = f"{day} {qty}주 매수"
-        st["buys"] = (st["buys"] + [[day, qty, px]])[-400:]
+        it["shares"] = int(it["shares"]) + qty
+        it["invested"] = float(it["invested"]) + cost
+        it["carry"] = max(0.0, float(it["carry"]) - cost)
+        it["px"] = px
+        self.st["buys"] = (self.st["buys"] + [[day, qty, px, sym]])[-600:]
         self.save()
 
     # ---- 화면 ----
+    def series(self) -> list[list]:
+        """날짜별 [날짜, 넣은 돈 누계, 그날까지 산 주식의 평가액(종목별 마지막 체결가)]. 마지막 점은 지금 가격."""
+        held: dict[str, int] = {}
+        last: dict[str, float] = {}
+        inv = 0.0
+        out: dict[str, list] = {}
+        for b in self.st["buys"]:
+            day, q, px = b[0], b[1], b[2]
+            sym = b[3] if len(b) > 3 else (self.st["basket"][0]["symbol"] if self.st["basket"] else "")
+            held[sym] = held.get(sym, 0) + q
+            last[sym] = px
+            inv += q * px
+            out[day] = [day, inv, sum(held[s] * last[s] for s in held)]
+        return list(out.values())
+
     def view(self) -> dict:
         st = self.st
-        value = st["shares"] * st["px"]
-        return {"on": st["on"], "symbol": st["symbol"], "name": st["name"], "amount": st["amount"], "carry": st["carry"],
-                "shares": st["shares"], "invested": st["invested"], "value": value, "px": st["px"],
-                "gain": value - st["invested"] if st["shares"] else 0.0, "note": st["note"], "done_day": st["done_day"],
+        items = []
+        for it in st["basket"]:
+            v = it["shares"] * it["px"]
+            items.append({**it, "value": v, "gain": v - it["invested"] if it["shares"] else 0.0,
+                          "avg": it["invested"] / it["shares"] if it["shares"] else 0.0})
+        act = [i for i in items if i["weight"] > 0]
+        shares = sum(i["shares"] for i in items)
+        invested = sum(i["invested"] for i in items)
+        value = sum(i["value"] for i in items)
+        name = act[0]["name"] if len(act) == 1 else (f"{len(act)}종목 나눠" if act else "종목 없음")
+        first = act[0] if act else (items[0] if items else _item("069500", PRESETS["069500"], 1.0))
+        return {"on": st["on"], "amount": st["amount"], "basket": items, "name": name,
+                "symbol": first["symbol"], "carry": sum(i["carry"] for i in items), "shares": shares, "invested": invested,
+                "value": value, "gain": value - invested if shares else 0.0, "px": first["px"],
+                "avg": invested / shares if shares else 0.0, "note": st["note"], "done_day": st["done_day"],
                 "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "buys": st["buys"][-250:],
-                "avg": st["invested"] / st["shares"] if st["shares"] else 0.0, "presets": [[c, n] for c, n in PRESETS.items()],
-                "min": MIN_AMOUNT, "max": MAX_AMOUNT}
+                "series": self.series(), "presets": [[c, n] for c, n in PRESETS.items()], "min": MIN_AMOUNT, "max": MAX_AMOUNT,
+                "plan_from": st.get("plan_from", "")}

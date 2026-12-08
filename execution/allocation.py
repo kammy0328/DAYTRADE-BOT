@@ -28,6 +28,10 @@ from pathlib import Path
 log = logging.getLogger("alloc")
 
 SWEEP_DAYS = 20
+PLAN_DAYS = 250                              # 쉬는 돈을 약 1년(250거래일)에 나눠 넣는다
+PLAN_BUFFER_MIN, PLAN_BUFFER_PCT = 500_000, 0.10   # 비상금: 50만원 또는 주문가능의 10% 중 큰 쪽은 남긴다
+PLAN_CHANGE = 0.25                           # 지금 하루 금액과 25% 넘게 다를 때만 다시 제안
+PLAN_BASKET = [("069500", "KODEX 200", 1 / 3), ("360750", "TIGER 미국S&P500", 1 / 3), ("411060", "ACE KRX금현물", 1 / 3)]
 SWEEP_MIN_KRW = 50_000
 SWEEP_MIN_PCT = 0.05
 VALIDATED = (3_000_000, 30_000_000)        # 백테스트 기준 구간 (원)
@@ -141,29 +145,18 @@ class Allocator:
         fx = (fxv or {}).get("now") or fx_live or 0.0
 
         # 1. 미국 운용 금액 부족 → 환전할지, 언제·어떻게
+        self._us_need_krw = 0.0
         if us is not None:
             f = us.fund_view()
             if f and f["short"]:
                 out.append(self._judge_fx(us, f, kr_bp, fx, fxv))
 
-        # 2. 국내 단타 수익 → 얼마나 장기로 덜어 둘지
+        # 2. 장기 모으기 계획: 무엇을 얼마나 살지 프로그램이 정하고, 사용자는 수락·거절만
         sv = getattr(kr, "saver", None) if kr is not None else None
         if kr_live and sv is not None:
-            it = self._judge_sweep(kr, sv)
+            it = self._judge_plan(kr, sv, kr_bp)
             if it:
                 out.append(it)
-
-        # 3. 국내 쉬는 돈 (장기 모으기가 꺼져 있을 때만)
-        if kr_live and sv is not None and not sv.st["on"]:
-            cap = kr.risk.capital
-            idle = kr_bp - cap
-            if kr_bp > cap * 3 and idle >= 1_000_000:
-                out.append({"key": "kr_idle", "level": "info", "from": "국내 주문가능", "to": "장기 모으기",
-                            "title": f"국내 쉬는 돈 {_man(idle)}",
-                            "detail": f"주문가능 {_man(kr_bp)} 중 단타 운용 금액은 {_man(cap)}입니다. 쓰지 않는 돈을 매 거래일 "
-                                      f"조금씩 지수·금 ETF 로 모으는 장기 모으기를 켤 수 있습니다 (기본 꺼짐).",
-                            "why": ["장기 모으기는 시점을 고르지 않고 매일 같은 금액이 과거 30년 검증에서 가장 나았음"],
-                            "action": {"kind": "open", "view": "hold", "label": "장기 탭 열기"}})
 
         # 운용 금액 조정 (운용 금액 아래 알림과 같은 판단을 여기에도: 텔레그램 하루 한 번)
         for m, e in engines.items():
@@ -221,6 +214,7 @@ class Allocator:
                     "detail": "미국 단타 최근 성적이 약해 돈을 더 넣을 근거가 부족합니다. 성적이 회복되면 다시 판단합니다.",
                     "why": why + [ed["slow"] or f"최근 손익비 {ed['pf20']} < 1"]}
         krw = need_usd * fx if fx else 0.0
+        self._us_need_krw = krw                 # 장기 계획에서 이 돈은 빼 둔다 (같은 돈을 두 번 쓰지 않게)
         if not lvl or not fx or kr_bp < krw * 1.2:
             return {**base, "level": "move", "from": "입금", "title": "미국 운용 금액이 작습니다",
                     "detail": "국내 주문가능도 넉넉하지 않습니다. 토스 앱에서 달러를 채운 뒤 미국 탭 운용 금액을 올리세요.", "why": why}
@@ -248,7 +242,8 @@ class Allocator:
                 "detail": f"국내 주문가능 {_man(kr_bp)} 중 약 {_man(krw)}(${need_usd:,.0f})을 토스 앱에서 달러로 바꾼 뒤 미국 탭 운용 금액을 "
                           f"${lvl['capital']:,.0f} 로 올리세요. {how}", "why": why}
 
-    def _judge_sweep(self, kr, sv) -> dict | None:
+    def _sweep(self, kr) -> dict | None:
+        """덜어 두지 않은 국내 단타 수익 중 장기로 옮길 몫 (기본 절반, 성적·규모로 25~75%)."""
         cum = kr.db.cumulative()
         base = float(self.state["swept"].get("KR", 0.0))
         gain = float(cum.get("net") or 0.0) - base
@@ -259,30 +254,73 @@ class Allocator:
         share, why = 0.5, [f"덜어 두지 않은 국내 단타 수익 {gain:,.0f}원 (운용 금액의 {gain / cap * 100:.1f}%)"]
         if ed["grade"] == "약함":
             share += 0.25
-            why.append(f"단타 최근 성적이 약함 (최근 {ed['recent']}건 손익비 {ed['pf20']}) → 더 많이 덜어 둠")
+            why.append(f"단타 최근 성적이 약함 (최근 {ed['recent']}건 손익비 {ed['pf20']}) → 수익을 더 많이 덜어 둠")
         elif ed["grade"] == "좋음" and cap < VALIDATED[0]:
             share -= 0.25
-            why.append(f"운용 금액 {_man(cap)}이 작고 단타 성적이 좋음 (손익비 {ed['pf20']}) → 단타에 남겨 복리로 키움")
+            why.append(f"운용 금액 {_man(cap)}이 작고 단타 성적이 좋음 (손익비 {ed['pf20']}) → 수익 대부분은 단타에 남겨 키움")
         if cap >= VALIDATED[1]:
             share += 0.25
             why.append("운용 금액이 검증된 규모(3,000만원)를 넘음 → 단타는 더 키우지 않음")
         share = min(0.75, max(0.25, share))
         part = gain * share
-        add = max(1000, int(part / SWEEP_DAYS // 1000 * 1000))
+        return {"gain": gain, "share": share, "part": part, "add": part / SWEEP_DAYS, "why": why, "cum": float(cum.get("net") or 0.0)}
+
+    def _judge_plan(self, kr, sv, kr_bp: float) -> dict | None:
+        """장기 모으기 계획 = 바구니(지수·금 세 종목 똑같이) + 하루 금액(쉬는 돈을 1년에 나눔 + 단타 수익 덜어 둘 몫)."""
+        cap = float(kr.s.risk.capital) if not kr.s.risk.capital_max else kr_bp
+        buffer = max(PLAN_BUFFER_MIN, kr_bp * PLAN_BUFFER_PCT)
+        idle = kr_bp - cap - buffer - getattr(self, "_us_need_krw", 0.0)
+        sw = self._sweep(kr)
+        base = max(0.0, idle) / PLAN_DAYS
+        amount = int(min(sv.view()["max"], (base + (sw["add"] if sw else 0.0))) // 1000 * 1000)
         v = sv.view()
-        cur = v["amount"] if v["on"] else 0
-        new_amt = min(v["max"], cur + add)
-        why.append("장기 쪽 매수 시점은 고르지 않음 (과거 검증상 매일 같은 금액이 가장 나음) → 20거래일에 고르게 나눔")
-        if cap < VALIDATED[0] and share < 0.5:
-            keep = gain - part
-            why.append(f"남는 {keep:,.0f}원은 단타 운용 금액에 더하면 됩니다 (지금 {cap:,.0f}원)")
-        return {"key": "kr_sweep", "level": "move", "from": "국내 단타 수익", "to": "장기 모으기",
-                "title": f"국내 단타 수익의 {share * 100:.0f}%({_man(part)})를 장기로",
-                "detail": f"{SWEEP_DAYS}거래일 동안 {v['name']} 에 나눠 넣어 단타 손실 위험에서 떼어 둡니다. "
-                          f"장기 모으기 하루 금액 {cur:,}원 → {new_amt:,}원.",
-                "why": why,
-                "action": {"kind": "cmd", "market": "KR", "cmd": "save_config", "arg": {"on": True, "amount": new_amt},
-                           "label": "하루 금액 올리기", "sweep": float(cum.get("net") or 0.0)}}
+        cur_amt = v["amount"] if v["on"] else 0
+        cur_w = {i["symbol"]: i["weight"] for i in v["basket"] if i["weight"] > 0} if v["on"] else {}
+        new_w = {s: w for s, _, w in PLAN_BASKET}
+        same_mix = set(cur_w) == set(new_w) and all(abs(cur_w[s] - new_w[s]) < 0.05 for s in new_w)
+        if amount < 1000:
+            if not v["on"]:
+                return None
+            # 쉬는 돈이 없는데 모으기가 켜져 있으면: 단타 자금을 깎지 않도록 줄이기·끄기를 제안
+            title, arg = "장기 모으기 끄기 (쉬는 돈 없음)", {"on": False, "plan": "plan:off"}
+            detail = (f"주문가능 {_man(kr_bp)}에서 단타 운용 {_man(cap)}과 비상금 {_man(buffer)}을 빼면 남는 돈이 없습니다. "
+                      f"계속 사면 단타에 쓸 돈이 줄어듭니다.")
+            why = [f"주문가능 {_man(kr_bp)} − 단타 {_man(cap)} − 비상금 {_man(buffer)} = {_man(idle)}"]
+        else:
+            if v["on"] and same_mix and abs(amount - cur_amt) <= max(cur_amt * PLAN_CHANGE, 2000):
+                return None                                          # 지금 계획과 거의 같음 → 제안 없음
+            dec = self.state.get("declined_plan") or {}
+            if dec.get("until", 0) > time.time() and abs(amount - dec.get("amount", 0)) <= dec.get("amount", 0) * 0.5:
+                return None                                          # 거절한 계획과 비슷하면 30일 동안 다시 묻지 않음
+            mix = " · ".join(f"{n} {w * 100:.0f}%" for _, n, w in PLAN_BASKET)
+            title = (f"장기 모으기 시작: 매 거래일 {amount:,}원" if not v["on"]
+                     else f"장기 모으기 하루 {cur_amt:,}원 → {amount:,}원" + ("" if same_mix else " · 종목 나누기"))
+            detail = f"{mix}. 10시 이후 종목마다 1주가 될 때 사서 그대로 둡니다 (팔지 않음, 단타 손익과 따로)."
+            why = []
+            if idle > 0:
+                why.append(f"쉬는 돈 {_man(idle)} = 주문가능 {_man(kr_bp)} − 단타 운용 {_man(cap)} − 비상금 {_man(buffer)}"
+                           + (f" − 미국 환전 몫 {_man(self._us_need_krw)}" if getattr(self, "_us_need_krw", 0) else ""))
+                why.append(f"쉬는 돈은 {PLAN_DAYS}거래일(약 1년)에 나눠 넣음 → 하루 {int(base):,}원. 한 번에 넣으면 과거 평균은 더 높았지만 "
+                           "넣은 직후 하락하면 손실이 커서 나눠 넣음")
+            if sw:
+                why += sw["why"] + [f"수익의 {sw['share'] * 100:.0f}%({sw['part']:,.0f}원)를 {SWEEP_DAYS}거래일에 나눠 더함 → 하루 +{int(sw['add']):,}원"]
+            why.append("세 종목 똑같이: 2003~2026 5년 구간 61개 모두 5년 뒤 이익, 도중 최대 하락(중앙값) -4.2% "
+                       "(국내만이면 -30.5%, 5년 뒤 손실 구간 14%)")
+            why.append("사는 시점은 고르지 않음: 낙폭·200일선·급락일·VIX 로 고르는 규칙은 30년 검증에서 매일 같은 금액을 이기지 못함")
+            arg = {"on": True, "amount": amount, "basket": [{"symbol": s, "name": n, "weight": w} for s, n, w in PLAN_BASKET],
+                   "plan": f"plan:{time.strftime('%Y-%m-%d')}"}
+        action = {"kind": "cmd", "market": "KR", "cmd": "save_config", "arg": arg, "label": "수락", "decline": True}
+        if sw and arg.get("on"):
+            action["sweep"] = sw["cum"]
+        return {"key": "hold_plan", "level": "move", "from": "국내 주문가능", "to": "장기 모으기", "title": title,
+                "detail": detail, "why": why, "plan": {"amount": arg.get("amount", 0), "on": arg.get("on", False)}, "action": action}
+
+    def decline(self, key: str) -> dict:
+        it = next((i for i in self.items if i["key"] == key), None)
+        if key == "hold_plan" and it:
+            self.state["declined_plan"] = {"amount": (it.get("plan") or {}).get("amount", 0), "until": time.time() + 30 * 86400}
+            self._save()
+        return self.dismiss(key, 30)
 
     async def auto_apply(self, engines: dict) -> list[str]:
         """사용자가 '판단에 맡기기'를 켰으면 앱 안에서 할 수 있는 것(장기 모으기 하루 금액)만 자동 적용. 환전은 하지 않는다."""
@@ -291,15 +329,16 @@ class Allocator:
         done = []
         for it in list(self.items):
             ac = it.get("action") or {}
-            if it["key"] != "kr_sweep" or ac.get("kind") != "cmd":
+            if it["key"] != "hold_plan" or ac.get("kind") != "cmd":
                 continue
             e = engines.get(ac["market"])
             if e is None or e.mode != "live":
                 continue
             r = await e.command(ac["cmd"], ac["arg"])
             if r.get("ok"):
-                self.mark_swept("KR", float(ac["sweep"]))
-                msg = f"자동 적용: {it['title']} (하루 {ac['arg']['amount']:,}원)"
+                if ac.get("sweep") is not None:
+                    self.mark_swept("KR", float(ac["sweep"]))
+                msg = f"자동 수락: {it['title']}"
                 self._note(msg)
                 e.log("info", msg, "alloc")
                 self.items = [i for i in self.items if i["key"] != it["key"]]
