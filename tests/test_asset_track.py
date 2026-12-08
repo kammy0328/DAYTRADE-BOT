@@ -41,7 +41,8 @@ def _eng(market, cash, holds, at, fx=None, trades=()):
     return NS(mode="live", market=market, account=acct, fx_krw=fx, pf=NS(positions={}), om=NS(active_orders=lambda: []), db=db)
 
 
-def test_tracker_chain_with_deposit_and_twr(tmp_path):
+def test_tracker_chain_with_deposit_and_twr(tmp_path, caplog):
+    caplog.set_level("INFO")                       # 로그 문구를 실제로 만들어 본다 (12-09: 잘못된 % 서식으로 기록이 멈춤)
     t0 = datetime(2026, 12, 9, 7, 0, tzinfo=timezone.utc).timestamp()
     iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()   # noqa: E731
     tr = AssetTracker(tmp_path)
@@ -55,6 +56,7 @@ def test_tracker_chain_with_deposit_and_twr(tmp_path):
     assert tr.update({"KR": kr, "US": us}, now=t1)
     v = tr.view()
     assert v["gain"] == pytest.approx(100_000) and v["flow"] == pytest.approx(1_000_000)
+    assert any("입출금" in r.getMessage() for r in caplog.records)    # 서식 오류 없이 만들어져야 함
     assert v["twr"] == pytest.approx(100_000 / 7_400_000)
     assert v["principal"] == pytest.approx(8_400_000) and v["total"] == pytest.approx(8_500_000)
     kr.pf.positions = {"B": object()}                                  # 봇이 들고 있으면 기준점을 찍지 않는다

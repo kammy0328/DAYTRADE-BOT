@@ -179,7 +179,7 @@ class AssetTracker:
             self._check_drawdown()
             if flow:
                 self.st["flows"] = (self.st["flows"] + [{"t": cur["t"], "amount": flow}])[-60:]
-                log.info("입출금으로 보이는 변화 %+,.0f원 (투자 손익과 따로 셈)", flow)
+                log.info(f"입출금으로 보이는 변화 {flow:+,.0f}원 (투자 손익과 따로 셈)")
         self.st["last"] = {k: cur[k] for k in ("t", "total", "cash_krw", "usd", "fx", "holds")}
         start = self.st["start"]["total"]
         self.st["days"][_day(cur["t"])] = {"total": round(cur["total"]), "principal": round(start + self.st["flow"]),
