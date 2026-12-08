@@ -4,7 +4,7 @@
 1. 하루 한 번 4년 기록을 새로 받아(coin.history) 코인·전략 종류마다 설정을 워크포워드로 고른다 (coin.strategies.evaluate).
    두 해 모두 이익·낙폭 25% 미만인 것만 '매매 후보'. 없으면 그 코인은 관망.
 2. 탭은 항상 가상 매매(페이퍼)로 돈다. 백테스트와 같은 규칙·같은 비용.
-3. 현물은 업비트 키가 있고, 후보가 있고, 가상 매매를 14일 넘게 돌려 크게 빠지지 않았으면 그 코인만 실거래로 올린다.
+3. 현물은 업비트 키가 확인되고 그 코인이 워크포워드 후보(백테스트 통과)면 가상 기간 없이 바로 실거래로 올린다.
    실거래 몫은 내 자산의 일부(기본 5%)와 업비트 원화 잔고 중 작은 값. 봇이 산 수량만 판다 (원래 들고 있던 코인은 안 건드림).
 4. 실거래에서 낙폭이 기준을 넘거나, 다시 계산했을 때 후보에서 빠지면 가상 매매로 내리고 원인을 적는다.
 5. 진단: 최근 30일 실제(가상) 결과를 같은 기간 백테스트와 비교해 '실행 차이'인지 '전략이 시장에 안 맞는 구간'인지 가른다.
@@ -23,8 +23,6 @@ from coin import strategies as S
 log = logging.getLogger("coin")
 COINS = ("BTC", "ETH")
 DAY = 86400
-PROMOTE_DAYS = 14
-PROMOTE_MAX_DD = 0.15
 DEMOTE_DD = 0.10
 TUNE_EVERY = 20 * 3600
 FUND_H = 0.0001 / 8           # 선물 가상 매매의 시간당 펀딩비 추정 (보통 8시간 0.01%)
@@ -256,12 +254,6 @@ class Lane:
         fam, _, ok = self.plan(c)
         if not ok:
             return False, "워크포워드 두 해 모두 이익인 전략이 없어 가상 매매만"
-        days = (now - cc["since"]) / DAY
-        if days < PROMOTE_DAYS:
-            return False, f"가상 매매 {days:.0f}/{PROMOTE_DAYS}일"
-        dd = 1 - cc["equity"] / cc["peak"] if cc["peak"] else 0.0
-        if dd > PROMOTE_MAX_DD:
-            return False, f"가상 매매 낙폭 {dd * 100:.0f}% (기준 {PROMOTE_MAX_DD * 100:.0f}%)"
         if now - cc["demoted_at"] < 7 * DAY:
             return False, "최근 실거래에서 내려와 7일 쉬는 중"
         return True, "조건 충족"
@@ -271,10 +263,10 @@ class Lane:
             cc = self.st["coins"][c]
             if cc["mode"] == "paper":
                 ok, _ = self.promote_check(c, now)
-                if ok and not cc["pos"]:
+                if ok and not cc["pos"]:     # 가상 보유가 있으면 정리된 뒤 바로 (가상·실제 보유가 섞이지 않게)
                     cc["mode"] = "live"
                     cc["equity"] = cc["peak"] = self.st["capital"] / len(COINS)
-                    self.note(f"{c} 실거래 시작: 워크포워드 통과 + 가상 매매 {PROMOTE_DAYS}일 이상 · 운용 {cc['equity']:,.0f}원", tg=True)
+                    self.note(f"{c} 실거래 시작: 워크포워드(백테스트) 통과 · 운용 {cc['equity']:,.0f}원", tg=True)
                     self.save()
             else:
                 dd = 1 - cc["equity"] / cc["peak"] if cc["peak"] else 0.0

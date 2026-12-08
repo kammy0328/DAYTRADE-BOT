@@ -1477,7 +1477,7 @@ class Runner:
         """후보 전략 페이퍼: 지금 전략 페이퍼와 같은 시세·같은 가상 금액으로, 전략만 자동 판단 표의 2등으로."""
         from backtest.auto_tune import challenger
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-        ch = challenger(m)
+        ch = challenger(m) or self._last_cand(m)
         if ch is None:
             return None
         live = self.engines[m]
@@ -1495,6 +1495,7 @@ class Runner:
         e.cand = {"name": ch["name"], "label": ch["label"], "since": e.db.kv_get("cand_since", today),
                   "replay_score": ch["score"], "replay_days": ch["days"], "active_label": ch["active_label"],
                   "active_score": ch["active_score"]}
+        e.db.kv_set("cand_info", {k: ch.get(k) for k in ("name", "label", "score", "days", "active_label", "active_score")})
         pa = self.paper_engines.get(m)
         if pa is not None and abs(e.s.risk.capital - pa.s.risk.capital) > 1e-6:
             e._set_shadow_capital(pa.s.risk.capital)            # 지금 전략 페이퍼와 같은 금액으로 비교
@@ -1506,6 +1507,27 @@ class Runner:
         logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (리플레이 %d일 %+.2f%%, 지금 전략 %s %+.2f%%)", m,
                                           ch["label"], ch["days"], ch["score"] * 100, ch["active_label"], ch["active_score"] * 100)
         return e
+
+    def _last_cand(self, m: str) -> dict | None:
+        """자동 판단 표를 다시 계산하는 중이라 2등을 아직 모를 때: 지난번 후보 전략으로 후보 페이퍼를 이어서 켠다
+        (12-09: 업데이트로 다시 켜자 미국 표가 새로 계산 중이라 후보 탭이 사라졌다)."""
+        from backtest.walkforward import candidates
+        from storage.logger_db import LoggerDB
+        path = DATA_DIR / f"daytrade_{m.lower()}_cand.sqlite3"
+        if not path.exists():
+            return None
+        db = LoggerDB(str(path), "paper")
+        try:
+            info = db.kv_get("cand_info") or {"name": db.kv_get("cand_name")}
+        finally:
+            db.close()
+        name = (info or {}).get("name")
+        cands = candidates(m)
+        if not name or name not in cands:
+            return None
+        from backtest.auto_tune import label
+        return {"name": name, "label": info.get("label") or label(name), "params": cands[name], "score": info.get("score") or 0.0,
+                "days": info.get("days") or 0, "active_label": info.get("active_label") or "", "active_score": info.get("active_score") or 0.0}
 
     async def _stop_cand(self, m: str) -> None:
         e = self.cand_engines.pop(m, None)

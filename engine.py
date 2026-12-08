@@ -293,7 +293,8 @@ class Engine:
         now = self.clock.now()
         if getattr(self, "interactive", True):
             getattr(log, {"warn": "warning"}.get(level, level), log.info)(
-                ({"cand": "[후보] "}.get(getattr(self, "variant", ""), "[페이퍼] ") + msg) if getattr(self, "shadow", False) else msg)
+                ({"cand": "[후보] ", "penny": f"[{self.market} 동전주] "}.get(getattr(self, "variant", ""), "[페이퍼] ") + msg)
+                if getattr(self, "shadow", False) else msg)
         else:                       # 자동 판단용 리플레이 엔진: 과거 날짜를 돌리는 기록이라 실행 로그(bot.log)를 어지럽히지 않게
             log.debug("[리플레이] %s", msg)
         self.db.log_event(now, level, cat, msg)

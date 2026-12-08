@@ -117,16 +117,27 @@
     const base = (S.states || {})[S.market];
     // 실거래 | 페이퍼 | 후보 는 국내·미국 화면에서만. 전체·장기 투자는 시장 하나가 아니라 숨기고,
     // 코인은 토스에 코인 주문이 없어 항상 가상 매매라 '코인 페이퍼' 표시만 (누를 수 없음)
-    const seg = !!(base && base.mode === "live") && !["coin", "hold", "dash", "cspot", "cfut"].includes(S.view) && !S.market.endsWith("_N");
-    m.hidden = seg || ["hold", "dash", "cspot", "cfut"].includes(S.view);
-    m.disabled = S.view === "coin";
+    const stockView = groupOf() === "stock";
+    const seg = !!(base && base.mode === "live") && stockView && !S.market.endsWith("_N");
+    m.hidden = false;
+    m.disabled = false;
     $("#mseg").hidden = !seg;
+    // 동전주 탭: 전환 대신 지금 상태 (가상 매매 / 실거래) 와 실거래 조건
+    const lt = $("#laneTag");
+    const lane = stockView && S.market.endsWith("_N") ? (S.states[S.market] || {}).lane : null;
+    lt.hidden = !lane;
+    if (lane) {
+      lt.textContent = lane.mode === "live" ? "실거래" : "가상 매매";
+      lt.className = "lane-tag" + (lane.mode === "live" ? " live" : "");
+      lt.title = lane.text || "";
+    }
     if (seg) {
       const cur = vk().endsWith("_P") ? "paper" : vk().endsWith("_C") ? "cand" : "live";
       $("#mseg").querySelectorAll("button").forEach((b) => {
         const on = b.dataset.v === cur;
         b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
       });
+      requestAnimationFrame(() => movePill(false, "#mseg"));
       const cl = mkInfo(S.market).cand_label || ((S.cstates[S.market] || {}).cand || {}).label;
       $("#msegC").hidden = !candOn(S.market);
       const cu = (S.cstates[S.market] || {}).entry_until;
@@ -138,10 +149,6 @@
     }
     const mixed = gmode === "live" && Object.values(S.states || {}).some((st) => st && st.mode !== "live");
     m.title = mixed ? "실거래 · 미국은 페이퍼 (설정 > 시장별 모드)" : "실행 모드 바꾸기";
-    if (S.view === "coin") {
-      m.textContent = "코인 페이퍼"; m.className = "mode";
-      m.title = "코인은 토스 주문이 없어 공개 시세로 가상 매매만 합니다 (실거래·후보 없음)";
-    }
     $("#clock").textContent = (s.now || "").slice(11, 19);
     const ph = $("#phase");
     const waiting = ["CLOSED", "AFTER", "PREOPEN"].includes(s.phase) && s.next_open && s.now;
@@ -232,7 +239,6 @@
     const dc0 = s.auto && s.auto.doctor;
     if (dc0 && ["신호를 놓침", "체결 차이", "시장 국면"].includes(dc0.verdict)) notes.push(`자동 진단: ${dc0.verdict} → ${dc0.action}`);
     if (s.status) notes.push(s.status);
-    if (halted) notes.push("자동 매매가 정지 상태입니다. 손익 아래 '자동매매 시작'을 누르면 매수를 시작합니다.");
     if (s.risk.auto_hold) notes.push(s.risk.auto_hold);
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.event_factor < 1 && s.risk.event_reason) notes.push(`경제 일정: 지금 매수 수량 절반 (${s.risk.event_reason})`);
@@ -1061,7 +1067,6 @@
     location.reload();
   }
   $("#mode").addEventListener("click", () => {
-    if (S.view === "coin") return;
     const toLive = S.mode !== "live";
     $("#modeTitle").textContent = toLive ? "실거래로 전환할까요?" : "페이퍼로 전환할까요?";
     $("#modeBody").textContent = toLive
@@ -1095,7 +1100,7 @@
     $("#wMax").addEventListener("click", async () => setMax((await win("toggle")).max));
     $("#wClose").addEventListener("click", async () => { const r = await win("close"); if (r.ask && window.__askClose) window.__askClose(); });
     // 위쪽 막대 끌기 = Windows 기본 창 이동 (스냅·최대화 해제 포함). 버튼·입력칸 위에서는 끌지 않는다
-    const NOT = "button, input, a, select, textarea, .row, .mkt, .chip, .ver, .gear, .mode";
+    const NOT = "button, input, a, select, textarea, .row, .seg, .chip, .ver, .gear, .mode, .lane-tag";
     let down = null;
     document.addEventListener("mousedown", (e) => {
       if (e.button !== 0 || !e.target.closest || e.target.closest(NOT) || !e.target.closest(".drag-region")) return;
@@ -1691,120 +1696,103 @@
   });
 
   // ------------------------------------------------------------ 상태 반영
-  function movePill(still) {
-    const box = $("#mkt");
+  // 상단 두 줄: 윗줄 = 대시보드 · 분류(주식·코인·장기 투자), 아랫줄 = 고른 분류의 탭 (같은 모양의 알약 막대)
+  const COIN_VIEWS = ["coin", "cspot", "cfut"];
+  const groupOf = (v = S.view) => (v === "dash" ? "dash" : v === "hold" ? "hold" : COIN_VIEWS.includes(v) ? "coin" : "stock");
+  function movePill(still, sel = "#mkt") {
+    const box = $(sel);
+    if (!box) return;
     let pill = box.querySelector(".pill");
     if (!pill) { pill = document.createElement("i"); pill.className = "pill"; box.prepend(pill); still = true; }
-    const on = box.querySelector("button.on");
-    if (!on) { pill.style.width = "0px"; return; }
-    pill.classList.toggle("still", !!still);
-    const x = on.offsetLeft, moved = Math.abs((pill._x ?? x) - x) > 2;
+    const on = [...box.querySelectorAll("button.on")].find((x) => !x.hidden);
+    if (!on || box.offsetParent === null) { pill.style.width = "0px"; pill._x = undefined; return; }
+    pill.classList.toggle("still", !!still || pill._x === undefined);
+    const x = on.offsetLeft;
     pill._x = x;
     pill.style.width = on.offsetWidth + "px";
     pill.style.transform = `translateX(${x}px)`;
-    // 물방울: 움직이는 동안 살짝 납작해졌다가 도착하면 탱글하게 돌아온다
-    if (moved && !still && !reduceMotion()) {
-      pill.classList.remove("squish"); void pill.offsetWidth; pill.classList.add("squish");
-      clearTimeout(pill._sq); pill._sq = setTimeout(() => pill.classList.remove("squish"), 520);
-    }
-    if (still) requestAnimationFrame(() => pill.classList.remove("still"));
+    requestAnimationFrame(() => pill.classList.remove("still"));
   }
   let tabsAt = 0;
   function renderTabsSoon() { const t = performance.now(); if (t - tabsAt > 1000) { tabsAt = t; renderTabs(); } }
+  function tabBtn(box, key, label, onClick) {
+    let b = box.querySelector(`button[data-m="${key}"]`);
+    if (!b) {   // 버튼은 한 번만 만들고 이후엔 내용만 갱신 (클릭이 끊기지 않도록)
+      b = document.createElement("button");
+      b.type = "button"; b.dataset.m = key; b.setAttribute("role", "tab");
+      b.innerHTML = `<i class="live"></i><span>${label}</span><small></small>`;
+      b.addEventListener("click", onClick);
+      box.appendChild(b);
+    }
+    return b;
+  }
   function renderTabs() {
+    const g = groupOf();
+    document.body.classList.toggle("sub-off", g === "dash" || g === "hold");
+    // 윗줄: 대시보드 · 분류
+    $("#navDash").classList.toggle("on", g === "dash");
+    $("#navDash").setAttribute("aria-pressed", String(g === "dash"));
+    const anyStockOn = (S.markets || []).some((m) => {
+      const st = S.states[m.market];
+      return !((S.halted || {})[m.market] ?? (st ? st.risk.manual_pause : true));
+    });
+    const sv0 = svState();
+    const navDot = { stock: anyStockOn, coin: true, hold: !!(sv0 && sv0.on) };
+    $("#nav").querySelectorAll("button").forEach((b) => {
+      const on = b.dataset.g === g;
+      b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on));
+      b.querySelector(".live").classList.toggle("on", !!navDot[b.dataset.g]);
+    });
+    $("#nav").querySelector('[data-g="hold"]').title = `장기 투자 · ${sv0 && sv0.on ? "모으기 켜짐" : "모으기 꺼짐"}${sv0 && sv0.shares ? ` · ${sv0.shares}주` : ""}`;
+    // 아랫줄: 주식이면 시장 탭, 코인이면 김프·현물·선물
     const box = $("#mkt");
-    box.hidden = false;
-    let cb = box.querySelector('button[data-m="COIN"]');
-    if (!cb) {
-      cb = document.createElement("button");
-      cb.dataset.m = "COIN"; cb.setAttribute("role", "tab");
-      cb.innerHTML = '<i class="live on"></i><span>김프</span><small></small>';
-      cb.title = "비트코인 김치프리미엄 · 김프 헤지 페이퍼";
-      cb.addEventListener("click", () => showView("coin"));
-    }
-    cb.classList.toggle("on", S.view === "coin");
-    cb.setAttribute("aria-selected", S.view === "coin");
-    let ab = box.querySelector('button[data-m="ALL"]');
-    if (!ab) {
-      ab = document.createElement("button");
-      ab.dataset.m = "ALL"; ab.setAttribute("role", "tab");
-      ab.innerHTML = "<span>전체</span>";
-      ab.title = "주식·코인 전체 현황";
-      ab.addEventListener("click", () => showView("dash"));
-      const pill = box.querySelector(".pill");
-      box.insertBefore(ab, pill ? pill.nextSibling : box.firstChild);
-    }
-    ab.classList.toggle("on", S.view === "dash");
-    ab.setAttribute("aria-selected", S.view === "dash");
-    for (const m of S.markets) {
-      let b = box.querySelector(`button[data-m="${m.market}"]`);
-      if (!b) {   // 버튼은 한 번만 만들고 이후엔 내용만 갱신 (클릭이 끊기지 않도록)
-        b = document.createElement("button");
-        b.dataset.m = m.market;
-        b.setAttribute("role", "tab");
-        b.innerHTML = `<i class="live"></i><span>${m.label}</span><small></small><em class="run"></em>`;
-        b.addEventListener("click", () => switchMarket(m.market));
-        box.appendChild(b);
-      }
-      const k = vk(m.market), isP = k !== m.market;
+    for (const m of S.markets || []) {
+      const b = tabBtn(box, m.market, m.label, () => switchMarket(m.market));
+      b.hidden = g !== "stock";
+      const k = vk(m.market);
       const st = k.endsWith("_P") ? S.pstates[m.market] : k.endsWith("_C") ? S.cstates[m.market] : S.states[m.market];
       const p = st ? st.risk.pnl_pct : 0;
       const open = st ? ["OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION"].includes(st.phase) : m.open;
-      const on = m.market === S.market && (S.view || "stock") === "stock";
+      const on = m.market === S.market && g === "stock";
       b.classList.toggle("on", on);
-      b.setAttribute("aria-selected", on);
+      b.setAttribute("aria-selected", String(on));
       const sm = b.querySelector("small");
       sm.textContent = st ? pct(p) : ""; sm.className = cls(p);
       const haltedM = (S.halted || {})[k] ?? (st ? st.risk.manual_pause : true);
-      // 점 하나로 자동매매 상태: 초록(켜짐, 장중이면 숨쉬듯) · 빈 점(꺼짐, 옆에 '꺼짐' 글자)
+      // 점 하나로 자동매매 상태: 초록(켜짐, 장중이면 숨쉬듯) · 빈 점(꺼짐)
       const lv = b.querySelector(".live");
       lv.classList.toggle("on", !haltedM); lv.classList.toggle("open", !haltedM && open);
-      const run = b.querySelector(".run");
-      // 지금 보고 있는 쪽을 항상 글자로: 실거래 · 페이퍼 · 후보 (실거래가 꺼져 있으면 '실거래 꺼짐')
-      const kind = k.endsWith("_C") ? "후보" : k.endsWith("_P") ? "페이퍼"
-        : m.penny ? (st && st.mode === "live" ? "실거래" : "가상")
-        : st && st.mode === "live" ? "실거래" : st && st.mode === "demo" ? "데모" : "페이퍼";
-      run.textContent = !isP && haltedM ? `${kind} 꺼짐` : kind; run.hidden = false;
       b.classList.toggle("closed-mkt", !open);
-      b.setAttribute("aria-label", `${m.label}${isP ? " 페이퍼" : ""} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`);
-      b.title = `${m.label}${isP ? " 페이퍼" : ""} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
+      const kind = m.penny ? (st && st.mode === "live" ? "실거래" : "가상 매매") : k.endsWith("_C") ? "후보" : k.endsWith("_P") ? "페이퍼"
+        : st && st.mode === "live" ? "실거래" : "페이퍼";
+      const t = `${m.label} · ${kind} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
+      b.setAttribute("aria-label", t); b.title = t;
     }
-    // 코인 현물·선물 (전략 자동 선택 · 가상 매매 → 조건을 넘으면 실거래)
-    const lanes = [["CSPOT", "cspot", "코인 현물"], ["CFUT", "cfut", "코인 선물"]].map(([key, view, label]) => {
-      let lb = box.querySelector(`button[data-m="${key}"]`);
-      if (!lb) {
-        lb = document.createElement("button");
-        lb.dataset.m = key; lb.setAttribute("role", "tab");
-        lb.innerHTML = `<i class="live on"></i><span>${label}</span><small></small>`;
-        lb.addEventListener("click", () => showView(view));
-      }
-      lb.classList.toggle("on", S.view === view);
-      lb.setAttribute("aria-selected", S.view === view);
-      const ls = (L.tabs || {})[view];
-      if (ls) { lb.querySelector("small").textContent = ls.text; lb.querySelector(".live").classList.toggle("open", ls.live); lb.title = ls.title; }
-      return lb;
+    const coin = [["COIN", "coin", "김프"], ["CSPOT", "cspot", "현물"], ["CFUT", "cfut", "선물"]].map(([key, view, label]) => {
+      const b = tabBtn(box, key, label, () => showView(view));
+      b.hidden = g !== "coin";
+      b.querySelector(".live").classList.add("on");
+      const on = S.view === view;
+      b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on));
+      if (view !== "coin") {
+        const ls = (L.tabs || {})[view];
+        if (ls) { b.querySelector("small").textContent = ls.text; b.querySelector(".live").classList.toggle("open", ls.live); b.title = ls.title; }
+      } else b.title = "비트코인 김치프리미엄 · 김프 헤지 가상 매매";
+      return b;
     });
-    let hb = box.querySelector('button[data-m="HOLD"]');
-    if (!hb) {
-      hb = document.createElement("button");
-      hb.dataset.m = "HOLD"; hb.setAttribute("role", "tab");
-      hb.innerHTML = '<i class="live"></i><span>장기 투자</span><small></small>';
-      hb.title = "장기 투자 · 대기 자금 모으기 (단타와 따로 집계)";
-      hb.addEventListener("click", () => showView("hold"));
-    }
-    hb.classList.toggle("on", S.view === "hold");
-    hb.setAttribute("aria-selected", S.view === "hold");
-    const sv0 = svState();
-    // 다른 탭과 같은 모양: 켜져 있으면 초록 점, 작은 글씨는 숫자(모은 주식 수)만
-    hb.querySelector(".live").classList.toggle("on", !!(sv0 && sv0.on));
-    hb.querySelector("small").textContent = sv0 && sv0.shares ? `${sv0.shares}주` : "";
-    hb.title = `장기 투자 · ${sv0 && sv0.on ? "모으기 켜짐" : "모으기 꺼짐"} (단타와 따로 집계)`;
-    // 코인·장기 탭은 항상 맨 뒤. 이미 그 자리면 다시 붙이지 않는다 (다시 붙이면 마우스를 올린 상태가 풀려 깜빡임)
-    const tail = [cb, ...lanes, hb];
-    if (tail.some((el, i) => box.children[box.children.length - tail.length + i] !== el)) tail.forEach((el) => box.appendChild(el));
+    // 코인 탭은 시장 탭 뒤에 (이미 그 자리면 다시 붙이지 않는다: 다시 붙이면 마우스 올린 상태가 풀려 깜빡임)
+    if (coin.some((el, i) => box.children[box.children.length - coin.length + i] !== el)) coin.forEach((el) => box.appendChild(el));
     if (document.activeElement && box.contains(document.activeElement) && !document.activeElement.classList.contains("on")) document.activeElement.blur();
-    movePill(false);
+    movePill(false, "#mkt"); movePill(false, "#nav");
   }
+  $("#navDash").addEventListener("click", () => showView("dash"));
+  $("#nav").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.g === "stock") switchMarket(S.market);
+    else if (b.dataset.g === "coin") showView(COIN_VIEWS.includes(S.view) ? S.view : S.lastCoin || "coin");
+    else if (b.dataset.g === "hold") showView("hold");
+  });
 
   let switchSeq = 0;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1959,11 +1947,13 @@
   const sWon = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.round(Math.abs(v)).toLocaleString("ko-KR") + "원";
   const C = { chart: null, line: null, lines: [], data: null, n: 0 };
   // 탭 순서 (전체 · 국내 · 미국 · 코인 · 장기 투자): 오른쪽 탭으로 가면 화면이 왼쪽으로 밀려 나간다
-  const tabPos = (x) => x === "dash" ? 0 : x === "coin" ? 100 : x === "cspot" ? 101 : x === "cfut" ? 102 : x === "hold" ? 103
-    : 1 + Math.max(0, (S.markets || []).map((y) => y.market).indexOf(x));
+  // 화면이 밀려 들어오는 방향: 대시보드 → 주식(시장 순서) → 코인(김프·현물·선물) → 장기 투자
+  const tabPos = (x) => x === "dash" ? 0 : x === "coin" ? 200 : x === "cspot" ? 201 : x === "cfut" ? 202 : x === "hold" ? 300
+    : 100 + Math.max(0, (S.markets || []).map((y) => y.market).indexOf(x));
   let viewSeq = 0;
   async function showView(v) {
     if (S.view === v) return;
+    if (COIN_VIEWS.includes(v)) S.lastCoin = v;
     const from = S.view === "stock" || !S.view ? S.market : S.view;
     const seq = ++viewSeq;
     S.view = v;
@@ -2132,7 +2122,7 @@
   function renderAlloc(a) {
     const items = (a && a.items) || [];
     S.allocN = items.filter((i) => i.level !== "info").length;
-    const tab = document.querySelector('#mkt button[data-m="ALL"]');
+    const tab = $("#navDash");
     if (tab) { let dot = tab.querySelector(".adot"); if (!dot) { dot = document.createElement("i"); dot.className = "adot"; tab.appendChild(dot); } dot.hidden = !S.allocN; dot.title = `자금 배분 제안 ${S.allocN}건`; }
     allocToast(items);
     S.allocAuto = !!(a && a.auto_sweep);

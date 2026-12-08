@@ -178,8 +178,7 @@ async def test_spot_promotion_live_buy_sell_and_demotion(tmp_path, monkeypatch):
     hub.tune = {"spot": {"BTC": {"use": "pos", "params": S.DEFAULTS[("spot", "BTC")][1],
                                  "families": {"pos": {"oos": [{"mdd": 0.1}, {"mdd": 0.08}]}}}}}
     ok, why = ln.promote_check("BTC", now)
-    assert not ok and "/14일" in why
-    cc["since"] = now - 15 * 86400
+    assert ok, why                                            # 백테스트 통과 + 키 확인 → 가상 기간 없이 바로
     ln.ensure_capital()
     ln._promotion(now)
     assert cc["mode"] == "live" and cc["equity"] == ln.st["capital"] / 2

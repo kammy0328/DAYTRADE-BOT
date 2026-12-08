@@ -173,17 +173,12 @@ async def test_reconciler_skip_and_adopt_only(settings, clock):
 
 def test_promote_and_demote_rules():
     from execution.penny_lane import promote_check, demote_check
-    days = [f"2026-11-{d:02d}" for d in range(1, 21)]
-    daily = {d: 3000.0 for d in days[::2]}
-    ok, why = promote_check(days, daily, 500_000, True, True, None, "2026-11-21")
-    assert ok, why
-    assert not promote_check(days, daily, 500_000, True, False, None, "2026-11-21")[0]      # 메인이 실거래 아님
-    assert not promote_check(days, daily, 500_000, False, True, None, "2026-11-21")[0]      # 리플레이 검증 실패
-    assert not promote_check(days[:12], daily, 500_000, True, True, None, "2026-11-21")[0]  # 기록 부족
-    assert not promote_check(days, {d: -10.0 for d in days}, 500_000, True, True, None, "2026-11-21")[0]
-    assert not promote_check(days, daily, 500_000, True, True, "2026-11-15", "2026-11-21")[0]   # 내려온 지 6일
-    dd = {**daily, days[5]: -40_000.0}                  # 낙폭 8% > 6%
-    assert not promote_check(days, dd, 500_000, True, True, None, "2026-11-21")[0]
+    ok, why = promote_check(True, True, None, "2026-11-21")
+    assert ok, why                                                                     # 검증 통과면 가상 기간 없이 바로
+    assert not promote_check(True, False, None, "2026-11-21")[0]                      # 메인이 실거래 아님
+    assert not promote_check(False, True, None, "2026-11-21")[0]                      # 리플레이 검증 실패
+    assert not promote_check(True, True, "2026-11-15", "2026-11-21")[0]               # 내려온 지 6일
+    assert promote_check(True, True, "2026-11-01", "2026-11-21")[0]
     live = {"2026-11-22": 10_000.0, "2026-11-23": -50_000.0}
     assert demote_check(live, "2026-11-22", 500_000, 0, True)[0]                           # 고점 대비 10% 하락
     assert not demote_check({"2026-11-22": 1000.0}, "2026-11-22", 500_000, 0, True)[0]
@@ -272,11 +267,12 @@ async def test_penny_lanes_manager_promotes_when_rules_pass(settings, data_dir, 
     runner = SimpleNamespace(_shared=SimpleNamespace(trading_enabled=True), engines={"KR": SimpleNamespace(mode="live")},
                              assets=SimpleNamespace(now_view={"total": 10_000_000}))
     lanes = PL.PennyLanes(runner, data_dir)
-    lanes.lane("KR")["run_days"] = [f"2026-11-{d:02d}" for d in range(1, 21)]
     await lanes.ensure()
-    assert started == [False]                                             # 처음엔 가상 매매
+    assert started == [False]                                             # 검증 전엔 가상 매매
+    await lanes.ensure()
+    assert started == [False] and "검증" in lanes.lane("KR")["why"]
     (data_dir / "active_params_kr_penny.json").write_text(json.dumps({"proven": True}), encoding="utf-8")
-    await lanes.ensure()
+    await lanes.ensure()                                                  # 리플레이 검증 통과 → 기록 기간 없이 바로
     assert lanes.lane("KR")["mode"] == "live" and started == [False, True], lanes.lane("KR")["why"]
     assert lanes.view("KR")["mode"] == "live"
     assert json.loads((data_dir / "lane_penny.json").read_text(encoding="utf-8"))["KR"]["mode"] == "live"

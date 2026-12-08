@@ -1278,7 +1278,7 @@ body.sw-out .sit, body.sw-out .notice { opacity: 0; transform: translateX(calc(v
 .mkt button[data-m="HOLD"] { min-width: 93px; }
 /* 코인 현물·선물 탭 */
 body.lane-on .sit, body.lane-on .runway, body.lane-on .notice, body.lane-on .grid, body.lane-on .lower { display: none; }
-body.lane-on .bar-mid .chip { display: none; }
+body.lane-on .sub-right .chip, body.coin-on .sub-right .chip { display: none; }
 body.vw-out .lane { opacity: 0; transform: translateX(calc(var(--dir, 1) * -18px)); }
 body.view-in .lane { opacity: 0; transform: translateX(calc(var(--dir, 1) * 18px)); transition: none; }
 .lane { transition: opacity .25s ease, transform .3s var(--ease); }
@@ -1296,15 +1296,80 @@ body.view-in .lane { opacity: 0; transform: translateX(calc(var(--dir, 1) * 18px
 .ln-doc { display: grid; gap: 10px; font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
 .ln-doc b { color: var(--ink); }
 .ln-log li { font-size: 12px; color: var(--ink-2); }
-/* 탭이 많을 때 (동전주·코인 탭까지 9개): 보고 있지 않은 탭부터 글자를 줄이고, 그래도 넘치면 옆으로 밀어 본다 */
-@media (max-width: 1800px) {
-  .mkt button:not(.on) .run { display: none; }
-  .mkt button[data-m="KR"], .mkt button[data-m="US"] { min-width: 118px; }
+
+/* ======================================================================
+   상단 (12-09): 두 줄로 단순하게
+   - 윗줄: 실행 모드 · 대시보드(따로) · 분류(주식 · 코인 · 장기 투자) ··· 시계 · 장 상태 · 묻기 · 설정 · 버전
+   - 아랫줄: 고른 분류의 탭 (주식: 국내 · 미국 · 국내 동전주 · 미국 동전주 / 코인: 김프 · 현물 · 선물)
+             + 오른쪽에 보기 전환(실거래 · 페이퍼 · 후보) · 오늘 전략 · 시장 필터
+   - 모든 내비게이션은 같은 알약 막대(.seg) 하나로 통일. 대시보드·장기 투자에서는 아랫줄을 접는다
+   ====================================================================== */
+body { grid-template-rows: auto auto auto auto minmax(0, 1fr) minmax(180px, 25vh) 28px; }
+.bar { display: block; height: auto; padding: 0; }
+body.windowed .bar { padding-right: 0; }
+.bar-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 48px; padding: 0 16px; }
+body.windowed .bar-row { padding-right: 148px; }
+.bar-row .bar-left, .bar-row .bar-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.bar-row .bar-left { gap: 12px; }
+.bar-sub { display: flex; align-items: center; justify-content: space-between; gap: 14px; height: 46px; padding: 0 16px;
+  border-top: 1px solid var(--line); overflow: hidden; transition: height .25s var(--ease), opacity .2s, border-color .25s; }
+body.sub-off .bar-sub { height: 0; opacity: 0; border-top-color: transparent; pointer-events: none; }
+.sub-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.sub-right .chip { min-width: 0; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 알약 막대 하나로 통일 (분류 · 시장 탭 · 보기 전환) */
+.bar .seg { position: relative; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
+  background: #0d0d0e; border: 1px solid var(--line-2); isolation: isolate; flex: none; box-shadow: none; }
+.bar .seg .pill { position: absolute; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 999px; background: #26262a; z-index: 0;
+  border: 0; box-shadow: none; pointer-events: none; transition: transform .28s cubic-bezier(.2, .8, .2, 1), width .28s cubic-bezier(.2, .8, .2, 1); }
+.bar .seg .pill.still { transition: none; }
+.bar .seg button { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 7px; height: 30px; min-width: 0;
+  margin: 0; padding: 0 13px; border: 0; border-radius: 999px; background: transparent; color: #8d8d94; font-size: 12.5px; font-weight: 600;
+  line-height: 1; letter-spacing: -.01em; white-space: nowrap; cursor: pointer; transition: color .2s; text-shadow: none; }
+.bar .seg button::before, .bar .seg button::after { content: none; }
+.bar .seg button:hover:not(.on) { color: #e6e6ea; background: transparent; }
+.bar .seg button.on { color: #f4f4f6; background: transparent; }
+.bar .seg button:focus-visible { outline: 1px solid var(--ink-3); outline-offset: 1px; }
+.bar .seg button small { font-size: 11.5px; font-weight: 550; opacity: 1; font-variant-numeric: tabular-nums; color: #6b6b70; }
+.bar .seg button small.up { color: var(--up); } .bar .seg button small.down { color: var(--down); }
+.bar .seg button.on small { color: #a9a9b0; }
+.bar .seg button.on small.up { color: #ff7b7b; } .bar .seg button.on small.down { color: #7fa9ff; }
+.bar .seg button.closed-mkt small { opacity: .6; }
+.bar .seg button .live { width: 7px; height: 7px; border-radius: 50%; opacity: 1; background: transparent; flex: none;
+  box-shadow: inset 0 0 0 1.5px #55555b; animation: none; }
+.bar .seg button .live.on { background: #2fbf71; box-shadow: 0 0 0 3px rgba(47, 191, 113, .16); }
+.bar .seg button .live.on.open { animation: breathe 1.8s ease-in-out infinite; }
+.bar .seg button.on .live:not(.on) { box-shadow: inset 0 0 0 1.5px #8a8a90; }
+.bar .mkt button[data-m] { min-width: 0; margin: 0; }
+.bar .mkt button[data-m="KR"], .bar .mkt button[data-m="US"] { min-width: 112px; justify-content: center; }
+/* 보기 전환: 같은 알약, 고른 쪽은 색 점으로 구분 (실거래 빨강 · 페이퍼 흰색 · 후보 노랑) */
+.bar .mseg button { font-size: 12px; padding: 0 12px; }
+.bar .mseg button.on { background: transparent; color: #f4f4f6; }
+.bar .mseg .vdot { width: 6px; height: 6px; border-radius: 50%; background: #55555b; flex: none; }
+.bar .mseg button[data-v="live"].on .vdot { background: var(--up); }
+.bar .mseg button[data-v="paper"].on .vdot { background: #ececec; }
+.bar .mseg button[data-v="cand"].on .vdot { background: #f2b33d; }
+.bar .mseg button.busy { opacity: .55; cursor: progress; }
+/* 대시보드: 분류와 떨어진 단독 버튼 */
+.nav-dash { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: #0d0d0e; color: #8d8d94; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  transition: color .2s, background .2s, border-color .2s; flex: none; }
+.nav-dash svg { width: 13px; height: 13px; fill: currentColor; opacity: .9; }
+.nav-dash:hover { color: #e6e6ea; }
+.nav-dash.on { color: #f4f4f6; background: #26262a; border-color: #3a3a40; }
+.nav-dash .adot { position: absolute; top: 5px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: #f2b33d;
+  box-shadow: 0 0 0 3px rgba(242, 179, 61, .16); }
+.nav-dash .adot[hidden] { display: none; }
+.nav-dash:focus-visible { outline: 1px solid var(--ink-3); outline-offset: 2px; }
+/* 동전주 탭의 상태 표시 (전환 버튼 자리) */
+.lane-tag { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 999px; flex: none;
+  border: 1px solid var(--line-2); background: #0d0d0e; color: var(--ink-2); font-size: 12px; font-weight: 600; cursor: default; }
+.lane-tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #ececec; margin-right: 7px; }
+.lane-tag.live { color: #ffb0b0; border-color: rgba(255, 92, 92, .45); }
+.lane-tag.live::before { background: var(--up); }
+.bar .mode { height: 30px; }
+@media (max-width: 1100px) {
+  .sub-right .chip.regime { display: none; }
+  .bar .mkt button[data-m="KR"], .bar .mkt button[data-m="US"] { min-width: 0; }
 }
-@media (max-width: 1580px) {
-  .mkt button:not(.on) small { display: none; }
-  .mkt button { padding: 0 9px; }
-  .mkt button[data-m] { min-width: 0; }
-}
-.bar-mid { overflow-x: auto; scrollbar-width: none; }
-.bar-mid::-webkit-scrollbar { display: none; }
+@media (prefers-reduced-motion: reduce) { .bar .seg .pill, .bar-sub { transition: none; } }

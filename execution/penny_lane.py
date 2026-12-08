@@ -1,12 +1,12 @@
-"""동전주 탭 운영: 가상 매매는 항상, 조건을 모두 넘으면 자동으로 실거래로 올리고, 나빠지면 내린다.
+"""동전주 탭 운영: 백테스트(리플레이) 검증을 넘으면 가상 기간 없이 바로 실거래, 나빠지면 가상으로 내린다.
 
 올리는 조건 (모두):
 - 메인 단타가 실거래 모드 (토스 주문이 켜진 실행)
-- 자동 판단(리플레이)이 검증된 전략을 골랐다: 20거래일 이상 · 합계 + · 앞·뒤 절반 모두 + · 신뢰도 80% · 거래한 날 8일
-- 가상 매매가 20거래일 이상 돌았고, 최근 20거래일 가상 손익이 + 이며 그 사이 낙폭이 운용 몫의 6% 미만
+- 자동 판단(리플레이 백테스트)이 검증된 전략을 골랐다: 20거래일 이상 · 합계 + · 앞·뒤 절반 모두 + · 신뢰도 80% · 거래한 날 8일
 - 실거래에서 내려온 지 10일이 지났다
+검증을 넘기 전에는 1등 후보로 가상 매매를 계속한다 (기록을 쌓고 실제·리플레이 차이를 진단하려고).
 내리는 조건 (하나라도): 실거래 손익이 올라간 뒤 고점보다 운용 몫의 8% 넘게 빠짐 · 자동 판단이 이틀 연속 검증 실패 ·
-메인 단타가 실거래가 아님. 바꾸는 때는 장이 닫혀 있고 보유·미체결이 없을 때만 (장중에 엔진을 갈아 끼우지 않는다).
+메인 단타가 실거래가 아님. 엔진을 바꾸는 때는 보유·미체결이 없을 때만.
 운용 몫: 총자산의 5% (탭마다). 총자산을 모르면 국내 50만원 · 미국 $350.
 """
 from __future__ import annotations
@@ -21,9 +21,6 @@ from pathlib import Path
 
 log = logging.getLogger("main")
 
-PROMOTE_DAYS = 20
-PROMOTE_MAX_DD = 0.06
-PROMOTE_MIN_TRADE_DAYS = 5
 DEMOTE_DD = 0.08
 COOLDOWN_DAYS = 10
 DEFAULT_SHARE = 0.05
@@ -34,38 +31,15 @@ def _days_between(a: str, b: str) -> int:
     return (date.fromisoformat(b) - date.fromisoformat(a)).days
 
 
-def _mdd(vals: list[float]) -> float:
-    eq = pk = mdd = 0.0
-    for v in vals:
-        eq += v
-        pk = max(pk, eq)
-        mdd = max(mdd, pk - eq)
-    return mdd
-
-
-def promote_check(run_days: list[str], daily: dict[str, float], capital: float, proven: bool, live_ok: bool,
-                  demoted_at: str | None, today: str) -> tuple[bool, str]:
-    """daily: 날짜 → 가상 매매 순손익 (거래한 날만). run_days: 가상 매매가 장 마감까지 돈 날."""
+def promote_check(proven: bool, live_ok: bool, demoted_at: str | None, today: str) -> tuple[bool, str]:
+    """가상 매매 기간은 보지 않는다: 리플레이 백테스트 검증을 넘으면 바로 실거래."""
     if not live_ok:
         return False, "메인 단타가 실거래가 아니라 가상 매매만 합니다"
     if not proven:
-        return False, "리플레이 검증을 넘은 전략이 아직 없습니다 (20거래일 · 앞뒤 절반 모두 이익 · 신뢰도 80%)"
+        return False, "리플레이 검증을 넘은 전략이 아직 없습니다 (넘으면 바로 실거래)"
     if demoted_at and _days_between(demoted_at, today) < COOLDOWN_DAYS:
         return False, f"실거래에서 내려온 지 {_days_between(demoted_at, today)}일 (10일 뒤 다시 봅니다)"
-    days = sorted(set(run_days))[-PROMOTE_DAYS:]
-    if len(days) < PROMOTE_DAYS:
-        return False, f"가상 매매 {len(days)}/{PROMOTE_DAYS}거래일"
-    vals = [daily.get(d, 0.0) for d in days]
-    net = sum(vals)
-    traded = sum(1 for d in days if d in daily)
-    if traded < PROMOTE_MIN_TRADE_DAYS:
-        return False, f"최근 {PROMOTE_DAYS}거래일 중 거래한 날 {traded}일 (5일 이상 필요)"
-    if net <= 0:
-        return False, f"최근 {PROMOTE_DAYS}거래일 가상 손익 {net:+,.2f} (이익이어야 실거래)"
-    dd = _mdd(vals)
-    if capital > 0 and dd > PROMOTE_MAX_DD * capital:
-        return False, f"최근 {PROMOTE_DAYS}거래일 가상 낙폭 {dd / capital * 100:.1f}% (6% 미만이어야 실거래)"
-    return True, f"최근 {PROMOTE_DAYS}거래일 가상 {net:+,.2f} · 낙폭 {(dd / capital * 100) if capital else 0:.1f}% · 리플레이 검증 통과"
+    return True, "리플레이 검증 통과 → 바로 실거래"
 
 
 def demote_check(live_daily: dict[str, float], since: str, capital: float, proven_streak_bad: int,
@@ -219,9 +193,9 @@ class PennyLanes:
     async def _ensure_one(self, m: str) -> None:
         x = self.lane(m)
         e = self.engines.get(m)
-        want_live = x["mode"] == "live" and self._live_ok(m)
+        today = None
         if e is None:
-            await self.start(m, live=want_live)
+            await self.start(m, live=x["mode"] == "live" and self._live_ok(m))
             return
         flat = not e.pf.positions and not e.om.active_orders()
         closed = not e._is_market_hours()
@@ -231,40 +205,37 @@ class PennyLanes:
             e._set_shadow_capital(cap)
         today = e.clock.now().astimezone(e.tz).date().isoformat()
         if e.phase.value == "AFTER" and not e.lane_live and today not in x["run_days"]:
-            x["run_days"] = (x["run_days"] + [today])[-60:]           # 장 마감까지 가상 매매가 돈 날
-        if closed and flat and x["checked"] != today and e.phase.value in ("AFTER", "CLOSED") and not (e._tune_task and not e._tune_task.done()):
-            x["checked"] = today
-            self._decide(m, e, x, today)
-        if x["mode"] == "live" and not self._live_ok(m):
+            x["run_days"] = (x["run_days"] + [today])[-60:]           # 장 마감까지 가상 매매가 돈 날 (참고용)
+        tuning = bool(e._tune_task and not e._tune_task.done())
+        if x["mode"] == "paper":
+            if not tuning:                                            # 계산 중엔 반쪽 결과로 정하지 않는다
+                ok, why = promote_check(self._proven(m), self._live_ok(m), x.get("demoted_at"), today)
+                x["why"] = why
+                if ok:
+                    x.update(mode="live", since=today, bad=0)
+                    log.warning("%s 동전주 탭을 실거래로 올립니다: %s", m, why)
+        elif not self._live_ok(m):
             x.update(mode="paper", why="메인 단타가 실거래가 아니라 동전주도 가상으로 돌립니다", bad=0)   # 성적 문제가 아니라 대기 없이
+        elif closed and not tuning and x["checked"] != today and e.phase.value in ("AFTER", "CLOSED"):
+            x["checked"] = today                                      # 하루 한 번 (장 마감 뒤 새 계산 결과로)
+            self._decide_live(m, e, x, today)
         want_live = x["mode"] == "live" and self._live_ok(m)
-        if want_live != bool(e.lane_live) and closed and flat:
+        if want_live != bool(e.lane_live) and flat:
             await self.stop(m)
             await self.start(m, live=want_live)
             self._notify(m, x)
         self._refresh_view(m)
 
-    def _decide(self, m: str, e, x: dict, today: str) -> None:
+    def _decide_live(self, m: str, e, x: dict, today: str) -> None:
         proven = self._proven(m)
-        if x["mode"] == "live":
-            x["bad"] = 0 if proven else x["bad"] + 1
-            live_daily = {d["day"]: d["net"] for d in e.db.daily_summary(120)}
-            down, why = demote_check(live_daily, x.get("since") or today, float(e.s.risk.capital), x["bad"], self._live_ok(m))
-            if down:
-                x.update(mode="paper", demoted_at=today, why=why, bad=0)
-                log.warning("%s 동전주 탭을 가상 매매로 내립니다: %s", m, why)
-            else:
-                x["why"] = "실거래 유지: 조건 정상"
-            return
-        from storage.logger_db import LoggerDB
-        db = LoggerDB(e.s.db_path, "paper") if e.mode != "paper" else e.db
-        daily = {d["day"]: d["net"] for d in db.daily_summary(120)}
-        ok, why = promote_check(x["run_days"], daily, float(e.s.risk.capital), proven, self._live_ok(m),
-                                x.get("demoted_at"), today)
-        x["why"] = why
-        if ok:
-            x.update(mode="live", since=today, bad=0)
-            log.warning("%s 동전주 탭을 실거래로 올립니다: %s", m, why)
+        x["bad"] = 0 if proven else x["bad"] + 1
+        live_daily = {d["day"]: d["net"] for d in e.db.daily_summary(120)}
+        down, why = demote_check(live_daily, x.get("since") or today, float(e.s.risk.capital), x["bad"], self._live_ok(m))
+        if down:
+            x.update(mode="paper", demoted_at=today, why=why, bad=0)
+            log.warning("%s 동전주 탭을 가상 매매로 내립니다: %s", m, why)
+        else:
+            x["why"] = "실거래 유지: 조건 정상"
 
     def _notify(self, m: str, x: dict) -> None:
         name = "국내" if m == "KR" else "미국"
@@ -283,10 +254,10 @@ class PennyLanes:
         self._view[m] = {
             "mode": "live" if live else "paper", "share": x["share"],
             "capital": float(e.s.risk.capital) if e is not None else None,
-            "run_days": n, "need_days": PROMOTE_DAYS, "proven": self._proven(m), "why": x["why"],
+            "run_days": n, "proven": self._proven(m), "why": x["why"],
             "demoted_at": x.get("demoted_at"), "since": x.get("since"),
             "text": (f"동전주 실거래 중 (총자산의 {x['share'] * 100:.0f}%) · {x['why']}" if live else
-                     f"동전주 가상 매매 (총자산의 {x['share'] * 100:.0f}%) · 실거래 조건: " + (x["why"] or f"가상 매매 {n}/{PROMOTE_DAYS}거래일")),
+                     f"동전주 가상 매매 (총자산의 {x['share'] * 100:.0f}%) · " + (x["why"] or "리플레이 검증을 넘으면 바로 실거래")),
             "at": time.time(),
         }
 

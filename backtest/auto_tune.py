@@ -186,12 +186,12 @@ def challenger(market: str) -> dict | None:
     base = sum(mat.get(act, {}).get(d, 0.0) for d in days)
     out = {"name": best, "label": label(best), "params": cands[best], "score": score, "days": len(days),
            "active": act, "active_label": label(act), "active_score": base}
-    done = sum(1 for k in cands if k not in CHALLENGER_SKIP and full(mat.get(k, {})))
-    if done >= len([k for k in cands if k not in CHALLENGER_SKIP]):    # 모든 후보가 다 계산됐을 때만 기억
-        try:
-            cache.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            pass
+    # 지금 전략과 이 후보 둘 다 같은 날들로 다 계산된 결과는 기억해 둔다 (다시 계산하는 동안에도 후보 페이퍼가 이어지게).
+    # 예전엔 모든 후보가 다 끝났을 때만 기억해서, 후보가 많은 미국은 새로 계산하는 동안 후보가 아예 없었다
+    try:
+        cache.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
     return out
 
 
@@ -329,6 +329,7 @@ class AutoTuner:
             if body and (body.get("penalty", 0) != pen or body.get("v") != MATRIX_VERSION):
                 mat, detail = {}, {}     # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산
             cands = candidates(self.market, self.lane)
+            cands = self._ordered(cands)
             have = sorted({d for row in mat.values() for d in row})
             window = have[-min(LOOKBACK, max(len(have), MIN_DAYS)):]
             # 새로 넣은 후보가 지난 날짜 기록이 없으면 그 기간을 다시 받아 같은 날들로 비교한다
@@ -376,6 +377,22 @@ class AutoTuner:
             return res
         finally:
             self.running = False
+
+    def _ordered(self, cands: dict) -> dict:
+        """계산 순서: 기본 → 지금 쓰는 전략 → 지난 2등 → 나머지. 표를 새로 만들 때 '지금 vs 2등' 비교(후보 페이퍼)가
+        가장 먼저 가능해지도록."""
+        first = [DEFAULT if not self.lane else "pn_base"]
+        try:
+            first.append(json.loads((DATA_DIR / f"active_params_{self.key}.json").read_text(encoding="utf-8")).get("pick"))
+        except (OSError, ValueError):
+            pass
+        try:
+            first.append(json.loads((DATA_DIR / f"challenger_{self.key}.json").read_text(encoding="utf-8")).get("name"))
+        except (OSError, ValueError):
+            pass
+        out = {k: cands[k] for k in dict.fromkeys(x for x in first if x in cands)}
+        out.update({k: v for k, v in cands.items() if k not in out})
+        return out
 
     @staticmethod
     def sanity(detail: dict, mat: dict) -> str:
