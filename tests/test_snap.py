@@ -98,3 +98,23 @@ def test_snap_outcomes_groups_forward_returns(tmp_path):
     assert out["snaps"]["n"] == 2
     assert g["수급(외인+기관 / 거래량)"]["순매수 5%↑"] == [1, 100.0, 1.0]
     assert g["호가 차이"]["30bp 초과"] == [1, -100.0, 0.0]
+
+
+def test_background_job_failures_surface_after_three():
+    e, _ = fake_engine()
+    logs = []
+    e.log = lambda lvl, msg, *a: logs.append((lvl, msg))
+
+    async def boom():
+        raise RuntimeError("x")
+
+    async def fine():
+        return None
+    for _ in range(2):
+        asyncio.run(e._guard_async("장기 모으기", boom))
+    assert logs == []
+    asyncio.run(e._guard_async("장기 모으기", boom))
+    asyncio.run(e._guard_async("장기 모으기", boom))
+    assert len(logs) == 1 and logs[0][0] == "warn" and "장기 모으기" in logs[0][1]   # 세 번째에 한 번만
+    asyncio.run(e._guard_async("장기 모으기", fine))
+    assert logs[-1] == ("info", "장기 모으기 다시 정상")

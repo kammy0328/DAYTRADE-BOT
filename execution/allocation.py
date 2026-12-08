@@ -41,6 +41,7 @@ GROW_SHARE = 0.5          # 바닥을 채우고 남는 돈 중 단타로 키우�
 KR_SHARE = 2 / 3          # 그 몫 중 국내 비중 (같은 기간 리플레이 국내 +8.1% · 미국 +2.0%)
 CAP_CHANGE = 0.15         # 지금 운용 금액과 15% 넘게 다를 때만 제안
 CAP_COOLDOWN_S = 3 * 86400
+DT_MAX_SHARE = 0.6        # 단타 운용 금액 합계는 자산의 60% 까지 (나머지는 비상금·장기)
 FX_URL = "https://query1.finance.yahoo.com/v8/finance/chart/KRW=X?interval=1d&range=2y"
 
 
@@ -215,37 +216,66 @@ class Allocator:
         return self.items
 
     def _judge_capital(self, kr, us, kr_bp: float, fx: float) -> dict | None:
-        """총 보유 금액(국내 주문가능 + 미국 주문가능 + 봇 보유 평가액)으로 시장별 운용 금액을 정한다. 실거래일 때만.
-        1) 비상금(50만원 또는 총액의 10%)을 남기고  2) 국내를 검증 구간 바닥(300만원)까지
+        """내 자산(국내·미국 현금 + 계좌의 모든 보유 종목 평가액)으로 시장별 운용 금액을 정한다. 국내 실거래일 때만.
+        1) 비상금(50만원 또는 자산의 10%)을 남기고  2) 국내를 검증 구간 바닥(300만원)까지
         3) 미국은 $1,500(두 종목 나눠 사기 최소)이 될 때만 $3,000 까지  4) 그 위로 남는 돈은 절반만 단타로 키우고
-        (국내 2/3 · 미국 1/3, 검증 상한까지) 나머지는 장기 모으기에 둔다. 최근 성적이 약한 시장은 늘리지 않는다.
-        올리는 제안만 한다 (줄이기는 운용 금액이 주문가능보다 클 때 엔진이 따로 알린다).
+        (국내 2/3 · 미국 1/3, 검증 상한까지) 나머지는 장기 모으기에 둔다  5) 단타 합계는 자산의 60% 를 넘지 않는다.
+        각 시장 목표는 그 시장에서 바로 쓸 수 있는 돈(현금 + 봇 보유)을 넘지 않게 자른다 (주식으로 묶인 돈은 팔지 않는다).
+        최근 성적이 약한 시장은 늘리지 않는다. 올리는 제안만 한다 (줄이기는 주문가능보다 클 때 엔진이 따로 알린다).
         돈을 옮기거나 환전하지 않는다. 결과는 각 시장 운용 금액 아래 알림으로만 보인다."""
         if kr is None or kr.mode != "live" or not kr_bp:
             return None
         us_on = us is not None and us.mode == "live" and fx > 0
-        us_bp = (us.account.get("buying_power") or 0.0) if us_on else 0.0
         kr_av = kr._avail_capital(kr_bp)
-        us_av = us._avail_capital(us_bp) if us_on else 0.0
-        total = kr_av + us_av * fx
+        ka = kr.account
+        kr_stock = max(float(ka.get("stock_value") or 0.0), kr_av - kr_bp)    # 봇 보유는 둘 중 한 번만 센다
+        kr_assets = kr_bp + kr_stock
+        us_assets_usd = us_av = 0.0
+        if us is not None and fx > 0:
+            ua = us.account
+            us_bp = float(ua.get("buying_power") or 0.0)
+            us_av = us._avail_capital(us_bp) if us_on else us_bp
+            us_assets_usd = us_bp + max(float(ua.get("stock_value") or 0.0), us_av - us_bp)
+        total = kr_assets + us_assets_usd * fx
         buffer = max(PLAN_BUFFER_MIN, total * PLAN_BUFFER_PCT)
         usable = max(0.0, total - buffer)
-        kr_t = min(usable, VALIDATED[0])
-        rest = usable - kr_t
-        us_t = 0.0
-        why = [f"총 보유 {_man(total)} (국내 {_man(kr_av)}" + (f" · 미국 ${us_av:,.0f}" if us_on else "") + f") − 비상금 {_man(buffer)}"]
-        if us_on and rest >= US_MIN * fx:
-            us_t = min(rest, US_BASE * fx)
-            rest -= us_t
-        elif us_on:
-            why.append(f"미국은 ${US_MIN:,}부터 두 종목에 나눠 살 수 있어, 그 전에는 국내를 먼저 채웁니다 (미국 페이퍼 권장)")
-        grow = rest * GROW_SHARE
-        k_share = KR_SHARE if us_t > 0 else 1.0
-        kr_t = min(kr_t + grow * k_share, VALIDATED[1])
-        if us_t > 0:
-            us_t = min(us_t + grow * (1 - k_share), US_MAX * fx)
-        if grow > 0:
+        parts = [f"국내 현금 {_man(kr_bp)}"]
+        if kr_stock >= 10_000:
+            sub = [f"{n} {_man(float(ka.get(k) or 0))}" for n, k in (("장기", "stock_saver"), ("직접", "stock_other"), ("단타", "stock_bot"))
+                   if float(ka.get(k) or 0) >= 10_000]
+            parts.append(f"국내 주식 {_man(kr_stock)}" + (f" ({' · '.join(sub)})" if sub else ""))
+        if us_assets_usd >= 1:
+            parts.append(f"미국 ${us_assets_usd:,.0f}")
+        why = [f"내 자산 {_man(total)} ({' · '.join(parts)}) − 비상금 {_man(buffer)}"]
+        def ladder(u: float, grow_share: float) -> tuple[float, float, float]:
+            k = min(u, VALIDATED[0])
+            r, us_ = u - k, 0.0
+            if us_on and r >= US_MIN * fx:
+                us_ = min(r, US_BASE * fx)
+                r -= us_
+            g = r * grow_share
+            ks = KR_SHARE if us_ > 0 else 1.0
+            k = min(k + g * ks, VALIDATED[1])
+            if us_ > 0:
+                us_ = min(us_ + g * (1 - ks), US_MAX * fx)
+            return k, us_, r
+        budget = min(usable, total * DT_MAX_SHARE)
+        kr_t, us_t, rest = ladder(usable, GROW_SHARE)
+        if kr_t + us_t > budget:
+            kr_t, us_t, rest = ladder(budget, 1.0)
+            why.append(f"단타 합계는 자산의 {DT_MAX_SHARE * 100:.0f}%까지")
+        elif rest > 0:
             why.append(f"바닥을 채우고 남는 {_man(rest)} 중 절반만 단타로 키우고 나머지는 장기 모으기 몫")
+        if us_on and us_t == 0:
+            why.append(f"미국은 ${US_MIN:,}부터 두 종목에 나눠 살 수 있어, 그 전에는 국내를 먼저 채웁니다 (미국 페이퍼 권장)")
+        need_us = max(0.0, us_t - us_av * fx)            # 미국 목표를 채우려면 국내 현금에서 환전할 몫
+        kr_room = max(0.0, kr_av - need_us)
+        if kr_t > kr_room:
+            why.append(f"국내 바로 쓸 수 있는 돈이 {_man(kr_room)}이라 그만큼만 (주식으로 묶인 돈은 팔지 않음"
+                       + (", 미국 환전 몫 제외)" if need_us else ")"))
+            kr_t = kr_room
+        why.append(f"단타 합계 {_man(kr_t + us_t)} = 자산의 {(kr_t + us_t) / total * 100:.0f}%" if total else "")
+        why = [w for w in why if w]
         out = {"total": total, "buffer": buffer, "why": why, "targets": {}}
         now = time.time()
         for e, tgt_krw in ((kr, kr_t), (us, us_t)):
@@ -267,7 +297,7 @@ class Allocator:
                 continue
             money = (lambda v: f"{v:,.0f}원") if e is kr else (lambda v: f"${v:,.0f}")
             avail = kr_av if e is kr else us_av
-            res = {"kind": "plan", "to": to, "title": f"운용 금액을 {money(to)}로 올리기 (총액 기준)",
+            res = {"kind": "plan", "to": to, "title": f"운용 금액을 {money(to)}로 올리기 (내 자산 기준)",
                    "why": " · ".join(why) + f". 지금 {money(cur)}"}
             if to > avail * 1.02:
                 need = (to - avail) * (fx if e is us else 1.0)

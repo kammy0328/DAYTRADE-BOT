@@ -93,21 +93,32 @@ def test_fx_now_when_below_average_and_small(tmp_path):
     al = _alloc(tmp_path, [1350.0] * 260)
     it = next(i for i in al.check(eng) if i["key"] == "us_short")
     us_to = al.cap_plan["targets"]["US"]
-    assert us_to == 4400                                   # 총액 계획이 정한 미국 목표까지 채우는 환전
-    assert it["title"].startswith("지금 환전") and "562만원" in it["title"]   # ($4,400 - $75.6) × 1,300원
+    assert us_to == 4300                                   # 자산 계획이 정한 미국 목표까지 채우는 환전 (단타 합계 자산의 60%)
+    assert it["title"].startswith("지금 환전") and "549만원" in it["title"]   # ($4,300 - $75.6) × 1,300원
     assert any("20일 평균" in w for w in it["why"])
 
 
 def test_capital_plan_fills_kr_floor_first_then_us(tmp_path):
-    kr, us = Eng("KR", "live", 2_000_000, 5_949_777, saver=Saver()), Eng("US", "live", 75.6, 75.6, fund=FUND, fx=1300.0)
+    kr, us = Eng("KR", "live", 2_000_000, 12_000_000, saver=Saver()), Eng("US", "live", 75.6, 75.6, fund=FUND, fx=1300.0)
     al = _alloc(tmp_path, [1350.0] * 260)
     items = al.check({"KR": kr, "US": us})
     t = al.cap_plan["targets"]
-    assert t["KR"] == 3_000_000                            # 국내 검증 바닥 먼저
-    assert t["US"] == 1850                                 # 남는 돈이 $1,500 이상 → 미국
-    assert kr.cap_plan["to"] == 3_000_000 and "총액 기준" in kr.cap_plan["title"]
+    # 자산 1,210만 - 비상금 121만 = 1,089만, 단타 한도 726만: 국내 300만 → 미국 $1,500 이상이라 390만까지 → 남는 36만은 2:1
+    assert t["KR"] == 3_200_000 and t["US"] == 3050
+    assert kr.cap_plan["to"] == 3_200_000 and "내 자산 기준" in kr.cap_plan["title"]
     assert us.cap_plan["to"] is None and "달러로 바꾼 뒤" in us.cap_plan["why"]   # 환전 전엔 적용 버튼 없음
-    assert any(i["key"] == "cap_KR_plan" and i["action"]["arg"] == 3_000_000 for i in items)
+    assert any(i["key"] == "cap_KR_plan" and i["action"]["arg"] == 3_200_000 for i in items)
+
+
+def test_capital_plan_counts_holdings_but_never_sells(tmp_path):
+    kr = Eng("KR", "live", 2_000_000, 2_500_000, saver=Saver())
+    kr.account.update({"stock_value": 20_000_000, "stock_other": 15_000_000, "stock_saver": 5_000_000})
+    al = _alloc(tmp_path, [1350.0] * 260)
+    al.check({"KR": kr})
+    w = " ".join(al.cap_plan["why"])
+    assert "내 자산 2,250만원" in w and "직접 1,500만원" in w and "장기 500만원" in w
+    assert al.cap_plan["targets"]["KR"] == 2_500_000 and "주식으로 묶인 돈은 팔지 않음" in w   # 현금까지만
+    assert kr.cap_plan["to"] == 2_500_000
 
 
 def test_capital_plan_skips_us_below_minimum_and_weak_markets(tmp_path):

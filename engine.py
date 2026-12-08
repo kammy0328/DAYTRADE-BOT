@@ -1309,29 +1309,49 @@ class Engine:
         while True:
             if self.interactive and self.clock.monotonic() >= gov_at:
                 gov_at = self.clock.monotonic() + 60
-                try:
-                    self._update_governor()
-                except Exception as e:  # noqa: BLE001
-                    log.debug("governor: %r", e)
+                self._guard("성적 감속 계산", self._update_governor)
             if self.phase not in (Phase.CLOSED, Phase.AFTER):
                 await self._regime_step()
             if self.saver is not None:
-                try:
-                    await self._saver_tick()
-                except Exception as e:  # noqa: BLE001
-                    log.debug("saver tick: %r", e)
+                await self._guard_async("장기 모으기", self._saver_tick)
             if self.interactive:
-                try:
-                    await self._flow_refresh()
-                except Exception as e:  # noqa: BLE001
-                    log.debug("flow refresh: %r", e)
+                await self._guard_async("수급·호가 기록", self._flow_refresh)
             # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다
             if self.interactive and self.regime.need_display:
-                try:
-                    await self.regime.refresh_display()
-                except Exception as e:
-                    log.debug("지수 표시 갱신 실패: %r", e)
+                await self._guard_async("지수 표시", self.regime.refresh_display)
             await asyncio.sleep(self._real(10))
+
+    # ------------------------------------------------------------------ 뒤에서 도는 작업의 실패 감시
+    def _fail(self, name: str, e: Exception | None) -> None:
+        """뒤에서 도는 작업이 3번 연속 실패하면 한 번 경고를 남기고, 다시 되면 회복을 알린다 (조용히 멈춰 있지 않게)."""
+        fails = self.__dict__.setdefault("_fails", {})
+        if e is None:
+            if fails.get(name, 0) >= 3:
+                self.log("info", f"{name} 다시 정상")
+            fails[name] = 0
+            return
+        n = fails.get(name, 0) + 1
+        fails[name] = n
+        log.debug("%s 실패: %r", name, e)
+        if n == 3:
+            self.log("warn", f"{name}이(가) 계속 실패합니다: {e!r}"[:200])
+
+    def _guard(self, name: str, fn) -> None:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            self._fail(name, e)
+        else:
+            self._fail(name, None)
+
+    async def _guard_async(self, name: str, fn) -> None:
+        try:
+            await fn()
+        except Exception as e:  # noqa: BLE001
+            self._fail(name, e)
+        else:
+            self._fail(name, None)
+
 
     async def _order_loop(self) -> None:
         while True:
@@ -1755,7 +1775,8 @@ class Engine:
         while True:
             try:
                 bp = await self.md.get_buying_power(market=self.market)
-                self.account = {"buying_power": bp, "currency": self.prof.currency,
+                keep = {k: v for k, v in self.account.items() if k.startswith("stock_")}   # 5분마다 받는 보유 평가액은 유지
+                self.account = {**keep, "buying_power": bp, "currency": self.prof.currency,
                                 "at": self.clock.now().isoformat(), "error": ""}
                 self._apply_capital_cap(bp)
             except BrokerError as e:
@@ -1767,7 +1788,28 @@ class Engine:
                     self.fx_krw = await self.md.get_exchange_rate("USD", "KRW") or self.fx_krw
                 except Exception:  # noqa: BLE001
                     pass
+            if time.monotonic() - getattr(self, "_hold_at", -1e9) >= 300:     # 실제 계좌 보유 평가액 (읽기만)
+                self._hold_at = time.monotonic()
+                try:
+                    self.account = {**self.account, **self._holdings_value(await self.md.get_holdings(market=self.market))}
+                except Exception as e:  # noqa: BLE001
+                    log.debug("보유 종목 평가 조회 실패: %r", e)
             await asyncio.sleep(60 if self._is_market_hours() else 300)
+
+    def _holdings_value(self, holds) -> dict:
+        """계좌의 보유 종목 평가액 (봇이 산 것 · 장기 모으기 · 그 밖에 직접 산 것). 운용 금액 제안의 '내 자산'에 쓴다."""
+        bot = set(self.pf.positions)
+        saver = {i["symbol"] for i in (self.saver.view().get("basket") or [])} if self.saver is not None else set()
+        out = {"stock_value": 0.0, "stock_bot": 0.0, "stock_saver": 0.0, "stock_other": 0.0, "stock_n": 0}
+        for h in holds:
+            v = (h.last_price or h.avg_price) * h.qty
+            if v <= 0:
+                continue
+            out["stock_value"] += v
+            out["stock_n"] += 1
+            key = "stock_bot" if h.symbol in bot else ("stock_saver" if h.symbol in saver else "stock_other")
+            out[key] += v
+        return out
 
     def _avail_capital(self, bp: float) -> float:
         """봇이 굴릴 수 있는 최대 금액: 실거래는 주문가능 + 봇이 산 종목 평가액, 페이퍼는 실제 주문가능."""

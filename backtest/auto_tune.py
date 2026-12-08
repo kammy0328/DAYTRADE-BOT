@@ -179,9 +179,26 @@ class AutoTuner:
                         row[d] = v
                 self.save(mat, detail, pen)
             mat = {k: v for k, v in self.load().items() if k in cands}
-            return self.decide(mat)
+            res = self.decide(mat)
+            warn = self.sanity(detail, mat)
+            if warn:
+                res["anomaly"] = warn
+                self.status = f"자동 판단 자료 이상: {warn}. 기본 전략으로 매매합니다"
+                log.warning("%s %s", self.market, self.status)
+            return res
         finally:
             self.running = False
+
+    @staticmethod
+    def sanity(detail: dict, mat: dict) -> str:
+        """리플레이 표가 말이 되는지: 최근 5일 넘게 모든 전략이 0건이면 자료가 잘못된 것 (예전 국내 지수 가격 0 문제)."""
+        keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+        if len(keys) < 5:
+            return ""
+        trades = sum((detail.get(k, {}).get(d) or {}).get("trades") or 0 for k in mat for d in keys)
+        if trades == 0:
+            return f"최근 {len(keys)}일 모든 전략 리플레이가 0건"
+        return ""
 
     def decide(self, mat: dict[str, dict[str, float]]) -> dict:
         keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]

@@ -105,3 +105,14 @@ def test_switch_needs_margin_and_both_halves(data_dir):
     # 꾸준하지만 차이가 1%p 미만 → 유지
     close = {d: 0.0008 for d in days}                                            # +1.8%
     assert t.decide({"mom_base": base, "pb_default": close})["pick"] == "mom_base"
+
+
+def test_sanity_flags_all_zero_matrix():
+    from backtest.auto_tune import AutoTuner
+    days = [f"2026-11-{d:02d}" for d in range(10, 17)]
+    mat = {"mom_base": {d: 0.0 for d in days}, "pb_default": {d: 0.0 for d in days}}
+    zero = {k: {d: {"trades": 0} for d in days} for k in mat}
+    assert "0건" in AutoTuner.sanity(zero, mat)
+    ok = {**zero, "pb_default": {**zero["pb_default"], days[3]: {"trades": 2}}}
+    assert AutoTuner.sanity(ok, mat) == ""
+    assert AutoTuner.sanity(zero, {k: {d: 0.0 for d in days[:3]} for k in mat}) == ""   # 자료가 짧으면 판단 안 함

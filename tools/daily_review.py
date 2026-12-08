@@ -305,6 +305,9 @@ def matrix_summary(folder: Path, out: dict, p=print) -> None:
                            "days": len(days), "trades": tr, "last5": sum(per[x] for x in days[-5:])}
         if not rowsd:
             continue
+        if sum(r["trades"] for r in rowsd.values()) == 0 and next(iter(rowsd.values()))["days"] >= 5:
+            p(f"\n!! 자동 판단 표 {mk}: 모든 전략이 0건 — 리플레이 자료가 잘못됐을 가능성이 큼 (지수·전일 종가·분봉 확인)")
+            out.setdefault("alerts", []).append(f"{mk} 자동 판단 표 전부 0건")
         p(f"\n## 자동 판단 표 {mk} (v{d.get('v')}, {next(iter(rowsd.values()))['days']}일) · 지금 선택: {pick} · 만든 때 {act.get('generated_at')}")
         base = rowsd.get(pick)
         better = []
