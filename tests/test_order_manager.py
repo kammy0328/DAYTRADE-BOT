@@ -161,3 +161,43 @@ async def test_conditional_trigger_registers_catastrophe_exit(rig):
     await drain()
     assert "A" not in rig.pf.positions
     assert rig.pf.trades[-1].reason == ExitReason.CATASTROPHE
+
+
+class TossLikeUS(PaperBroker):
+    """토스 규칙 흉내: 미국 주식은 시장가로 정정할 수 없다 (가격 정정만)."""
+
+    async def modify_order(self, broker_id, qty, order_type, price, symbol=None):
+        from broker.base_client import BrokerError
+        from core.market import market_of
+        if symbol and market_of(symbol) == "US" and order_type != OrderType.LIMIT:
+            raise BrokerError(400, "modify-restricted", "us")
+        return await super().modify_order(broker_id, qty, order_type, price, symbol)
+
+
+async def test_us_exit_market_switch_cancels_then_sends_new_market_order(settings, clock):
+    settings.execution.reprice_after_s = 1.5
+    settings.execution.max_reprices = 1
+    settings.execution.order_poll_s = 999
+    r = Rig(settings, clock)
+    r.paper = TossLikeUS(settings, clock, cash=50_000_000)
+    from core.market import sec_of
+    r.om = OrderManager(settings, r.paper, r.pf, r.risk, clock, last_price=r.last.get, sec_type=sec_of)
+    r.paper.on_order_update = r.om.on_broker_update
+    await r.open("RBLX", 10, 64.0)
+    assert r.pf.positions["RBLX"].qty == 10
+    r.paper.halted.add("RBLX")
+    o = await r.om.submit_exit("RBLX", 10, ExitReason.TIME_CUT)      # 지정가로 먼저 내는 청산 (손절은 처음부터 시장가)
+    r.paper.halted.discard("RBLX")
+    await drain()
+    for _ in range(3):                      # 가격 정정 1번 → 그래도 안 팔리면 시장가 전환(= 취소 후 새 시장가)
+        clock.advance(1.6)
+        r.last["RBLX"] = 63.0
+        await r.om.manage()
+        await drain()
+        r.tick("RBLX", 62.5, 100)
+        await drain()
+    if o.state != OrderState.FILLED:
+        r.tick("RBLX", 62.4, 100)
+        await drain()
+    assert o.market_converted and o.order_type == OrderType.MARKET
+    assert o.state == OrderState.FILLED and "RBLX" not in r.pf.positions

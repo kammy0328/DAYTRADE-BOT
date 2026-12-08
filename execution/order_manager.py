@@ -19,7 +19,7 @@ from typing import Callable
 from broker.base_client import BrokerError, TradingClient
 from core.models import (BROKER_STATUS_MAP, BrokerOrderUpdate, EntrySignal, ExitReason, Order, OrderState,
                          OrderType, Purpose, Side, new_client_id)
-from core.market import fmt_money, fmt_px, market_of
+from core.market import fmt_money, fmt_px, market_of, sec_of
 from core.ticks import add_ticks, tick_size
 from execution.portfolio import Portfolio
 from execution.risk_manager import RiskManager
@@ -243,7 +243,7 @@ class OrderManager:
             return False
         old = o.broker_id
         try:
-            nb = await self.broker.modify_order(old, o.remaining, otype, price)
+            nb = await self.broker.modify_order(old, o.remaining, otype, price, symbol=o.symbol)
         except BrokerError as e:
             if e.code in ("already-filled", "already-canceled", "already-modified", "already-rejected"):
                 await self._refresh(o)
@@ -251,10 +251,10 @@ class OrderManager:
             if e.code in ("already-processing", "request-in-progress"):
                 return False
             if e.code in ("modify-restricted",) and otype == OrderType.MARKET:
-                # 정정이 막히면 취소 후 시장가 신규 주문
-                await self._cancel(o, "정정 제한 → 재주문")
-                o.cancel_requested = False
+                # 정정이 막히면(미국 주식은 항상) 취소 후 시장가 신규 주문. 취소 확인이 바로 올 수 있으니 표시를 먼저 한다
                 o.market_converted = True
+                self._log("info", f"{self.name_of(o.symbol)} 시장가로 정정할 수 없어 취소 후 시장가로 다시 주문합니다")
+                await self._cancel(o, "정정 제한 → 재주문")
                 return False
             self._log("warn", f"{self.name_of(o.symbol)} 정정 실패: {e.code}")
             return False

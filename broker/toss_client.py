@@ -406,11 +406,18 @@ class TossClient(MarketDataClient, TradingClient):
                                   idempotent=True)
         return res["orderId"]
 
-    async def modify_order(self, broker_id, qty, order_type, price) -> str:
+    async def modify_order(self, broker_id, qty, order_type, price, symbol: str | None = None) -> str:
         self._need_trading()
-        body = {"orderType": order_type.value, "quantity": str(int(qty))}
+        us = bool(symbol) and market_of(symbol) == "US"
+        if us and order_type != OrderType.LIMIT:
+            # 미국 주식 정정은 가격만 바꿀 수 있다 → 시장가 전환은 취소 후 새 주문으로 (order_manager 가 처리)
+            raise BrokerError(400, "modify-restricted", "미국 주식은 시장가로 정정할 수 없음")
+        body = {"orderType": order_type.value}
+        if not us:
+            body["quantity"] = str(int(qty))   # 미국은 수량을 보내면 400 us-modify-quantity-not-supported
         if order_type == OrderType.LIMIT:
-            body["price"] = fmt_price(price, "US_STOCK" if isinstance(price, float) and price % 1 else "STOCK")
+            body["price"] = fmt_price(price, sec_of(symbol)) if symbol else \
+                fmt_price(price, "US_STOCK" if isinstance(price, float) and price % 1 else "STOCK")
         res = await self._request("POST", f"/api/v1/orders/{broker_id}/modify", "ORDER", body=body,
                                   account=True, priority=0, idempotent=False)
         return res["orderId"]

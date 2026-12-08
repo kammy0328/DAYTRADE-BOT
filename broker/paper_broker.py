@@ -199,7 +199,7 @@ class PaperBroker(TradingClient):
             self.on_market_tick(Tick(symbol, self.last[symbol], 0, self.clock.now()))
         return bid
 
-    async def modify_order(self, broker_id, qty, order_type, price) -> str:
+    async def modify_order(self, broker_id, qty, order_type, price, symbol=None) -> str:
         po = self.orders.get(broker_id)
         if not po:
             raise BrokerError(404, "order-not-found")

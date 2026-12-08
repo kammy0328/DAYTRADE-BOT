@@ -151,7 +151,8 @@ class TradingClient(abc.ABC):
         """broker orderId 반환. 실패 시 BrokerError."""
 
     @abc.abstractmethod
-    async def modify_order(self, broker_id: str, qty: int, order_type: OrderType, price: float | None) -> str:
+    async def modify_order(self, broker_id: str, qty: int, order_type: OrderType, price: float | None,
+                           symbol: str | None = None) -> str:
         """정정 후 새 orderId 반환 (토스는 정정 시 신규 주문으로 대체됨)."""
 
     @abc.abstractmethod
