@@ -50,30 +50,35 @@ def data_dir(tmp_path, monkeypatch):
 
 async def test_shadow_engine_is_separate_from_live(settings, data_dir, monkeypatch):
     import config.settings as cs
-    from engine import Engine
+    from engine import PAPER_CAPITAL, Engine
 
     def no_env(*a, **k):
         raise AssertionError("페이퍼가 실거래 설정 파일을 바꾸면 안 됨")
     monkeypatch.setattr(cs, "set_env_value", no_env)
+    settings.risk.capital = 4_000_000          # 실거래 운용 금액 (페이퍼는 따르지 않음)
+    settings.risk.capital_max = True
     shared = TossClient(settings, trading_enabled=True)
     e = Engine(settings, md=shared, shadow=True)
     try:
         assert e.mode == "paper" and e.paper is not None
         assert e.saver is None and e.tuner is None and e.intel is None   # 장기 모으기·자동 판단·AI 는 실거래 쪽만
         assert not e.notifier.enabled
-        assert e.risk.manual_pause                                         # 처음엔 꺼진 채로
+        assert not e.risk.manual_pause                                     # 항상 자동 매매
+        assert e.s.risk.capital == PAPER_CAPITAL["KR"] and not e.s.risk.capital_max and e.paper.cash == PAPER_CAPITAL["KR"]
+        assert (await e.command("halt"))["ok"] is False and not e.risk.manual_pause   # 끌 수 없다
         assert "paper:KR" in shared._followers and "KR" not in shared._handlers
         await e._set_subs(["005930"])
         assert shared._codes("KR") == ["005930"] and shared._desired["KR"] == []
-        assert (await e.command("unhalt"))["ok"] is not False
+        assert e.set_capital("max")["ok"] is False                        # 실제 주문가능을 따라가지 않음
         assert e.set_capital(3_000_000)["ok"] and e.paper.cash == 3_000_000
+        assert e.capital_advice() is None
         assert e.snapshot(light=True)["shadow"] is True
         assert e.db.kv_get("resume_running:KR", None, shared=True) is None   # 실거래의 켜짐 기록은 건드리지 않음
     finally:
         await e.stop()
         e.db.close()
     assert "paper:KR" not in shared._followers
-    e2 = Engine(settings, md=shared, shadow=True)                       # 다시 켜면 켜 둔 상태·가상 금액 그대로
+    e2 = Engine(settings, md=shared, shadow=True)                       # 다시 켜도 가상 금액 그대로, 자동 매매 켜짐
     try:
         assert not e2.risk.manual_pause and e2.s.risk.capital == 3_000_000
     finally:

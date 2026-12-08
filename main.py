@@ -521,13 +521,9 @@ class Runner:
             await e.start()
             if ip_note:
                 e.status_msg = ip_note
-        # 실거래 옆에서 따로 돌던 페이퍼는 켜 둔 그대로 다시 켠다
-        for m, e in self.engines.items():
-            if shared is not None and e.mode == "live" and e.db.kv_get(f"paper_on:{m}", False, shared=True):
-                try:
-                    await self._start_paper(m)
-                except Exception:  # noqa: BLE001
-                    logging.getLogger("main").warning("%s 페이퍼를 다시 켜지 못했습니다", m, exc_info=True)
+        # 페이퍼는 항상 켠다: 실거래로 도는 시장마다 옆에 가상 매매 엔진 (알고리즘 개선용 기록). 꺼지면 5분마다 다시 켠다
+        await self._ensure_paper()
+        keeper = asyncio.create_task(self._paper_keeper())
         from notify.telegram_control import TelegramControl
         sec = next(iter(self.settings_by_market.values())).secrets
         tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
@@ -545,6 +541,7 @@ class Runner:
         sw_t.cancel()
         wake.cancel()
         keep.off()
+        keeper.cancel()
         await (self._tg or tg).stop()
         self._tg = None
         self.ui.attach({})
@@ -642,7 +639,8 @@ class Runner:
 
     # ------------------------------------------------------------------ 닫기 확인
     def _busy_for_close(self) -> bool:
-        engines = [*(getattr(self, "engines", {}) or {}).values(), *(getattr(self, "paper_engines", {}) or {}).values()]
+        # 페이퍼는 항상 돌고 가상 보유는 다시 켜면 이어지므로 닫기 확인에서 뺀다 (실거래만)
+        engines = (getattr(self, "engines", {}) or {}).values()
         return any(e.pf.positions or not e.risk.manual_pause for e in engines)
 
     def _on_closing(self):
@@ -903,48 +901,58 @@ class Runner:
         if e is not None:
             await e.stop()
 
+    async def _ensure_paper(self) -> None:
+        if self._shared is None:
+            return
+        async with self._paper_lock:
+            for m, e in list(self.engines.items()):
+                if e.mode == "live" and m not in self.paper_engines:
+                    try:
+                        await self._start_paper(m)
+                    except Exception:  # noqa: BLE001
+                        logging.getLogger("main").warning("%s 페이퍼를 켜지 못했습니다 (5분 뒤 다시)", m, exc_info=True)
+        for c in self._coins():
+            if c.paused:                   # 예전 버전에서 꺼 둔 코인 페이퍼도 다시 켠다
+                c.set_paused(False)
+
+    async def _paper_keeper(self) -> None:
+        while True:
+            await asyncio.sleep(300)
+            try:
+                await self._ensure_paper()
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").debug("paper keeper", exc_info=True)
+
+    def _coins(self) -> list:
+        return [c for c in (getattr(self, "coin", None), getattr(self, "coin_fut", None),
+                            getattr(self, "coin_fut_eth", None)) if c is not None]
+
     async def set_paper(self, market: str, on: bool | None = None) -> dict:
-        """페이퍼 켜기·끄기 (국내·미국·코인 따로). 실거래는 다시 시작하지 않고 그대로 돈다.
-        on=None 이면 상태만 돌려준다."""
+        """페이퍼 상태 (국내·미국·코인). 페이퍼는 항상 켜져 있다: 끄기는 받지 않고, 켜기는 꺼져 있으면 다시 켠다."""
         market = (market or "").upper()
         if market == "COIN":
-            coins = [c for c in (getattr(self, "coin", None), getattr(self, "coin_fut", None),
-                                 getattr(self, "coin_fut_eth", None)) if c is not None]
+            coins = self._coins()
             if on is not None:
                 for c in coins:
-                    c.set_paused(not on)
-                logging.getLogger("main").warning("코인 페이퍼 %s", "켜짐" if on else "꺼짐 (새 가상 진입 멈춤)")
-            cur = bool(coins) and not all(c.paused for c in coins)
-            return {"ok": True, "on": cur, "msg": "코인 페이퍼를 켰습니다" if cur else "코인 페이퍼를 껐습니다. 들고 있는 가상 보유는 규칙대로 정리합니다"}
+                    c.set_paused(False)
+            notional = coins[0].state.get("notional") if coins else None
+            return {"ok": on is not False, "on": bool(coins), "always": True, "capital": notional, "currency": "KRW",
+                    "msg": "코인 페이퍼는 항상 켜져 있습니다"}
         live = (self.engines or {}).get(market)
         if live is None:
             return {"ok": False, "msg": "엔진을 준비하는 중입니다. 잠시 뒤 다시 눌러 주세요"}
         if live.mode != "live" or self._shared is None:
-            return {"ok": True, "on": True, "whole": True,
-                    "msg": "이 시장은 지금 전체가 페이퍼로 돌고 있습니다 (실거래로 바꾸면 따로 켤 수 있음)"}
-        async with self._paper_lock:
-            cur = self.paper_engines.get(market)
-            if on is True and cur is None:
-                try:
-                    await self._start_paper(market)
-                except Exception as ex:  # noqa: BLE001
-                    logging.getLogger("main").warning("%s 페이퍼 켜기 실패", market, exc_info=True)
-                    return {"ok": False, "msg": f"페이퍼를 켜지 못했습니다: {ex!r}"[:200]}
-            elif on is False and cur is not None:
-                if cur.pf.positions:          # 가상 보유는 가상으로 정리해 기록을 마무리
-                    await cur.command("close_all")
-                    for _ in range(40):
-                        if not cur.pf.positions:
-                            break
-                        await asyncio.sleep(0.25)
-                await self._stop_paper(market)
-            if on is not None:
-                live.db.kv_set(f"paper_on:{market}", bool(on), shared=True)
-            now_on = market in self.paper_engines
-        label = live.prof.label
-        return {"ok": True, "on": now_on,
-                "msg": (f"{label} 페이퍼를 켰습니다. 실거래와 따로 가상으로 매매합니다" if now_on
-                        else f"{label} 페이퍼를 껐습니다. 실거래는 그대로입니다")}
+            return {"ok": True, "on": True, "whole": True, "always": True,
+                    "capital": live.s.risk.capital, "currency": live.prof.currency,
+                    "msg": "이 시장은 지금 전체가 페이퍼로 돌고 있습니다"}
+        if on is True and market not in self.paper_engines:
+            await self._ensure_paper()
+        e = self.paper_engines.get(market)
+        return {"ok": on is not False and e is not None, "on": e is not None, "always": True,
+                "capital": e.s.risk.capital if e else None, "currency": live.prof.currency,
+                "running": bool(e and not e.risk.manual_pause),
+                "msg": "페이퍼는 항상 켜져 있습니다 (알고리즘 개선용 기록)" if e is not None
+                else "페이퍼를 켜지 못했습니다. 5분 뒤 다시 켭니다"}
 
     async def request_mode(self, new: str, password: str = "") -> dict:
         """UI 의 모드 버튼. 페이퍼 → 실거래: 페이퍼(가상) 포지션은 가상으로 정리하고 바로 전환.

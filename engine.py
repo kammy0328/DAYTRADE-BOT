@@ -41,6 +41,8 @@ log = logging.getLogger("engine")
 
 SNAP_EVERY_S = 120      # 수급·호가 기록 주기 (초)
 SNAP_MAX = 20           # 한 번에 기록할 최대 종목 수
+# 실거래 옆 페이퍼의 기본 가상 운용 금액: 자동 판단 리플레이와 같은 기준 (실거래 금액과 상관없이 따로)
+PAPER_CAPITAL = {"KR": 10_000_000.0, "US": 7_000.0}
 
 
 def _reason_kind(reason: str) -> str:
@@ -177,12 +179,14 @@ class Engine:
             self.notifier.quiet = True
             self.om.quiet = not self.interactive
         if self.shadow:
-            # 실거래와 따로: 켜 둔 상태를 그대로 이어간다 (가상 매매라 재시작 후에도 계속)
-            self.risk.manual_pause = not bool(self.db.kv_get("shadow_running", False))
-            cap = self.db.kv_get("shadow_capital", None)
-            if cap:
-                settings.risk.capital = float(cap)
-                settings.risk.capital_max = False
+            # 실거래 옆 페이퍼는 항상 자동 매매 (알고리즘 개선용 기록을 끊김 없이 쌓는다)
+            self.risk.manual_pause = False
+            # 가상 운용 금액은 실거래와 따로: 정해 둔 값, 없으면 리플레이와 같은 기본값 (실거래 금액·주문가능을 따라가지 않음)
+            cap = float(self.db.kv_get("shadow_capital", 0) or 0) or PAPER_CAPITAL.get(self.market, settings.risk.capital)
+            settings.risk.capital = cap
+            settings.risk.capital_max = False
+            if self.paper is not None:
+                self.paper.cash = cap
         elif self.interactive:
             resume = self.db.kv_get(f"resume_running:{self.market}", False, shared=True)
             self.risk.manual_pause = not bool(resume)
@@ -752,7 +756,7 @@ class Engine:
           검증 구간 안이면 쉬는 돈이 있어도 올리라고 하지 않는다. 운용 금액을 바꾼 뒤 3일 동안은 올리는 제안을 쉰다
         - 운용 금액이 주문가능보다 크면: 주문가능에 맞추기
         실거래 성적 감속 중이면 올리는 제안은 하지 않는다. '최대'(주문가능 전액)로 정해 두었으면 제안하지 않는다."""
-        if self.s.risk.capital_max:
+        if self.s.risk.capital_max or self.shadow:     # 페이퍼 가상 금액은 실제 계좌와 따로라 제안하지 않는다
             return None
         bp = self.account.get("buying_power")
         live = self.mode == "live"
@@ -1927,6 +1931,9 @@ class Engine:
                 ev.set()
             self._hold_at = -1e9                     # 보유 평가액도 같이
             return {"ok": True, "msg": "토스 잔고를 다시 읽는 중"}
+        if cmd in ("halt", "pause", "unhalt", "resume") and self.shadow:
+            self.risk.manual_pause = False
+            return {"ok": False, "msg": "페이퍼는 항상 자동 매매로 돌아갑니다 (알고리즘 개선용 기록). 실거래는 실거래 화면에서 따로 켜고 끕니다"}
         if cmd in ("halt", "pause"):
             self.risk.manual_pause = True
             if self.shadow:
@@ -2008,15 +2015,13 @@ class Engine:
         if not isinstance(self.md, TossClient):
             return
         while self.shadow:
-            # 실거래 옆 페이퍼: 계좌는 조회하지 않고 실거래 엔진이 받은 값을 보여 주기만 한다 (가상 자금은 따로)
+            # 실거래 옆 페이퍼: 계좌는 조회하지 않는다. 환율만 실거래 엔진 값을 빌리고, 주문가능은 가상 현금
             peer = self.peer
             if peer is not None:
                 self.fx_krw = peer.fx_krw or self.fx_krw
-                self.account = dict(peer.account)
-                bp = self.account.get("buying_power")
-                if bp is not None and self.s.risk.capital_max:
-                    self._apply_capital_cap(bp)
-            await asyncio.sleep(15)
+            self.account = {"buying_power": float(self.paper.cash) if self.paper is not None else None,
+                            "currency": self.prof.currency, "virtual": True, "at": self.clock.now().isoformat(), "error": ""}
+            await asyncio.sleep(5)
         while True:
             try:
                 bp = await self.md.get_buying_power(market=self.market)
@@ -2127,10 +2132,7 @@ class Engine:
     def _set_shadow_capital(self, amount) -> dict:
         """실거래 옆 페이퍼의 가상 운용 금액: 설정 파일(.env)이 아니라 페이퍼 기록에만 저장 (실거래 금액은 그대로)."""
         if amount == "max":
-            bp = self.account.get("buying_power")
-            if bp is None:
-                return {"ok": False, "msg": "토스 주문가능금액을 아직 못 받았습니다. 잠시 뒤 다시 눌러 주세요"}
-            amount = self._avail_capital(bp)
+            return {"ok": False, "msg": "페이퍼는 실제 주문가능과 따로 돌아갑니다. 금액을 직접 넣어 주세요"}
         amount = float(amount)
         if not amount or amount <= 0:
             return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}

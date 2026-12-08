@@ -1114,5 +1114,5 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
   padding: 9px 14px; border-radius: 10px; background: var(--raise-2); border: 1px solid var(--line-2); color: var(--ink);
   font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
 .mini-toast.bad { border-color: var(--down); }
-button.cn-paper { font: inherit; cursor: pointer; border: 1px solid var(--line-2); }
-button.cn-paper.off { color: var(--ink-3); background: transparent; }
+#btnHalt.always { cursor: default; opacity: 1; }
+#btnHalt.always .ctl-ico svg { visibility: hidden; }
