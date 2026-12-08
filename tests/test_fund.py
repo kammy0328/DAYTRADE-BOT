@@ -50,12 +50,21 @@ def test_cap_advice_deposit_when_no_money(settings):
         e.db.close()
 
 
-def test_cap_advice_idle_seed_doubles_at_most(settings):
+def test_cap_advice_idle_seed_once_to_validated_floor(settings):
+    import asyncio
     e = _eng(settings, "KR", 500_000, 5_949_777)
     try:
         e.scanner.cap_stats = {"prices": [10_000] * 10}                           # 다 살 수 있음 → 부족 아님
         a = e.capital_advice()
-        assert a["kind"] == "raise" and a["to"] == 1_000_000 and "2배" in a["why"]
+        assert a["kind"] == "raise" and a["to"] == 3_000_000                     # 검증 구간 아래 끝까지 한 번에
+        e.account = {"buying_power": 5_949_777}
+        asyncio.run(e.command("set_capital", 2_000_000))
+        assert e.capital_advice() is None                                        # 바꾼 직후 3일은 다시 올리라고 하지 않음
+        e.db.kv_set("cap_changed_at:KR", 0, shared=True)
+        assert e.capital_advice()["to"] == 3_000_000                             # 3일 뒤: 같은 목표 (또 2배가 아님)
+        asyncio.run(e.command("set_capital", 3_000_000))
+        e.db.kv_set("cap_changed_at:KR", 0, shared=True)
+        assert e.capital_advice() is None                                        # 검증 구간 안이면 더 올리라고 하지 않음
         e.s.risk.capital_max = True
         assert e.capital_advice() is None                                        # '최대'면 제안 없음
     finally:

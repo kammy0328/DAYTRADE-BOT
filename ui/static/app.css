@@ -1019,3 +1019,44 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .mkt button.on[data-m="COIN"] small, .mkt button.on[data-m="HOLD"] small { color: #55555b; }
 .mkt button .adot { width: 6px; height: 6px; margin-left: 0; box-shadow: 0 0 0 3px rgba(242, 179, 61, .16); }
 .mkt button.on .live.on { background: #16a05a; box-shadow: 0 0 0 3px rgba(22, 160, 90, .2); }
+
+/* ======================================================================
+   상단 탭: 물방울(유리) 디자인
+   - 바탕은 반투명 유리 막대, 선택 표시는 빛이 맺힌 물방울이 탭 사이를 미끄러져 다닌다
+   ====================================================================== */
+.bar-left { gap: 14px; }
+.mode { height: 30px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .02)); border-color: rgba(255, 255, 255, .10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); }
+.mkt { padding: 3px; gap: 2px; border-radius: 999px; isolation: isolate;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .065), rgba(255, 255, 255, .018));
+  border: 1px solid rgba(255, 255, 255, .09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), inset 0 -1px 0 rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35);
+  -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%); }
+.mkt .pill { top: 3px; bottom: 3px; border-radius: 999px; z-index: 0;
+  background:
+    radial-gradient(120% 90% at 50% -10%, rgba(255, 255, 255, .42), rgba(255, 255, 255, .10) 46%, rgba(255, 255, 255, .03) 70%),
+    linear-gradient(180deg, rgba(150, 170, 200, .18), rgba(120, 140, 170, .06));
+  border: 1px solid rgba(255, 255, 255, .26);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, .55), inset 0 -3px 8px rgba(0, 0, 0, .35), inset 0 0 0 1px rgba(255, 255, 255, .04),
+    0 6px 16px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .4);
+  -webkit-backdrop-filter: blur(8px) saturate(190%); backdrop-filter: blur(8px) saturate(190%);
+  transition: transform .62s cubic-bezier(.3, 1.45, .45, 1), width .5s cubic-bezier(.3, 1.3, .45, 1); }
+.mkt .pill::after { content: ""; position: absolute; left: 12%; right: 12%; top: 1px; height: 46%; border-radius: 999px;
+  background: radial-gradient(ellipse 60% 100% at 32% 0%, rgba(255, 255, 255, .5), rgba(255, 255, 255, .08) 55%, rgba(255, 255, 255, 0) 75%);
+  filter: blur(.6px); pointer-events: none; }
+.mkt .pill.squish { animation: droplet .52s cubic-bezier(.3, 1.4, .45, 1); }
+@keyframes droplet { 0% { scale: 1 1; } 30% { scale: 1.06 .86; } 62% { scale: .98 1.04; } 100% { scale: 1 1; } }
+.mkt button { height: 30px; padding: 0 13px; border-radius: 999px; color: #8d8d94; line-height: 1; z-index: 1; }
+.mkt button > span, .mkt button > small, .mkt button > .run { line-height: 1; display: inline-block; }
+.mkt button small { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+.mkt button:not(.on):hover { color: #e6e6ea; background: rgba(255, 255, 255, .035); }
+.mkt button.on { color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, .45); }
+.mkt button.on small.up { color: #ff7b7b; } .mkt button.on small.down { color: #7fa9ff; }
+.mkt button.on[data-m="COIN"] small, .mkt button.on[data-m="HOLD"] small { color: #c9c9d0; }
+.mkt button.on .run { color: #b5b5bc; }
+.mkt button.on .live.on { background: #3fd68a; box-shadow: 0 0 0 3px rgba(63, 214, 138, .2), 0 0 8px rgba(63, 214, 138, .6); }
+.mkt button.on .live:not(.on) { box-shadow: inset 0 0 0 1.5px #b5b5bc; }
+.mkt button[data-m="ALL"]::after, .mkt button[data-m="COIN"]::before { top: 9px; bottom: 9px; background: rgba(255, 255, 255, .1); }
+@media (prefers-reduced-motion: reduce) { .mkt .pill { transition: none; } .mkt .pill.squish { animation: none; } }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .mkt .pill { background-color: rgba(70, 76, 88, .9); } }

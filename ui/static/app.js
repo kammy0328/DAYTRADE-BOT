@@ -1271,8 +1271,15 @@
     const on = box.querySelector("button.on");
     if (!on) { pill.style.width = "0px"; return; }
     pill.classList.toggle("still", !!still);
+    const x = on.offsetLeft, moved = Math.abs((pill._x ?? x) - x) > 2;
+    pill._x = x;
     pill.style.width = on.offsetWidth + "px";
-    pill.style.transform = `translateX(${on.offsetLeft}px)`;
+    pill.style.transform = `translateX(${x}px)`;
+    // 물방울: 움직이는 동안 살짝 납작해졌다가 도착하면 탱글하게 돌아온다
+    if (moved && !still && !reduceMotion()) {
+      pill.classList.remove("squish"); void pill.offsetWidth; pill.classList.add("squish");
+      clearTimeout(pill._sq); pill._sq = setTimeout(() => pill.classList.remove("squish"), 520);
+    }
     if (still) requestAnimationFrame(() => pill.classList.remove("still"));
   }
   let tabsAt = 0;

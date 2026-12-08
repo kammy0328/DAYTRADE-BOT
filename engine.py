@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import date, datetime, timedelta
 
 from broker.base_client import BrokerError
@@ -634,7 +635,8 @@ class Engine:
     def capital_advice(self) -> dict | None:
         """운용 금액 조정 제안 (운용 금액 아래에 표시). 매매 판단에는 쓰지 않는다.
         - 살 수 있는 후보가 절반도 안 되면: 주문가능 안에서 절반 이상 살 수 있는 금액으로 올리기, 안 되면 입금·환전 안내
-        - 주문가능이 운용 금액의 2배 넘게 쉬고 있으면: 한 번에 2배까지 올리기 (검증된 규모 3,000만원·약 $21,400 까지)
+        - 주문가능에 여유가 있는데 운용 금액이 검증 구간(300만원·약 $2,150) 아래면: 그 구간 아래 끝까지 한 번만 올리기.
+          검증 구간 안이면 쉬는 돈이 있어도 올리라고 하지 않는다. 운용 금액을 바꾼 뒤 3일 동안은 올리는 제안을 쉰다
         - 운용 금액이 주문가능보다 크면: 주문가능에 맞추기
         실거래 성적 감속 중이면 올리는 제안은 하지 않는다. '최대'(주문가능 전액)로 정해 두었으면 제안하지 않는다."""
         if self.s.risk.capital_max:
@@ -671,16 +673,14 @@ class Engine:
             return {"kind": "deposit", "to": None, "title": "운용 금액이 작아 살 수 있는 종목이 적습니다",
                     "why": f"후보 {f['n']}종목 중 {f['ok']}종목만 1주라도 살 수 있습니다. {money(lvl['capital'])}이면 {lvl['ok']}종목. "
                            + ("계좌에 입금한 뒤 운용 금액을 올리세요" if self.market == "KR" else "토스 앱에서 달러를 채운 뒤 올리세요 (전체 탭에서 환전 판단 확인)")}
-        if live and avail is not None and cap < upper:
-            idle = avail - cap
-            floor = 1_000_000 if self.market == "KR" else 700
-            if avail >= cap * 2 and idle >= floor:
-                to = self._round_cap(min(avail, cap * 2, upper))
-                if to > cap:
-                    n = self.db.cumulative().get("trades", 0)
-                    return {"kind": "raise", "to": to, "title": f"운용 금액을 {money(to)}로 올리기",
-                            "why": f"주문가능 {money(avail)} 중 {money(cap)}만 단타에 쓰고 있습니다. 한 번에 2배까지만 늘립니다"
-                                   + (f" (실거래 {n}건, 성적을 보며 단계적으로)" if n < 30 else f" (실거래 {n}건)")}
+        lower = 3_000_000 if self.market == "KR" else 2_150
+        changed = float(self.db.kv_get(f"cap_changed_at:{self.market}", 0, shared=True) or 0)
+        recently = time.time() - changed < 3 * 86400
+        if live and avail is not None and cap < lower and avail >= lower * 1.2 and not recently:
+            n = self.db.cumulative().get("trades", 0)
+            return {"kind": "raise", "to": float(lower), "title": f"운용 금액을 {money(lower)}로 올리기",
+                    "why": f"주문가능 {money(avail)} 중 {money(cap)}만 단타에 씁니다. {money(lower)}~{money(upper)}가 백테스트로 검증한 규모라 "
+                           f"그 아래 끝까지만 제안합니다 (실거래 {n}건). 이 금액이 되면 더 올리라고 하지 않습니다"}
         return None
 
     # ------------------------------------------------------------------ 지금 상황 (화면 요약)
@@ -1599,6 +1599,7 @@ class Engine:
                 return {"ok": False, "msg": f"토스 주문가능금액 {fmt_money(self.market, avail)} 보다 크게 정할 수 없습니다"}
         self.s.risk.capital = float(amount)
         self.risk.capital_override = None
+        self.db.kv_set(f"cap_changed_at:{self.market}", time.time(), shared=True)   # 바꾼 뒤 3일은 '올리기' 제안을 쉰다
         if bp is not None:
             self._apply_capital_cap(bp)
         key = "RISK_CAPITAL" if self.market == "KR" else "US_RISK_CAPITAL"
