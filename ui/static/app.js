@@ -441,7 +441,12 @@
     bumpText($("#capBtn"), (r.capital_max ? "최대 · " : "") + money(set));
     const capped = r.capital < set - 1e-6;
     const tr = r.tier, trTxt = tr ? `${tr.max_positions}종목 · 종목당 ${Math.round(tr.weight * 100)}%` : "";
-    $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : trTxt;
+    // 페이퍼: 운용 금액 하나로 합친다 (가상 계좌라 '주문가능'이 따로 없음). 보유 중이면 남은 가상 현금만 덧붙임
+    const sh = !!(S.snap && S.snap.shadow);
+    const cash = sh && S.snap.account ? S.snap.account.buying_power : null;
+    const held = sh && (S.snap.positions || []).length;
+    $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용`
+      : trTxt + (held && cash != null ? ` · 현금 ${money(cash)}` : "");
     krwLine($("#capKrw"), set);
     $("#capSub").title = tr ? `운용 금액에 맞춰 자동으로 정합니다: 최대 ${tr.max_positions}종목, 한 종목에 최대 ${Math.round(tr.weight * 100)}%, 한 번 손절 시 손실 한도 ${(tr.risk * 100).toFixed(1)}%` : "";
     $("#capSub").className = capped ? "warn" : "";
@@ -819,13 +824,11 @@
     }
     const a = s.account || {};
     const bp = $("#bpNum"), sub = $("#bpSub");
-    bp.closest("div").querySelector("dt").textContent = s.shadow ? "가상 현금" : "토스 주문가능";
-    if (s.shadow) {
-      bumpText(bp, a.buying_power == null ? "-" : money(a.buying_power));
-      krwLine($("#bpKrw"), a.buying_power);
-      sub.textContent = "실거래 계좌와 따로"; sub.className = "";
-      return;
-    }
+    // 페이퍼: '토스 주문가능' 칸을 숨기고 운용 금액 칸 하나로 (가상 현금은 보유 중일 때 운용 금액 아래에)
+    bp.closest("div").hidden = !!s.shadow;
+    $("#capBtn").closest("div").querySelector("dt").textContent = s.shadow ? "가상 운용 금액" : "운용 금액";
+    $("#capBtn").title = s.shadow ? "페이퍼 가상 운용 금액 바꾸기 (실거래 금액은 그대로)" : "봇이 굴릴 금액 바꾸기";
+    if (s.shadow) return;
     if (s.toss && s.toss.state === "demo") { bp.textContent = "-"; sub.textContent = "데모 모드"; sub.className = ""; return; }
     if (a.buying_power == null) { bp.textContent = "조회 중"; sub.textContent = a.error ? `조회 실패 (${a.error})` : ""; return; }
     bumpText(bp, money(a.buying_power));
@@ -847,14 +850,20 @@
   });
 
   // 운용 금액 바꾸기
+  const CAP_HELP = $("#capHelp").textContent;
   $("#capBtn").addEventListener("click", () => {
     const usd = isUSD();
     $("#capUnit").textContent = usd ? "(달러)" : "(원)";
     $("#capInput").value = S.capital || "";
     $("#capMsg").textContent = "";
     const q = $("#capQuick"); q.innerHTML = "";
-    const bp = S.lastSnap && S.lastSnap.account && S.lastSnap.account.buying_power;
-    const opts = usd ? [100, 500, 1000, 3000] : [100000, 500000, 1000000, 5000000];
+    const sh = !!(S.snap && S.snap.shadow);               // 페이퍼: 실제 계좌와 따로인 가상 금액
+    const bp = sh ? null : S.lastSnap && S.lastSnap.account && S.lastSnap.account.buying_power;
+    const opts = sh ? (usd ? [2000, 3000, 7000, 15000] : [3000000, 5000000, 10000000, 20000000])
+      : usd ? [100, 500, 1000, 3000] : [100000, 500000, 1000000, 5000000];
+    $("#capHelp").textContent = sh
+      ? "페이퍼의 가상 운용 금액입니다. 실거래 금액·토스 주문가능과 따로이고, 거래당 위험(0.5%)·일일 손실 한도(2.5%)가 이 금액 기준입니다. 리플레이와 같은 기준(국내 1,000만원 · 미국 $7,000)이면 성적을 바로 비교할 수 있습니다."
+      : CAP_HELP;
     // 최대: 주문가능 전액을 운용 금액으로, 이후 조회할 때마다 자동으로 따라감
     const mx = document.createElement("button"); mx.type = "button"; mx.className = "max";
     mx.textContent = bp != null ? `최대 (주문가능 전액 ${money(bp)}, 자동)` : "최대 (주문가능 전액, 자동)";
@@ -862,9 +871,9 @@
       const r = await api("set_capital", "max");
       if (r.ok) $("#capDialog").close(); else $("#capMsg").textContent = r.msg || "저장 실패";
     });
-    q.appendChild(mx);
+    if (!sh) q.appendChild(mx);
     // 주문가능 금액의 25·50·75% + 정해진 금액들. 실거래는 주문가능 이하만, 페이퍼는 제한 없음
-    const live = S.mode === "live";
+    const live = S.mode === "live" && !sh;
     const floor = (v) => (usd ? Math.floor(v) : Math.floor(v / 1000) * 1000);
     const items = [];
     if (bp > 0) [0.25, 0.5, 0.75].forEach((f) => { const v = floor(bp * f); if (v > 0) items.push([v, `${f * 100}% · ${money(v)}`]); });
