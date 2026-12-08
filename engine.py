@@ -943,6 +943,12 @@ class Engine:
             return None
         if self.cap_plan:                          # 총액 기준 계획이 있으면 그것이 우선
             return dict(self.cap_plan)
+        if (live and self.market != "KR" and avail and not self.s.risk.capital_max and avail > cap * 1.05 and avail <= upper
+                and avail - cap >= 20 and not (f and f["short"])
+                and (self.cap_target is None or self.cap_target >= avail * 0.98)):
+            # 12-09: 미국 운용 금액이 $827 로 고정돼 채운 $73 이 놀고 있었다 → '최대'면 입금·환전이 바로 반영
+            return {"kind": "raise", "to": "max", "title": "운용 금액을 '최대'로 (주문가능 전액)",
+                    "why": f"주문가능 {money(avail)} 중 {money(cap)}만 씁니다. '최대'로 두면 입금·환전한 돈을 바로 따라 씁니다"}
         if self.cap_target is not None:            # 계획상 지금 금액이 맞으면 다른 올리기 제안은 하지 않는다
             return None
         if f and f["short"]:

@@ -117,3 +117,69 @@ def test_size_zero_reason(settings, clock):
     r = RiskManager(settings, Portfolio(settings), clock)
     assert r.size(100_000, 99_000, 50_000) == 0 and "주문가능 현금" in r.last_size_why
     assert r.size(10_000, 9_900, 1e9) > 0 and r.last_size_why == ""
+
+
+def test_capital_advice_suggests_max_when_cash_idle(settings, clock):
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        e.mode, e.market = "live", "US"
+        e.s.risk.capital, e.s.risk.capital_max = 827.21, False
+        e.account = {"buying_power": 900.21}
+        e.cap_plan, e.cap_target = None, None
+        a = e.capital_advice()
+        assert a and a["to"] == "max" and "최대" in a["title"]
+        e.cap_target = 827.21                                      # 자금 계획이 지금 금액을 맞다고 하면 제안 안 함
+        assert e.capital_advice() is None or e.capital_advice()["to"] != "max"
+    finally:
+        e.db.close()
+
+
+async def test_db_maintenance_vacuums_on_sunday(tmp_path, monkeypatch, settings, clock):
+    import sqlite3
+    from datetime import datetime as real_dt
+    import main
+    from engine import Engine
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path)
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        cache = tmp_path / main.Path(e.s.db_path).name.replace(".sqlite3", "_cache.sqlite3")
+        con = sqlite3.connect(cache)
+        con.execute("CREATE TABLE t(x)")
+        con.executemany("INSERT INTO t VALUES(?)", [("x" * 1000,) for _ in range(3000)])
+        con.commit()
+        con.execute("DELETE FROM t")
+        con.commit()
+        con.close()
+        big = cache.stat().st_size
+        e._is_busy = lambda: False
+        r = main.Runner.__new__(main.Runner)
+        r.engines = {"KR": e}
+
+        class Sun(real_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return real_dt(2026, 12, 13, 12, 0, tzinfo=tz)           # 일요일
+        import datetime as dtm
+        monkeypatch.setattr(dtm, "datetime", Sun)
+        await r._db_maintenance()
+        assert cache.stat().st_size < big
+    finally:
+        e.db.close()
+
+
+def test_today_card(settings, clock, tmp_path, monkeypatch):
+    import main
+    from engine import Engine
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path)
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        r = main.Runner.__new__(main.Runner)
+        r.paper_engines, r.cand_engines = {}, {}
+        c = r._today_card("KR", e)
+        assert c["signals"] == 0 and c["live"]["n"] == 0 and c["paper"] is None
+    finally:
+        e.db.close()

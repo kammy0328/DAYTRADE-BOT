@@ -1257,3 +1257,13 @@ body.sw-out .sit, body.sw-out .notice { opacity: 0; transform: translateX(calc(v
 .ask-form button:disabled { opacity: .5; cursor: progress; }
 .ask-note { margin: 0; padding: 0 16px 12px; font-size: 11px; color: var(--ink-3); }
 @media (prefers-reduced-motion: reduce) { .ask { transition: none; } }
+/* 오늘 하루 카드 */
+.today-card { padding: 16px 24px 14px; border-bottom: 1px solid var(--line); }
+.td-h { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; } .td-h b { font-size: 14px; } .td-h .muted { font-size: 12px; }
+.td-rows { display: grid; gap: 6px; }
+.td-row { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: baseline; font-size: 13px; color: var(--ink-2); padding: 6px 0; }
+.td-row + .td-row { border-top: 1px solid rgba(255, 255, 255, .05); }
+.td-m { min-width: 110px; color: var(--ink); font-weight: 650; } .td-m small { color: var(--ink-3); font-weight: 400; margin-left: 4px; }
+.td-s i { font-style: normal; color: var(--ink-3); margin-right: 6px; }
+.td-s b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.td-s b.up { color: var(--up); } .td-s b.down { color: var(--down); }

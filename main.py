@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import re
 import asyncio
+from types import SimpleNamespace
 import contextvars
 import logging
 import logging.handlers
@@ -510,6 +511,10 @@ class Runner:
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").debug("econ refresh", exc_info=True)
                     try:
+                        await self._db_maintenance()
+                    except Exception:  # noqa: BLE001
+                        logging.getLogger("main").warning("기록 파일 정리 실패", exc_info=True)
+                    try:
                         await self._review_tick()
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("주간 AI 진단 실패", exc_info=True)
@@ -602,6 +607,10 @@ class Runner:
             except (OSError, ValueError):
                 mrec = []
             out["missed"][m] = {"sum": missed_summary(mrec), "recent": sorted(mrec, key=lambda r: r.get("t") or "")[-8:][::-1]}
+            try:
+                out.setdefault("today", {})[m] = self._today_card(m, e)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").debug("today card", exc_info=True)
             try:
                 recs = _json.loads((DATA_DIR / f"stop_followup_{m.lower()}.json").read_text(encoding="utf-8")).get("recs", [])
             except (OSError, ValueError):
@@ -839,6 +848,64 @@ class Runner:
         path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
         if flags:
             e.log("warn", "데이터 품질: " + " · ".join(flags) + " (페이퍼·실거래 차이가 크면 이 날을 먼저 의심)", "ws")
+
+    async def _db_maintenance(self) -> None:
+        """일요일(한국 시간) 한 번: 분봉 캐시 DB 를 압축(VACUUM)한다. 오래된 분봉은 이미 지우지만 파일 크기는 그대로라서.
+        모든 시장이 쉬고 전략 계산도 안 돌 때만, 별도 스레드에서."""
+        import sqlite3
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        now = _dt.now(_tz(_td(hours=9)))
+        eng = getattr(self, "engines", {}) or {}
+        if now.weekday() != 6 or not eng:
+            return
+        if any(e._is_busy() or (e.tuner is not None and e.tuner.running) for e in eng.values()):
+            return
+        e0 = next(iter(eng.values()))
+        week = now.date().isoformat()
+        if e0.db.kv_get("db_vacuum_day", None, shared=True) == week:
+            return
+        e0.db.kv_set("db_vacuum_day", week, shared=True)
+        paths = sorted({str(DATA_DIR / Path(e.s.db_path).name.replace(".sqlite3", "_cache.sqlite3")) for e in eng.values()})
+
+        def run() -> list[str]:
+            out = []
+            for p in paths:
+                fp = Path(p)
+                if not fp.exists():
+                    continue
+                before = fp.stat().st_size
+                con = sqlite3.connect(p, timeout=60)
+                try:
+                    con.execute("VACUUM")
+                finally:
+                    con.close()
+                out.append(f"{fp.name} {before / 1e6:,.0f}MB → {fp.stat().st_size / 1e6:,.0f}MB")
+            return out
+        res = await asyncio.to_thread(run)
+        if res:
+            logging.getLogger("main").info("분봉 캐시 압축: " + " · ".join(res))
+
+    def _today_card(self, m: str, e) -> dict:
+        """전체 탭 '오늘 하루': 신호·막힌 이유·시장 잠금 시간(일지, 1분 캐시) + 실거래·페이퍼·후보 오늘 손익."""
+        import time as _t
+        from execution.insights import day_blocks
+        day = e.day.isoformat()
+        jf = DATA_DIR / "journal" / f"{m.lower()}_live_{day}.jsonl"
+        cache = self.__dict__.setdefault("_today_cache", {})
+        c = cache.get(m)
+        if c is None or c[0] != day or _t.monotonic() - c[1] > 60:
+            c = cache[m] = (day, _t.monotonic(), day_blocks(jf))
+        jb = c[2]
+
+        def side(x):
+            if x is None:
+                return None
+            rows = [dict(r) for r in x.db.trades_for_day(x.day.isoformat())]       # 그 엔진 모드의 오늘 거래
+            return {"n": len(rows), "net": sum(float(r.get("net") or 0) for r in rows), "held": len(x.pf.positions)}
+        return {"day": day, "phase": e.phase.label, "signals": jb["signals"], "blocked": jb["blocked"],
+                "block_top": jb["block_top"], "lock_min": jb["lock_min"], "live": side(e),
+                "paper": side(self.paper_engines.get(m)), "cand": side(self.cand_engines.get(m)),
+                "cand_label": ((self.cand_engines.get(m) or SimpleNamespace(cand=None)).cand or {}).get("label")}
 
     def _missed(self, m: str, day: str) -> None:
         """그날 막힌 매수 신호의 60분 뒤 가격을 쌓는다 (최근 30거래일). 기준이 너무 빡빡한지 보는 자료."""

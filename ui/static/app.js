@@ -2225,6 +2225,22 @@
       + `<span>${escapeHtml(r.name || r.symbol)} <small>${r.mode === "live" ? "실거래" : "페이퍼"}</small></span>`
       + `<span>${r.recovered ? `<b class="up">${r.mins_to_back}분 뒤 매수가 회복</b>` : "회복 안 함"} · 최고 ${pct(r.up_after)} · 60분 뒤 ${pct(r.close_after)}</span></li>`).join("");
   }
+  // 오늘 하루: 흩어져 있던 오늘 숫자를 시장마다 한 줄로
+  function renderToday(t) {
+    const box = $("#todayCard");
+    const ents = Object.entries(t || {});
+    box.hidden = !ents.length;
+    if (!ents.length) return;
+    const money = (m, v) => m === "US" ? (v >= 0 ? "+" : "−") + "$" + Math.abs(v).toFixed(2) : sWon(v);
+    const side = (m, lb, x) => !x ? "" : `<span class="td-s"><i>${lb}</i><b class="${x.net > 0 ? "up" : x.net < 0 ? "down" : ""}">${money(m, x.net)}</b> ${x.n}회${x.held ? ` · 보유 ${x.held}` : ""}</span>`;
+    $("#tdRows").innerHTML = ents.map(([m, v]) => {
+      const top = (v.block_top || []).map(([k, n]) => `${escapeHtml(k)} ${n}`).join(", ");
+      return `<div class="td-row"><span class="td-m">${mkLabel(m)} <small>${escapeHtml(v.phase || "")}</small></span>`
+        + `<span class="td-s"><i>신호</i><b>${v.signals}</b>${v.blocked ? ` · 막힘 ${v.blocked}${top ? ` (${top})` : ""}` : ""}</span>`
+        + `<span class="td-s"><i>시장 잠금</i><b>${v.lock_min}분</b></span>`
+        + side(m, "실거래", v.live) + side(m, "페이퍼", v.paper) + side(m, "후보", v.cand) + "</div>";
+    }).join("");
+  }
   // 막힌 신호: 거래량 부족·시장 잠금 등으로 안 산 신호가 60분 뒤 어땠는지 (기준이 너무 빡빡한지 보는 자료)
   function renderMissed(ms) {
     ms = ms || {};
@@ -2386,6 +2402,7 @@
     renderReview(d.review);
     renderStops(d.stops);
     renderMissed(d.missed);
+    renderToday(d.today);
     renderTimes(d.times);
     renderAutoblock(d.autoblock);
     renderEvents(d.events);

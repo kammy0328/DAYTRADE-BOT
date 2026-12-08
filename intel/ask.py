@@ -76,7 +76,7 @@ def engine_state(e, data_dir: Path) -> dict:
         "매수 대기": sit.get("ready"), "관망": sit.get("wait"), "제외(이유별)": sit.get("out"),
         "감시 종목": watch, "보유": s.get("positions"), "걸린 주문": s.get("orders"),
         "오늘 거래": [{k: t.get(k) for k in ("symbol", "name", "entry_time", "exit_time", "net", "reason")}
-                  for t in e.db.trades_for_day(day)[-10:]],
+                  for t in map(dict, e.db.trades_for_day(day)[-10:])],
         "오늘 신호(최근)": _signals_today(jf),
         "오늘 집계": day_blocks(jf),
         "경제 일정": s.get("events"), "자동 제외 종목": s.get("autoblock"),
