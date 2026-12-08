@@ -46,6 +46,11 @@ def capital_tier(capital: float, unit: float, base_pos: int, base_weight: float,
     cap = base_cap if c < 30_000_000 else min(max(base_cap, capital * w), 20_000_000 * unit)
     return {"name": name, "max_positions": pos, "weight": w, "risk": risk, "max_order": cap}
 
+PAPER_SLOW_DAYS = 10       # 페이퍼 성적을 보는 거래일 수
+PAPER_SLOW_MIN_DAYS = 5    # 이보다 적으면 페이퍼로는 판단하지 않는다
+PAPER_SLOW_MULT = 2.0      # 실전 기준(5일 -1.5%)의 두 배 기간·두 배 손실 (10일 -3%)
+
+
 class RiskManager:
     def __init__(self, settings, portfolio: Portfolio, clock):
         self.s = settings
@@ -66,15 +71,25 @@ class RiskManager:
         self.size_factor = 1.0       # 실전 성적 감속 (1.0 = 평소, 0.5 = 절반 수량)
         self.slow_reason = ""
 
-    def update_performance(self, recent_net: float, days: int) -> bool:
-        """최근 실현 손익으로 감속 여부를 정한다. 상태가 바뀌면 True."""
+    def update_performance(self, recent_net: float, days: int, paper_ret: float | None = None, paper_days: int = 0) -> bool:
+        """최근 실현 손익으로 감속 여부를 정한다. 상태가 바뀌면 True.
+        페이퍼(같은 전략, 같은 시세)가 최근 10거래일 운용 금액의 -3% 이하면 실거래도 줄인다 (표본이 더 많은 쪽의 경고)."""
         r = self.r
         slow = r.perf_slow_pct > 0 and days > 0 and recent_net <= -r.perf_slow_pct * self.capital
-        f = r.perf_slow_factor if slow else 1.0
-        changed = f != self.size_factor
+        pslow = (not slow and r.perf_slow_pct > 0 and paper_ret is not None and paper_days >= PAPER_SLOW_MIN_DAYS
+                 and paper_ret <= -PAPER_SLOW_MULT * r.perf_slow_pct)
+        f = r.perf_slow_factor if (slow or pslow) else 1.0
+        changed = f != self.size_factor or bool(pslow) != bool(getattr(self, "_paper_slow", False))
         self.size_factor = f
-        self.slow_reason = (f"최근 {days}거래일 실전 손익 {fmt_money(self.s.market, recent_net, signed=True)} "
-                            f"→ 매수 수량을 절반으로 줄였습니다 (회복되면 자동 복귀)") if slow else ""
+        self._paper_slow = bool(pslow)
+        if slow:
+            self.slow_reason = (f"최근 {days}거래일 실전 손익 {fmt_money(self.s.market, recent_net, signed=True)} "
+                                f"→ 매수 수량을 절반으로 줄였습니다 (회복되면 자동 복귀)")
+        elif pslow:
+            self.slow_reason = (f"페이퍼 최근 {paper_days}거래일 {paper_ret * 100:+.1f}% (같은 전략) "
+                                f"→ 실거래 매수 수량을 절반으로 줄였습니다 (페이퍼가 회복되면 자동 복귀)")
+        else:
+            self.slow_reason = ""
         return changed
 
     # ------------------------------------------------------------------ 기준 자본

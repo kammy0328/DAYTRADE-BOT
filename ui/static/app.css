@@ -1129,3 +1129,31 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .lg.as-pr::before { background: transparent; border-top: 2px dashed #6b6b70; height: 0; }
 .as-chart .empty { position: absolute; inset: 30px 0 0; display: grid; place-items: center; margin: 0; text-align: center; padding: 0 24px; }
 @media (max-width: 1100px) { .assets { grid-template-columns: 1fr; } }
+
+.as-tax { margin-top: 2px; }
+/* 페이퍼 vs 실거래 */
+.cmp { border-bottom: 1px solid var(--line); }
+.cmp-sum { display: flex; flex-wrap: wrap; gap: 8px 22px; padding: 0 10px 12px; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.cmp-sum b { color: var(--ink); font-weight: 600; margin-left: 4px; }
+.cmp-head, .crow { display: grid; grid-template-columns: 70px 50px 1fr 0.8fr 1fr 1fr 1fr minmax(160px, 1.6fr); gap: 10px; align-items: center; }
+.cmp-head { color: var(--ink-3); font-size: 11.5px; padding: 0 10px 6px; border-bottom: 1px solid var(--line); }
+.cmp-head span:nth-child(n+3):not(:last-child), .crow > :nth-child(n+3):not(:last-child) { text-align: right; }
+.crow { padding: 8px 10px; font-size: 13px; font-variant-numeric: tabular-nums; border-bottom: 1px solid rgba(255,255,255,.03); }
+.crow .one { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmp-rows { max-height: 260px; overflow: auto; }
+.crow .bad { color: var(--amber); }
+/* 거래 다시 보기 */
+.modal.trd { width: min(860px, 94vw); }
+.trd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.trd-head h3 { margin: 0 0 2px; }
+.trd-head > b { font-size: 22px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.trd-stats { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.trd-stats b { color: var(--ink); font-weight: 600; margin-left: 4px; }
+.trd-chart { height: 300px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.trd-src { font-size: 11.5px; margin: 6px 0 12px; }
+.trd h4 { margin: 0 0 6px; font-size: 13px; }
+.trd-ev { margin: 0; padding: 0; list-style: none; max-height: 180px; overflow: auto; font-size: 12.5px; }
+.trd-ev li { display: grid; grid-template-columns: 52px 58px 1fr; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.04); }
+.trd-ev li span:first-child { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.trd-ev li i { font-style: normal; color: var(--ink-2); }
+#recentTrades li { cursor: pointer; }

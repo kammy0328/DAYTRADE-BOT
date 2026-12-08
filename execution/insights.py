@@ -1,0 +1,168 @@
+"""알고리즘 개선용 정리: 페이퍼 vs 실거래 비교, 미국 주식 양도소득(올해), 지난 거래 다시 보기.
+
+모두 이미 쌓인 기록(매매 DB·연구 일지)만 읽는다. 매매 판단에는 쓰지 않는다 (성적 감속은 engine 이 따로 판단).
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+MATCH_S = 300                   # 같은 종목을 5분 안에 샀으면 같은 신호로 본 거래
+US_TAX_DEDUCT = 2_500_000.0     # 해외주식 양도소득 기본공제 (연)
+US_TAX_RATE = 0.22              # 양도세 20% + 지방소득세 2%
+
+
+def _t(iso: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat(iso).timestamp() if iso else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ret(r: dict) -> float:
+    base = float(r.get("entry_price") or 0) * float(r.get("qty") or 0)
+    return float(r.get("net") or 0) / base if base > 0 else 0.0
+
+
+def compare_day(live: list[dict], paper: list[dict]) -> dict:
+    """하루치 실거래·페이퍼 거래를 맞춰 본다. 운용 금액이 달라 수량이 달라도 비교되게 수익률·가격으로 본다."""
+    used: set[int] = set()
+    pairs = []
+    live_only = []
+    for a in sorted(live, key=lambda r: r.get("entry_time") or ""):
+        ta = _t(a.get("entry_time"))
+        best, gap = None, MATCH_S + 1
+        for i, b in enumerate(paper):
+            if i in used or b.get("symbol") != a.get("symbol"):
+                continue
+            tb = _t(b.get("entry_time"))
+            if ta is None or tb is None:
+                continue
+            d = abs(ta - tb)
+            if d <= MATCH_S and d < gap:
+                best, gap = i, d
+        if best is None:
+            live_only.append(a.get("name") or a.get("symbol"))
+        else:
+            used.add(best)
+            pairs.append((a, paper[best]))
+    paper_only = [b.get("name") or b.get("symbol") for i, b in enumerate(paper) if i not in used]
+
+    def avg(xs):
+        return sum(xs) / len(xs) if xs else None
+    entry = [(float(a["entry_price"]) / float(b["entry_price"]) - 1) * 1e4 for a, b in pairs if b.get("entry_price")]
+    exit_ = [(float(b["exit_price"]) / float(a["exit_price"]) - 1) * 1e4 for a, b in pairs if a.get("exit_price")]
+    gap = [_ret(a) - _ret(b) for a, b in pairs]
+    return {"live_n": len(live), "paper_n": len(paper), "matched": len(pairs),
+            "live_only": live_only, "paper_only": paper_only,
+            "entry_bps": avg(entry),   # + 면 실거래가 더 비싸게 샀다
+            "exit_bps": avg(exit_),    # + 면 실거래가 더 싸게 팔았다
+            "ret_gap": avg(gap),       # 같은 거래의 수익률 차이 (실거래 - 페이퍼)
+            "live_ret": sum(_ret(a) for a in live), "paper_ret": sum(_ret(b) for b in paper)}
+
+
+def compare_recent(db, days: int = 20) -> list[dict]:
+    """한 시장의 최근 거래일별 비교 (실거래와 페이퍼가 같은 DB 에 모드만 달리 저장된다)."""
+    rows = db._query("""SELECT day, mode, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, net
+                        FROM trades WHERE mode IN ('live','paper') AND day IN
+                        (SELECT DISTINCT day FROM trades WHERE mode IN ('live','paper') ORDER BY day DESC LIMIT ?)""", (days,))
+    by: dict[str, dict[str, list]] = {}
+    for r in rows:
+        by.setdefault(r["day"], {"live": [], "paper": []})[r["mode"]].append(r)
+    out = []
+    for day in sorted(by, reverse=True):
+        d = by[day]                    # 한쪽만 거래한 날도 남긴다 (놓친 거래가 어느 쪽인지가 중요)
+        out.append({"day": day, **compare_day(d["live"], d["paper"])})
+    return out
+
+
+def compare_summary(days: list[dict]) -> dict | None:
+    """최근 비교를 한 줄로: 같은 거래 수, 평균 가격 차이, 한쪽만 한 거래."""
+    both = [d for d in days if d["live_n"] or d["paper_n"]]
+    if not both:
+        return None
+    m = sum(d["matched"] for d in both)
+
+    def wavg(k):
+        xs = [(d[k], d["matched"]) for d in both if d[k] is not None and d["matched"]]
+        n = sum(w for _, w in xs)
+        return sum(v * w for v, w in xs) / n if n else None
+    return {"days": len(both), "matched": m, "live_n": sum(d["live_n"] for d in both),
+            "paper_n": sum(d["paper_n"] for d in both),
+            "live_only": sum(len(d["live_only"]) for d in both), "paper_only": sum(len(d["paper_only"]) for d in both),
+            "entry_bps": wavg("entry_bps"), "exit_bps": wavg("exit_bps"), "ret_gap": wavg("ret_gap"),
+            "live_ret": sum(d["live_ret"] for d in both), "paper_ret": sum(d["paper_ret"] for d in both)}
+
+
+def us_tax(db, year: int, fx_now: float | None) -> dict:
+    """올해 봇 실거래로 생긴 미국 주식 양도차익 (원화, 거래일 환율). 직접 판 종목은 알 수 없어 빠진다."""
+    rows = db._query("SELECT day, net FROM trades WHERE mode='live' AND day>=? AND day<=?",
+                     (f"{year}-01-01", f"{year}-12-31"))
+    fxs = {}
+    for r in db._query("SELECT key, value FROM kv WHERE key LIKE ?", (f"fx:{year}-%",)):
+        try:
+            fxs[r["key"][3:]] = float(json.loads(r["value"]))
+        except (TypeError, ValueError):
+            pass
+    gain_usd = gain = 0.0
+    missing = 0
+    for r in rows:
+        fx = fxs.get(r["day"]) or fx_now
+        if not fx:
+            missing += 1
+            continue
+        if r["day"] not in fxs:
+            missing += 1
+        gain_usd += float(r["net"] or 0)
+        gain += float(r["net"] or 0) * fx
+    taxable = max(0.0, gain - US_TAX_DEDUCT)
+    return {"year": year, "gain": gain, "gain_usd": gain_usd, "trades": len(rows), "deduct": US_TAX_DEDUCT,
+            "left": max(0.0, US_TAX_DEDUCT - max(0.0, gain)), "tax": taxable * US_TAX_RATE, "rate": US_TAX_RATE,
+            "fx_estimated": missing}
+
+
+def _journal(path: Path) -> list[dict]:
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def read_trade(journal_dir: Path, market: str, mode: str, trade: dict, cached_bars=None) -> dict:
+    """지난 거래 하나: 그날 1분봉(일지에 남긴 것), 매수·매도 위치, 신호와 주문 기록, 보유 중 최대 이익·손실."""
+    day, sym = trade["day"], trade["symbol"]
+    recs = [r for r in _journal(Path(journal_dir) / f"{market.lower()}_{mode}_{day}.jsonl") if r.get("s") == sym]
+    bars = {}
+    for r in recs:
+        if r.get("k") == "bar" and r.get("ts"):
+            bars[r["ts"]] = {"t": r["ts"], "o": r["o"], "h": r["h"], "l": r["l"], "c": r["c"], "v": r.get("v"),
+                             "vwap": r.get("vwap")}
+    src = "journal"
+    if not bars and cached_bars:
+        for b in cached_bars:
+            bars[b["ts"]] = {"t": b["ts"], "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"], "v": b.get("v"), "vwap": None}
+        src = "cache"
+    bars_l = [bars[k] for k in sorted(bars)]
+    te, tx = _t(trade.get("entry_time")), _t(trade.get("exit_time"))
+    hold = [b for b in bars_l if te is not None and tx is not None and te - 60 <= (_t(b["t"]) or 0) <= tx]
+    ep = float(trade.get("entry_price") or 0)
+    mfe = (max(b["h"] for b in hold) / ep - 1) if hold and ep else None
+    mae = (min(b["l"] for b in hold) / ep - 1) if hold and ep else None
+    near = []
+    for r in recs:
+        k = r.get("k")
+        tr = _t(r.get("t"))
+        if k not in ("signal", "entry", "exit", "fill", "skip") or tr is None or te is None:
+            continue
+        if te - 15 * 60 <= tr <= (tx or te) + 60:
+            near.append({"t": r["t"], "k": k, **{x: r.get(x) for x in ("why", "block", "reason", "px", "purpose", "qty", "ticks", "otype")
+                                                   if r.get(x) is not None}})
+    return {"trade": trade, "bars": bars_l, "src": src if bars_l else None, "mfe": mfe, "mae": mae, "events": near[-30:]}

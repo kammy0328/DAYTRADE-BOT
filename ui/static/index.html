@@ -138,6 +138,7 @@
       <div class="as-v" id="asTotal">-</div>
       <div class="as-gain" id="asGain"></div>
       <div class="cc-s" id="asSub">계좌를 읽는 중</div>
+      <div class="cc-s as-tax" id="asTax" hidden></div>
     </div>
     <div class="as-chart"><div class="chart" id="assetChart"></div>
       <div class="legend as-lg"><span class="lg c0">전체 자산</span><span class="lg as-pr">넣은 돈</span></div>
@@ -165,6 +166,13 @@
     <section class="panel"><div class="panel-head"><h2>누적 손익</h2><div class="legend" id="dashLegend"></div></div>
       <div class="chart" id="dashChart"></div><p class="empty" id="dashEmpty" hidden>거래가 쌓이면 전략별 누적 손익이 그려집니다.</p></section>
   </div>
+  <section class="panel cmp" id="cmpPanel" aria-label="페이퍼와 실거래 비교">
+    <div class="panel-head"><h2>페이퍼 vs 실거래</h2><span class="muted">같은 종목을 5분 안에 산 거래끼리 맞춰 봅니다 · 최근 20거래일 · 차이가 크면 체결 방식을 고칠 자리</span></div>
+    <div class="cmp-sum" id="cmpSum"></div>
+    <div class="cmp-head"><span>날짜</span><span>시장</span><span>거래 수 (실·페)</span><span>같은 거래</span><span>매수가 차이</span><span>매도가 차이</span><span>수익률 차이</span><span>한쪽만 한 거래</span></div>
+    <div class="cmp-rows" id="cmpRows"></div>
+    <p class="empty" id="cmpEmpty">실거래와 페이퍼가 거래하면 날짜별로 비교가 쌓입니다.</p>
+  </section>
   <div class="dash-low">
     <section class="panel"><div class="panel-head"><h2>백테스트로 본 전략별 성적</h2><span class="muted">과거 기록이며 앞으로의 수익을 보장하지 않습니다</span></div>
       <div class="exp-grid">
@@ -352,6 +360,15 @@
   </form>
 </dialog>
 
+<dialog class="modal trd" id="trdDialog" aria-labelledby="trdTitle">
+  <div class="trd-head"><div><h3 id="trdTitle">거래 다시 보기</h3><p class="muted" id="trdSub"></p></div><b id="trdNet"></b></div>
+  <div class="trd-stats" id="trdStats"></div>
+  <div class="chart trd-chart" id="trdChart"></div>
+  <p class="muted trd-src" id="trdSrc"></p>
+  <h4>그때의 판단</h4>
+  <ol class="trd-ev" id="trdEv"></ol>
+  <menu><button type="button" class="btn arm" id="trdClose">닫기</button></menu>
+</dialog>
 <dialog class="modal" id="capDialog">
   <form id="capForm">
     <h3>운용 금액</h3>

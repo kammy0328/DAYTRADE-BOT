@@ -433,9 +433,10 @@ class Runner:
             if n is None or n.mode != m:
                 n = self._sum_notifier = Notifier(self.settings, m)
             return n
-        self.summary = DailySummary(DATA_DIR, lambda: build_overview({**(getattr(self, "engines", {}) or {}),
-                                                                       **{f"{m}_P": e for m, e in (getattr(self, "paper_engines", {}) or {}).items()}},
-                                                                      self.coin, [self.coin_fut, self.coin_fut_eth]),
+        self.summary = DailySummary(DATA_DIR, lambda: {**build_overview({**(getattr(self, "engines", {}) or {}),
+                                                                          **{f"{m}_P": e for m, e in (getattr(self, "paper_engines", {}) or {}).items()}},
+                                                                         self.coin, [self.coin_fut, self.coin_fut_eth]),
+                                                          **self._extras()},
                                     _notifier)
         sum_task = asyncio.create_task(self.summary.run())
         # 자금 배분 제안: 5분마다 점검, 새 '옮기기·경고' 제안은 텔레그램으로 하루 한 번
@@ -445,6 +446,7 @@ class Runner:
         # 전체 자산 기록 (실제 계좌, 입출금 추정 제외)
         from execution.asset_track import AssetTracker
         self.assets = self.ui.assets = AssetTracker(DATA_DIR)
+        self.ui.extras = self._extras
         alloc_task = asyncio.create_task(self._alloc_loop())
         while True:
             switched = await self._session(mode, secrets)
@@ -470,6 +472,7 @@ class Runner:
                 if eng:
                     try:                     # 자금 배분 점검이 실패해도 자산 기록은 따로
                         self.assets.update(eng)
+                        await self._send_asset_alerts()
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("전체 자산 기록 실패", exc_info=True)
                     await self.alloc.refresh_market()
@@ -494,6 +497,46 @@ class Runner:
                     logging.getLogger("main").warning(msg, exc_info=True)
                 self._alloc_err = msg
             await asyncio.sleep(300)
+
+    def _extras(self) -> dict:
+        """전체 탭·텔레그램 요약에 붙이는 것: 전체 자산, 페이퍼 vs 실거래, 미국 양도차익. 30초 캐시."""
+        now = time.monotonic()
+        c = getattr(self, "_extras_cache", None)
+        if c and now - c[0] < 30:
+            return c[1]
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        from execution.insights import compare_recent, compare_summary, us_tax
+        out: dict = {"assets": self.assets.view() if getattr(self, "assets", None) else None, "compare": {}, "tax": None}
+        week0 = (_dt.now(_tz(_td(hours=9))) - _td(days=7)).date().isoformat()
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            if e.mode != "live":
+                continue
+            try:
+                days = compare_recent(e.db, 20)
+                out["compare"][m] = {"days": days, "sum": compare_summary(days),
+                                     "week": compare_summary([d for d in days if d["day"] > week0])}
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").debug("compare", exc_info=True)
+        us = (getattr(self, "engines", {}) or {}).get("US")
+        if us is not None and us.mode == "live":
+            try:
+                out["tax"] = us_tax(us.db, _dt.now(_tz(_td(hours=9))).year, us.fx_krw)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").debug("tax", exc_info=True)
+        self._extras_cache = (now, out)
+        return out
+
+    async def _send_asset_alerts(self) -> None:
+        msgs, self.assets.alerts = self.assets.alerts, []
+        if not msgs or not self.settings.secrets.telegram_bot_token:
+            return
+        from notify.telegram import Notifier
+        n = Notifier(self.settings, self.settings.mode)
+        try:
+            for m in msgs:
+                await n.send("ASSET", m, 0)
+        finally:
+            await n.close()
 
     async def _session(self, mode: str, secrets: dict) -> str | None:
         """한 모드로 엔진을 띄우고 종료/모드 전환을 기다린다. 전환이면 새 모드를 돌려준다."""

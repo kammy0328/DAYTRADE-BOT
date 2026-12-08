@@ -914,11 +914,78 @@
       const li = document.createElement("li");
       const when = (t.exit_time || "").slice(5, 16).replace("-", "/").replace("T", " ");
       li.innerHTML = `<span>${when}</span><span>${escapeHtml(t.name || t.symbol)} <small>${REASON[t.reason] || t.reason}</small></span><b class="${cls(t.net)}">${signed(t.net)}</b>`;
-      li.title = "누르면 차트에서 매수·매도 위치를 봅니다";
-      li.addEventListener("click", () => select(t.symbol));
+      li.title = "누르면 그 거래를 다시 봅니다 (그날 1분봉 · 매수·매도 위치 · 그때의 판단)";
+      li.tabIndex = 0;
+      li.addEventListener("click", () => openTrade(t));
+      li.addEventListener("keydown", (e) => { if (e.key === "Enter") openTrade(t); });
       tr.appendChild(li);
     });
   }
+
+  // ------------------------------------------------------------ 거래 다시 보기
+  const TR = { chart: null, candle: null, vwap: null };
+  const EVK = { signal: "신호", entry: "매수 주문", exit: "매도 주문", fill: "체결", skip: "건너뜀" };
+  async function openTrade(t) {
+    const m = vk(), dlg = $("#trdDialog");
+    $("#trdTitle").textContent = `${t.name || t.symbol} 거래 다시 보기`;
+    $("#trdSub").textContent = "불러오는 중…"; $("#trdNet").textContent = ""; $("#trdStats").innerHTML = ""; $("#trdEv").innerHTML = ""; $("#trdSrc").textContent = "";
+    if (!dlg.open) dlg.showModal();
+    const q = new URLSearchParams({ t: T, m, day: t.day, s: t.symbol, entry: t.entry_time });
+    const r = await fetch(`/api/trade?${q}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (!r || !r.ok) { $("#trdSub").textContent = (r && r.msg) || "불러오지 못했습니다"; return; }
+    const tr = r.trade, usd = r.currency === "USD";
+    const px = (v) => (usd ? "$" + Number(v).toFixed(2) : Math.round(v).toLocaleString("ko-KR") + "원");
+    const hm = (iso) => (iso || "").slice(11, 16);
+    $("#trdSub").textContent = `${tr.day} · 매수 ${hm(tr.entry_time)} ${px(tr.entry_price)} → 매도 ${hm(tr.exit_time)} ${px(tr.exit_price)} · ${tr.qty}주 · ${REASON[tr.reason] || tr.reason}`;
+    const n = $("#trdNet"); n.textContent = (usd ? (tr.net >= 0 ? "+$" : "−$") + Math.abs(tr.net).toFixed(2) : signed(tr.net)); n.className = cls(tr.net);
+    const ret = tr.entry_price * tr.qty ? tr.net / (tr.entry_price * tr.qty) : 0;
+    const mins = Math.round((Date.parse(tr.exit_time) - Date.parse(tr.entry_time)) / 60000);
+    $("#trdStats").innerHTML = `<span>수익률<b class="${cls(ret)}">${pct(ret)}</b></span><span>보유<b>${mins}분</b></span>`
+      + `<span>보유 중 최고<b class="up">${r.mfe == null ? "-" : pct(r.mfe)}</b></span><span>보유 중 최저<b class="down">${r.mae == null ? "-" : pct(r.mae)}</b></span>`
+      + `<span>비용<b>${px(tr.costs || 0)}</b></span>`;
+    const LW = window.LightweightCharts;
+    if (LW && !TR.chart) {
+      TR.chart = LW.createChart($("#trdChart"), {
+        autoSize: true,
+        layout: { background: { color: "#000" }, textColor: "#6b6b70", fontSize: 11, fontFamily: '"Pretendard Variable", Pretendard, sans-serif', attributionLogo: false },
+        grid: { vertLines: { color: "rgba(255,255,255,.03)" }, horzLines: { color: "rgba(255,255,255,.03)" } },
+        rightPriceScale: { borderColor: "rgba(255,255,255,.08)" }, timeScale: { borderColor: "rgba(255,255,255,.08)", timeVisible: true, secondsVisible: false },
+        crosshair: { mode: 0 },
+      });
+      TR.candle = TR.chart.addCandlestickSeries({ upColor: "#ff5c5c", downColor: "#4f8cff", borderVisible: false, wickUpColor: "#ff5c5c", wickDownColor: "#4f8cff",
+        priceLineVisible: false });
+      TR.vwap = TR.chart.addLineSeries({ color: "#f2b33d", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+    }
+    // 차트는 시장 현지 시각 그대로 보이게: ISO 문자열의 시각을 UTC 로 읽는다
+    const loc = (iso) => Math.floor(Date.parse(iso.slice(0, 19) + "Z") / 1000);
+    if (TR.candle) {
+      TR.candle.applyOptions({ priceFormat: usd ? { type: "price", precision: 2, minMove: 0.01 } : { type: "price", precision: 0, minMove: 1 } });
+      TR.candle.setData((r.bars || []).map((b) => ({ time: loc(b.t), open: b.o, high: b.h, low: b.l, close: b.c })));
+      TR.vwap.setData((r.bars || []).filter((b) => b.vwap).map((b) => ({ time: loc(b.t), value: b.vwap })));
+      const mk = [{ time: Math.floor(loc(tr.entry_time) / 60) * 60, position: "belowBar", color: "#ff5c5c", shape: "arrowUp", text: "매수" },
+                  { time: Math.floor(loc(tr.exit_time) / 60) * 60, position: "aboveBar", color: "#4f8cff", shape: "arrowDown", text: "매도" }];
+      if (TR.candle.setMarkers) TR.candle.setMarkers((r.bars || []).length ? mk : []);
+      if ((r.bars || []).length) {
+        const a = loc(tr.entry_time) - 45 * 60, b = loc(tr.exit_time) + 30 * 60;
+        requestAnimationFrame(() => { try { TR.chart.timeScale().setVisibleRange({ from: a, to: b }); } catch (e) { TR.chart.timeScale().fitContent(); } });
+      }
+    }
+    $("#trdSrc").textContent = !(r.bars || []).length ? "이 날의 1분봉 기록이 없습니다 (일지는 120일 보관)"
+      : r.src === "cache" ? "분봉: 자동 판단용 캐시" : "분봉: 그날 연구 일지 · 노란 선 VWAP";
+    const ev = $("#trdEv");
+    (r.events || []).forEach((e) => {
+      const li = document.createElement("li");
+      const what = e.k === "signal" ? `${e.why || ""}${e.block ? ` · 보류: ${e.block}` : ""}`
+        : e.k === "entry" ? `${e.px != null ? px(e.px) : ""} ${e.qty || ""}주`
+        : e.k === "exit" ? `${REASON[e.reason] || e.reason || ""} ${e.otype === "MARKET" ? "시장가" : e.px != null ? px(e.px) : ""}`
+        : e.k === "fill" ? `${e.purpose === "ENTRY" ? "매수" : "매도"} ${e.qty || ""}주 ${e.px != null ? px(e.px) : ""}${e.ticks != null ? ` · 기준가 대비 ${Number(e.ticks).toFixed(1)}틱` : ""}`
+        : `${e.why || ""}`;
+      li.innerHTML = `<span>${(e.t || "").slice(11, 19)}</span><span>${EVK[e.k] || e.k}</span><i>${escapeHtml(what)}</i>`;
+      ev.appendChild(li);
+    });
+    if (!(r.events || []).length) ev.innerHTML = '<li class="empty">이 거래의 판단 기록이 일지에 없습니다</li>';
+  }
+  $("#trdClose").addEventListener("click", () => $("#trdDialog").close());
 
   // ------------------------------------------------------------ 킬 스위치
   let killShown = false;
@@ -1914,7 +1981,14 @@
     if (a >= 1e4) return sg + Math.round(a / 1e4).toLocaleString("ko-KR") + "만원";
     return sg + Math.round(a).toLocaleString("ko-KR") + "원";
   };
-  function renderAssets(a) {
+  function renderAssets(a, tax) {
+    const tx = $("#asTax");
+    tx.hidden = !(tax && tax.trades);
+    if (tax && tax.trades) {
+      tx.textContent = `미국 양도차익(올해, 봇 실거래) ${sWon(tax.gain)} · 기본공제 남음 ${wonK(tax.left)}`
+        + (tax.tax > 0 ? ` · 예상 세금 ${wonK(tax.tax)}` : "") + " · 참고용";
+      tx.title = `해외주식 양도차익은 한 해 합계에서 250만원을 빼고 22%(지방소득세 포함). 다음 해 5월 신고.\n봇 실거래만 셉니다 (직접 사고판 종목은 빠짐). 환율은 거래일에 기록한 값${tax.fx_estimated ? `, ${tax.fx_estimated}건은 지금 환율로 추정` : ""}.\n세무 판단은 세무사나 증권사 안내로 확인하세요.`;
+    }
     const box = $("#assetBand");
     box.hidden = !a;
     if (!a) return;
@@ -1928,7 +2002,8 @@
         : "실거래 계좌를 읽으면 표시됩니다";
     } else {
       const sd = a.start_day.slice(5).replace("-", "/");
-      g.innerHTML = `<span class="${cls(Math.round(a.gain))}">투자로 ${sWon(a.gain)} (${pct(a.twr)})</span><small>${sd} 시작 이후</small>`;
+      const ddTxt = a.dd != null && a.dd <= -0.01 ? ` · 고점 대비 ${pct(a.dd, 1)}` : "";
+      g.innerHTML = `<span class="${cls(Math.round(a.gain))}">투자로 ${sWon(a.gain)} (${pct(a.twr)})</span><small>${sd} 시작 이후${ddTxt}</small>`;
       const t = new Date(a.at * 1000);
       const hm = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
       const parts = [`시작 ${manW(a.start_total)}`];
@@ -1952,9 +2027,43 @@
     $("#assetChart").style.visibility = days.length >= 2 ? "visible" : "hidden";
     document.querySelector(".as-lg").hidden = days.length < 2;
   }
+  // 페이퍼 vs 실거래: 같은 신호(같은 종목 5분 안 매수)끼리 가격·수익률 차이, 한쪽만 한 거래
+  const bp = (v) => (v == null ? "-" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(0)}bp`);
+  const pp = (v) => (v == null ? "-" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(2)}%p`);
+  function renderCompare(c) {
+    c = c || {};
+    const rows = [];
+    Object.entries(c).forEach(([m, v]) => (v.days || []).forEach((d) => rows.push({ m, ...d })));
+    rows.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.m.localeCompare(b.m)));
+    const key = JSON.stringify(rows);
+    $("#cmpEmpty").hidden = rows.length > 0;
+    if ($("#cmpRows").dataset.k === key) return;
+    $("#cmpRows").dataset.k = key;
+    const sum = $("#cmpSum"); sum.innerHTML = "";
+    Object.entries(c).forEach(([m, v]) => {
+      const x = v.sum;
+      if (!x) return;
+      sum.insertAdjacentHTML("beforeend", `<span>${m === "US" ? "미국" : "국내"} ${x.days}일<b>같은 거래 ${x.matched}/${x.live_n}</b></span>`
+        + `<span>매수가<b>${bp(x.entry_bps)}</b></span><span>매도가<b>${bp(x.exit_bps)}</b></span><span>거래당 수익률<b class="${cls(x.ret_gap == null ? 0 : x.ret_gap)}">${pp(x.ret_gap)}</b></span>`
+        + `<span>실거래만<b>${x.live_only}</b> · 페이퍼만<b>${x.paper_only}</b></span>`);
+    });
+    sum.title = "매수가 +는 실거래가 더 비싸게 샀다는 뜻, 매도가 +는 실거래가 더 싸게 팔았다는 뜻입니다 (1bp = 0.01%). 수익률 차이는 같은 거래의 실거래 − 페이퍼.";
+    const box = $("#cmpRows"); box.innerHTML = "";
+    rows.forEach((d) => {
+      const el = document.createElement("div"); el.className = "crow";
+      const one = [...d.live_only.map((n) => "실 " + n), ...d.paper_only.map((n) => "페 " + n)];
+      const warn = (v) => (v != null && Math.abs(v) >= 20 ? " bad" : "");
+      el.innerHTML = `<span>${d.day.slice(5).replace("-", "/")}</span><span>${d.m === "US" ? "미국" : "국내"}</span>`
+        + `<span>${d.live_n} · ${d.paper_n}</span><span>${d.matched}</span>`
+        + `<span class="${warn(d.entry_bps)}">${bp(d.entry_bps)}</span><span class="${warn(d.exit_bps)}">${bp(d.exit_bps)}</span>`
+        + `<span class="${d.ret_gap == null ? "" : cls(d.ret_gap)}">${pp(d.ret_gap)}</span><span class="one" title="${escapeHtml(one.join(", "))}">${escapeHtml(one.join(", ") || "-")}</span>`;
+      box.appendChild(el);
+    });
+  }
   function renderDash(d, redraw) {
     renderAlloc(d.alloc);
-    renderAssets(d.assets);
+    renderAssets(d.assets, d.tax);
+    renderCompare(d.compare);
     const rows = d.rows || [];
     const sum = (list, k) => list.reduce((a, r) => a + (r[k] || 0), 0);
     const live = rows.filter((r) => r.kind === "live" && !r.hold), paper = rows.filter((r) => r.kind !== "live" && !r.hold);

@@ -105,3 +105,14 @@ def test_update_script_installs_silently_then_relaunches(tmp_path):
     i_start = next(i for i, l in enumerate(lines) if l.startswith('start ""'))
     assert i_setup < i_start and '"' + str(setup) + '"' in lines[i_setup]
     assert "\\\\" not in lines[i_setup]          # 따옴표를 이스케이프하지 않음 (cmd 해석 오류 원인)
+
+
+def test_update_script_waits_for_app_to_exit_before_installing(tmp_path):
+    import os
+    from pathlib import Path
+    setup = tmp_path / "DaytradeBot-Setup.exe"
+    setup.write_bytes(b"MZ")
+    lines = up.Updater().write_script(setup, Path(r"C:\Apps\DaytradeBot\DaytradeBot.exe")).read_text(encoding="utf-8").splitlines()
+    i_wait = next(i for i, l in enumerate(lines) if f"PID eq {os.getpid()}" in l)
+    i_setup = next(i for i, l in enumerate(lines) if "/VERYSILENT" in l)
+    assert i_wait < i_setup                       # 프로그램이 꺼진 걸 확인한 뒤에 설치 (_internal 이 덜 깔리던 문제)

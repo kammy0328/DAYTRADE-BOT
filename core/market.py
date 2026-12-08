@@ -7,14 +7,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from zoneinfo import ZoneInfo
+from datetime import tzinfo
+
+from core.tz import get_tz
 
 
 @dataclass(frozen=True)
 class MarketProfile:
     code: str
     label: str
-    tz: ZoneInfo
+    tz: tzinfo
     currency: str
     decimals: int
     ws_topic: str
@@ -23,7 +25,7 @@ class MarketProfile:
 
 
 KR = MarketProfile(
-    code="KR", label="국내", tz=ZoneInfo("Asia/Seoul"), currency="KRW", decimals=0, ws_topic="trade:kr",
+    code="KR", label="국내", tz=get_tz("Asia/Seoul"), currency="KRW", decimals=0, ws_topic="trade:kr",
     open_hm="09:00",
     defaults={
         # 2026-11-09~12-07 리플레이: 튜닝 구간 +0.71%, 미사용 검증 구간 +0.19% — 두 구간 모두 플러스였던 유일한 변경
@@ -42,7 +44,7 @@ KR = MarketProfile(
 )
 
 US = MarketProfile(
-    code="US", label="미국", tz=ZoneInfo("America/New_York"), currency="USD", decimals=2, ws_topic="trade:us",
+    code="US", label="미국", tz=get_tz("America/New_York"), currency="USD", decimals=2, ws_topic="trade:us",
     open_hm="09:30",
     defaults={
         "schedule.preopen": "09:10", "schedule.market_open": "09:30", "schedule.no_entry_until": "09:35",

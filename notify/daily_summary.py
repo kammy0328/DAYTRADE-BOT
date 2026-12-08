@@ -9,6 +9,7 @@ from pathlib import Path
 log = logging.getLogger("summary")
 KST = timezone(timedelta(hours=9))
 SEND_AT = dtime(16, 10)
+WEEKLY_DAY, WEEKLY_AT = 5, dtime(9, 10)      # 토요일 오전: 금요일 미국장까지 끝난 뒤 한 주 정리
 WD = "월화수목금토일"
 
 
@@ -25,9 +26,90 @@ def _recent(row: dict, today: str) -> float:
     return sum(v for d, v in (row.get("days") or []) if d in (today, y)) or float(row.get("today") or 0.0)
 
 
+def _pct(v: float | None) -> str:
+    return "-" if v is None else f"{v * 100:+.2f}%"
+
+
+def asset_line(a: dict | None) -> str:
+    """전체 자산 한 줄 (입출금 제외 투자 수익)."""
+    if not a or not a.get("ready"):
+        return ""
+    now = (a.get("now") or {}).get("total") or a.get("total")
+    out = f"전체 자산 {round(now):,}원 · 시작 이후 투자 {_won(a['gain'])} ({_pct(a['twr'])})"
+    if (a.get("dd") or 0) <= -0.01:
+        out += f" · 고점 대비 {a['dd'] * 100:.1f}%"
+    return out
+
+
+def compare_line(c: dict | None) -> str:
+    """페이퍼 vs 실거래 요약 한 줄."""
+    if not c or not c.get("matched") and not c.get("live_only") and not c.get("paper_only"):
+        return ""
+    parts = [f"같은 거래 {c['matched']}회"]
+    if c.get("entry_bps") is not None:
+        parts.append(f"매수가 {c['entry_bps']:+.0f}bp")
+    if c.get("exit_bps") is not None:
+        parts.append(f"매도가 {c['exit_bps']:+.0f}bp")
+    if c.get("ret_gap") is not None:
+        parts.append(f"거래당 수익률 차이 {c['ret_gap'] * 100:+.2f}%p")
+    parts.append(f"실거래만 {c['live_only']} · 페이퍼만 {c['paper_only']}")
+    return " · ".join(parts)
+
+
+def tax_line(t: dict | None) -> str:
+    if not t or not t.get("trades"):
+        return ""
+    return (f"미국 양도차익(올해, 봇 실거래) {_won(t['gain'])} · 공제 남음 {round(t['left']):,}원"
+            + (f" · 예상 세금 {round(t['tax']):,}원" if t["tax"] > 0 else ""))
+
+
+def format_weekly(ov: dict, now: datetime) -> str:
+    """한 주 정리: 전체 자산 변화, 전략별 손익, 페이퍼 vs 실거래, 미국 양도차익."""
+    start = (now - timedelta(days=7)).date().isoformat()
+    lines = [f"주간 리포트 {(now - timedelta(days=7)).month}/{(now - timedelta(days=7)).day} ~ {now.month}/{now.day}"]
+    a = ov.get("assets") or {}
+    days = a.get("days") or []
+    if a.get("ready") and days:
+        cur = days[-1]
+        prev = next((d for d in reversed(days) if d[0] <= start), days[0])
+        wk_gain = (cur[1] - cur[2]) - (prev[1] - prev[2])
+        wk_flow = cur[2] - prev[2]
+        lines.append(f"\n[전체 자산]\n{round(cur[1]):,}원 · 이번 주 투자 {_won(wk_gain)}"
+                     + (f" · 입출금 {_won(wk_flow)} (추정)" if abs(wk_flow) >= 1 else ""))
+        al = asset_line(a)
+        if al:
+            lines.append(al)
+    for kind, title in (("live", "실거래"), ("paper", "가상 매매")):
+        rows = [r for r in ov.get("rows", []) if (r["kind"] == "live") == (kind == "live") and not r.get("hold")]
+        got = [(r, sum(v for d, v in (r.get("days") or []) if d > start)) for r in rows]
+        got = [(r, v) for r, v in got if abs(v) >= 0.5 or r.get("trades")]
+        if not got:
+            continue
+        lines.append(f"\n[{title} · 이번 주]")
+        for r, v in got:
+            lines.append(f"{r['label']}{' (페이퍼)' if r['key'].endswith('_P') else ''}: {_won(v)} · 누적 {_won(r.get('cum') or 0)}")
+        lines.append(f"합계: {_won(sum(v for _, v in got))}")
+    cmp_ = ov.get("compare") or {}
+    cl = [(m, compare_line((c or {}).get("week"))) for m, c in cmp_.items()]
+    cl = [(m, x) for m, x in cl if x]
+    if cl:
+        lines.append("\n[페이퍼 vs 실거래 · 이번 주]")
+        for m, x in cl:
+            lines.append(f"{'국내' if m == 'KR' else '미국'}: {x}")
+    tl = tax_line(ov.get("tax"))
+    if tl:
+        lines.append("\n[세금 참고]\n" + tl + " (참고용, 직접 판 종목 제외)")
+    if len(lines) == 1:
+        lines.append("이번 주는 기록할 거래가 없었습니다")
+    return "\n".join(lines)
+
+
 def format_summary(ov: dict, now: datetime) -> str:
     today = now.date().isoformat()
     lines = [f"하루 요약 {now.month}/{now.day} ({WD[now.weekday()]})"]
+    al = asset_line(ov.get("assets"))
+    if al:
+        lines.append(al)
     tot = {"live": [0.0, 0.0], "paper": [0.0, 0.0]}
     groups = (("live", "실거래"), ("paper", "가상 매매"))
     for kind, title in groups:
@@ -40,6 +122,8 @@ def format_summary(ov: dict, now: datetime) -> str:
             tot[kind][0] += td
             tot[kind][1] += r.get("cum") or 0.0
             hold = f" · 보유 {r['positions']}" if r.get("positions") else ""
+            if r["key"].endswith("_P"):
+                hold += " (페이퍼)"
             cum = f"누적 {_won(r['cum'])} ({r['trades']}회)" if r.get("trades") else "아직 거래 없음"
             fx = " (환율 확인 중)" if r.get("fx_missing") else ""
             lines.append(f"{r['label']}: 오늘 {_won(td)}{hold} · {cum}{fx}")
@@ -60,6 +144,7 @@ class DailySummary:
 
     def __init__(self, data_dir: Path, get_overview, get_notifier, clock=lambda: datetime.now(KST)):
         self.path = Path(data_dir) / "summary_sent.txt"
+        self.wpath = Path(data_dir) / "weekly_sent.txt"
         self.get_overview, self.get_notifier, self.clock = get_overview, get_notifier, clock
         self.last_text = ""
         self.alloc = None                     # execution.allocation.Allocator (있으면 제안을 덧붙임)
@@ -95,8 +180,34 @@ class DailySummary:
         await notifier.send("SUMMARY", self.last_text, 0)
         return True
 
+    def weekly_due(self, now: datetime) -> bool:
+        if now.weekday() != WEEKLY_DAY or now.time() < WEEKLY_AT:
+            return False
+        try:
+            sent = self.wpath.read_text(encoding="utf-8").strip()
+        except OSError:
+            sent = ""
+        return sent != now.date().isoformat()
+
+    async def weekly_tick(self) -> bool:
+        now = self.clock()
+        if not self.weekly_due(now):
+            return False
+        notifier = self.get_notifier()
+        if notifier is None:
+            return False
+        ov = self.get_overview()
+        self.wpath.write_text(now.date().isoformat(), encoding="utf-8")
+        self.last_weekly = format_weekly(ov, now)
+        await notifier.send("WEEKLY", self.last_weekly, 0)
+        return True
+
     async def run(self) -> None:
         while True:
+            try:
+                await self.weekly_tick()
+            except Exception as e:  # noqa: BLE001
+                log.warning("주간 리포트 실패: %r", e)
             try:
                 await self.tick()
             except Exception as e:  # noqa: BLE001

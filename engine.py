@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import date, datetime, timedelta
@@ -1520,9 +1521,46 @@ class Engine:
         """실전 성적 감속: 이 모드로 실제 체결된 최근 거래일 손익이 나쁘면 수량을 줄인다 (백테스트와 실전이 어긋날 때의 안전판)."""
         n = self.s.risk.perf_slow_days
         rows = self.db.daily_summary(n)
-        if self.risk.update_performance(sum(r["net"] for r in rows), len(rows)):
+        pr, pd = self._paper_perf() if self.mode == "live" else (None, 0)
+        if self.risk.update_performance(sum(r["net"] for r in rows), len(rows), pr, pd):
             self.log("warn" if self.risk.slow_reason else "info",
                      self.risk.slow_reason or "실전 성적 회복: 매수 수량을 평소대로 되돌렸습니다", "risk")
+
+    def _paper_perf(self) -> tuple[float | None, int]:
+        """같은 시장 페이퍼(실거래 옆)의 최근 거래일 손익을 가상 운용 금액 대비 비율로 (실거래 감속 판단용)."""
+        from execution.risk_manager import PAPER_SLOW_DAYS
+        rows = self.db._query("""SELECT day, SUM(net) AS net FROM trades WHERE mode='paper'
+                                 GROUP BY day ORDER BY day DESC LIMIT ?""", (PAPER_SLOW_DAYS,))
+        if not rows:
+            return None, 0
+        try:
+            v = self.db._query("SELECT value FROM kv WHERE key='paper:shadow_capital'")
+            cap = float(json.loads(v[0]["value"])) if v else 0.0
+        except (TypeError, ValueError, IndexError):
+            cap = 0.0
+        cap = cap or PAPER_CAPITAL.get(self.market, 0.0)
+        if cap <= 0:
+            return None, 0
+        return sum(float(r["net"] or 0) for r in rows) / cap, len(rows)
+
+    def trade_view(self, day: str, symbol: str, entry_time: str) -> dict:
+        """지난 거래 다시 보기: 그날 1분봉과 매수·매도 위치, 신호·주문 기록."""
+        from config.settings import DATA_DIR as _DD
+        from execution.insights import read_trade
+        rows = self.db._query("""SELECT day, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, gross, costs, net, reason
+                                 FROM trades WHERE mode=? AND day=? AND symbol=? AND entry_time=? LIMIT 1""",
+                              (self.mode, day, symbol, entry_time))
+        if not rows:
+            return {"ok": False, "msg": "거래 기록을 찾지 못했습니다"}
+        t = rows[0]
+        cached = None
+        try:
+            st, en = t["entry_time"][:10] + "T00:00:00", t["exit_time"][:10] + "T23:59:59"
+            cached = self.db.cached_candles(symbol, "1m", st, en)
+        except Exception:  # noqa: BLE001
+            cached = None
+        return {"ok": True, "market": self.market, "currency": self.prof.currency,
+                **read_trade(_DD / "journal", self.market, self.mode, t, cached)}
 
     async def _regime_loop(self) -> None:
         gov_at = 0.0
@@ -2039,6 +2077,8 @@ class Engine:
             if self.market == "US":
                 try:
                     self.fx_krw = await self.md.get_exchange_rate("USD", "KRW") or self.fx_krw
+                    if self.fx_krw:          # 거래일별 환율 (미국 주식 양도차익을 원화로 셀 때)
+                        self.db.kv_set(f"fx:{self.day.isoformat()}", round(float(self.fx_krw), 2), shared=True)
                 except Exception:  # noqa: BLE001
                     pass
             if time.monotonic() - getattr(self, "_hold_at", -1e9) >= 300:     # 실제 계좌 보유 평가액 (읽기만)

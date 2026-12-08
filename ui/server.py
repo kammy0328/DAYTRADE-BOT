@@ -122,6 +122,7 @@ class UIServer:
         self.on_paper = None         # async (market, on|None) -> dict: 실거래 옆 페이퍼 켜기·끄기 (Runner 가 설정)
         self.paper: dict = {}        # 시장 → 실거래 옆에서 따로 도는 페이퍼 엔진 (화면 키는 "KR_P" 처럼)
         self.assets = None           # 전체 자산 기록 (Runner 가 설정)
+        self.extras = None           # 전체 탭에 붙일 것 (전체 자산·페이퍼 vs 실거래·양도차익): Runner 가 설정
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
         self.coin_fut = None         # coin.positioning.PositioningPaper (BTC)
@@ -149,6 +150,7 @@ class UIServer:
         self.app.router.add_get("/api/overview", self.overview)
         self.app.router.add_post("/api/alloc", self.alloc_post)
         self.app.router.add_post("/api/market_mode", self.market_mode)
+        self.app.router.add_get("/api/trade", self.trade_api)
         self.app.router.add_get("/api/paper", self.paper_api)
         self.app.router.add_post("/api/paper", self.paper_api)
         self.app.router.add_get("/api/telegram", self.telegram)
@@ -291,6 +293,15 @@ class UIServer:
         out.update({f"{m}_P": e for m, e in (self.paper or {}).items()})
         return out
 
+    async def trade_api(self, req: web.Request) -> web.Response:
+        """지난 거래 다시 보기 (m=KR|US|KR_P.., day, s, entry)."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        e = self._engine(req.query.get("m"))
+        q = req.query
+        return web.Response(text=_dumps(e.trade_view(q.get("day", ""), q.get("s", ""), q.get("entry", ""))),
+                            content_type="application/json")
+
     async def paper_api(self, req: web.Request) -> web.Response:
         """실거래 옆 페이퍼: GET 상태 / POST {market: KR|US|COIN, on: true|false}."""
         if not self._auth(req):
@@ -355,7 +366,11 @@ class UIServer:
         # 실거래 옆 페이퍼도 전략별 현황에 넣는다 (자금 배분 판단은 실거래만 봄)
         ov = build_overview(self._all_engines(), self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])
         ov["alloc"] = self.alloc.view() if self.alloc is not None else {"items": []}
-        ov["assets"] = self.assets.view() if self.assets is not None else None
+        extras = getattr(self, "extras", None)
+        if extras is not None:
+            ov.update(extras())
+        else:
+            ov["assets"] = self.assets.view() if self.assets is not None else None
         return web.Response(text=_dumps(ov), content_type="application/json")
 
     async def alloc_post(self, req: web.Request) -> web.Response:

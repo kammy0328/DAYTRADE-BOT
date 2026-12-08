@@ -114,11 +114,27 @@ class Updater:
         """업데이트용 배치 파일: 프로그램이 꺼질 때까지 잠깐 기다림 → 조용히 설치 → 설치가 끝나면 다시 실행."""
         bat = setup.with_name("run_update.bat")
         log_path = setup.with_suffix(".log")
+        pid = os.getpid()
+        # 프로그램이 완전히 꺼질 때까지 기다린 뒤 설치한다 (최대 3분). 예전엔 3초만 기다려서, 아직 종료 중인
+        # 프로그램이 파일을 잡고 있는 동안 설치가 _internal 을 지우고 다시 깔다 일부 파일(tzdata)이 빠진 적이 있다
         bat.write_text("\r\n".join([
             "@echo off",
             "chcp 65001 >nul",
-            "ping -n 4 127.0.0.1 >nul",
+            "set n=0",
+            ":wait",
+            f'tasklist /FI "PID eq {pid}" 2>nul | find " {pid} " >nul',
+            "if errorlevel 1 goto go",
+            "set /a n+=1",
+            "if %n% geq 180 goto go",
+            "ping -n 2 127.0.0.1 >nul",
+            "goto wait",
+            ":go",
+            "ping -n 3 127.0.0.1 >nul",
             f'"{setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{log_path}"',
+            "if errorlevel 1 (",
+            "  ping -n 6 127.0.0.1 >nul",
+            f'  "{setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{log_path}.retry"',
+            ")",
             "ping -n 2 127.0.0.1 >nul",
             f'start "" "{app_exe}"',
             "",

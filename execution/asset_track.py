@@ -25,6 +25,7 @@ FRESH_S = 15 * 60              # 잔고·보유 조회가 이보다 오래되면
 NOISE_MIN = 5_000.0            # 이보다 작은 나머지는 입출금이 아니라 수수료·반올림으로 본다
 NOISE_PCT = 0.0005
 KEEP_DAYS = 1500
+DD_LEVELS = (0.05, 0.10, 0.15, 0.20, 0.30)   # 고점 대비 이만큼 줄면 한 번씩 알림 (입출금은 빼고 투자 수익률 기준)
 
 
 def _ts(iso: str | None) -> float | None:
@@ -122,6 +123,7 @@ class AssetTracker:
         except (OSError, ValueError):
             pass
         self.now_view: dict | None = None
+        self.alerts: list[str] = []           # Runner 가 가져가 텔레그램으로 보낸다
 
     def _save(self) -> None:
         try:
@@ -153,6 +155,7 @@ class AssetTracker:
                 self.st["twr"] = (1 + self.st["twr"]) * (1 + gain / last["total"]) - 1
             self.st["gain"] += gain
             self.st["flow"] += flow
+            self._check_drawdown()
             if flow:
                 self.st["flows"] = (self.st["flows"] + [{"t": cur["t"], "amount": flow}])[-60:]
                 log.info("입출금으로 보이는 변화 %+,.0f원 (투자 손익과 따로 셈)", flow)
@@ -166,6 +169,22 @@ class AssetTracker:
         self._save()
         return True
 
+    def _check_drawdown(self) -> None:
+        idx = 1 + self.st["twr"]
+        peak = max(float(self.st.get("peak") or 1.0), idx)
+        if peak > float(self.st.get("peak") or 1.0):
+            self.st["dd_level"] = 0.0                    # 새 고점: 알림 단계 처음부터
+        self.st["peak"] = peak
+        dd = idx / peak - 1
+        done = float(self.st.get("dd_level") or 0.0)
+        hit = [lv for lv in DD_LEVELS if -dd >= lv > done]
+        if hit:
+            lv = max(hit)
+            self.st["dd_level"] = lv
+            self.alerts.append(f"전체 자산이 투자 수익 기준으로 고점보다 {abs(dd) * 100:.1f}% 줄었습니다 (입출금은 빼고 계산). "
+                               "운용 금액과 장기 투자 비중을 점검해 보세요.")
+            log.warning("전체 자산 고점 대비 %.1f%%", dd * 100)
+
     def view(self) -> dict | None:
         st = self.st
         if not st.get("start"):
@@ -174,5 +193,6 @@ class AssetTracker:
         return {"ready": True, "now": self.now_view, "start_day": _day(st["start"]["t"]), "start_total": st["start"]["total"],
                 "total": last["total"], "at": last["t"], "gain": st["gain"], "flow": st["flow"], "twr": st["twr"],
                 "principal": st["start"]["total"] + st["flow"],
+                "dd": (1 + st["twr"]) / max(float(st.get("peak") or 1.0), 1 + st["twr"]) - 1,
                 "flows": st["flows"][-5:][::-1],
                 "days": [[d, v["total"], v["principal"]] for d, v in sorted(st["days"].items())]}
