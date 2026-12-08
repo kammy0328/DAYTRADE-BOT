@@ -1318,12 +1318,16 @@
       const on = m.market === S.market && (S.view || "stock") === "stock";
       b.classList.toggle("on", on);
       b.setAttribute("aria-selected", on);
-      b.querySelector(".live").classList.toggle("open", open);
       const sm = b.querySelector("small");
       sm.textContent = st ? pct(p) : ""; sm.className = cls(p);
       const haltedM = (S.halted || {})[m.market] ?? (st ? st.risk.manual_pause : true);
+      // 점 하나로 자동매매 상태: 초록(켜짐, 장중이면 숨쉬듯) · 빈 점(꺼짐, 옆에 '꺼짐' 글자)
+      const lv = b.querySelector(".live");
+      lv.classList.toggle("on", !haltedM); lv.classList.toggle("open", !haltedM && open);
       const run = b.querySelector(".run");
-      run.textContent = haltedM ? "꺼짐" : "켜짐"; run.classList.toggle("on", !haltedM);
+      run.textContent = haltedM ? "꺼짐" : ""; run.hidden = !haltedM;
+      b.classList.toggle("closed-mkt", !open);
+      b.setAttribute("aria-label", `${m.label} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`);
       b.title = `${m.label} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
     }
     box.appendChild(cb);                    // 코인·장기 탭은 항상 맨 뒤
