@@ -259,6 +259,8 @@ class ExecutionSettings:
     mismatch_safe_mode: bool = True
     use_orderbook: bool = True        # 진입 직전 호가 조회: 최우선 매도호가로 지정가, 스프레드 넓으면 진입 포기
     max_spread_pct: float = 0.004     # 매도·매수 호가 차이가 중간가의 이 비율보다 크면 진입 안 함
+    open_protect_min: int = 15        # 개장 뒤 이 시간(분) 동안 체결 보호: 진입 호가 기준 절반·호가 없으면 진입 안 함,
+                                      # 급하지 않은 청산은 시장가로 넘기지 않고 지정가로 더 따라감 (손절은 그대로 시장가)
 
 
 @dataclass

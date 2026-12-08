@@ -73,6 +73,7 @@ class OrderManager:
         self.spread_skips = 0
         # 체결 품질: 체결이 나쁜 시간대(현지 30분 단위)는 진입 조건을 좁힌다 (엔진이 실거래 기록으로 정함)
         self.strict_buckets: set[str] = set()
+        self.protect_until = None          # 개장 직후 체결 보호가 끝나는 시각 (엔진이 개장 때 정함)
         self.odd_alert = False            # 실거래만: 이상 체결·부분 체결 정체 알림
         self._last_fill_at: dict[str, object] = {}
         self._odd_sent: set[str] = set()
@@ -110,6 +111,10 @@ class OrderManager:
             self.events.publish("order", o.to_dict())
 
     # ------------------------------------------------------------------ 진입
+    def protecting(self) -> bool:
+        """개장 직후 체결 보호 중인지 (호가가 얇고 튀는 때)."""
+        return self.protect_until is not None and self.clock.now() < self.protect_until
+
     async def submit_entry(self, sig: EntrySignal, qty: int, stop: float) -> Order | None:
         sym = sig.symbol
         async with self._locks[sym]:
@@ -118,17 +123,22 @@ class OrderManager:
             last = self.last_price(sym) or sig.price
             price = add_ticks(last, self.s.strategy.entry_offset_ticks, self.sec_type(sym))
             book = await self._book(sym)
+            guard = self.protecting()
+            if guard and not book and self.ex.use_orderbook:
+                self._j("skip", s=sym, why="open_protect_nobook", sig=sig.price, last=last)
+                self._log("info", f"{self.name_of(sym)} 개장 직후라 호가를 확인하지 못하면 진입하지 않습니다")
+                return None
             if book:
                 ask, bid = book["ask"], book["bid"]
                 mid = (ask + bid) / 2
                 now_l = self.clock.now()
-                strict = f"{now_l.hour:02d}:{0 if now_l.minute < 30 else 30:02d}" in self.strict_buckets
+                strict = f"{now_l.hour:02d}:{0 if now_l.minute < 30 else 30:02d}" in self.strict_buckets or guard
                 max_spread = self.ex.max_spread_pct * (0.5 if strict else 1.0)
                 if mid > 0 and (ask - bid) / mid > max_spread:
                     self.spread_skips += 1
                     self._j("skip", s=sym, why="spread", ask=ask, bid=bid, sig=sig.price, last=last)
                     self._log("info", f"{self.name_of(sym)} 호가 차이 {(ask - bid) / mid * 100:.2f}% 로 넓어 진입 안 함"
-                              + (" (체결이 나쁜 시간대라 기준을 절반으로)" if strict else ""))
+                              + (" (개장 직후 체결 보호로 기준을 절반으로)" if guard else " (체결이 나쁜 시간대라 기준을 절반으로)" if strict else ""))
                     return None
                 cap = sig.price * (1 + self.s.strategy.max_vwap_extension / (6 if strict else 3))
                 if ask > cap:
@@ -523,7 +533,8 @@ class OrderManager:
                                 o.last_action_at = now
                 elif o.purpose == Purpose.EXIT and o.order_type == OrderType.LIMIT:
                     if age >= self.ex.reprice_after_s:
-                        if o.reprice_count < self.ex.max_reprices:
+                        # 개장 직후에는 급하지 않은 청산을 시장가로 넘기지 않고 지정가로 몇 번 더 따라간다
+                        if o.reprice_count < self.ex.max_reprices + (4 if self.protecting() else 0):
                             last = self.last_price(o.symbol)
                             if last:
                                 np = add_ticks(last, -(o.reprice_count + 1), self.sec_type(o.symbol))

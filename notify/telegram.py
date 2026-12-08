@@ -7,12 +7,66 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
+import re
 import time
 
 import aiohttp
 
 log = logging.getLogger("telegram")
+
+# 알림 종류별 머리 아이콘 (휴대폰 알림 목록에서 한눈에 구분되게)
+ICON = {
+    "SUMMARY": "📊", "WEEKLY": "🗓", "BRIEF": "🔔", "REPORT": "📋", "COMPARE": "🔍",
+    "ALLOC": "💰", "ASSET": "📉", "SAVE": "🪙", "ARM": "▶️", "HALT": "⏯",
+    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪",
+}
+WARN = {"IP_BLOCKED", "TOKEN", "WS_DOWN", "CLOCK", "SAFE_MODE", "REJECT_PAUSE", "SELFCHECK", "WAKE", "ODD_FILL", "STALL"}
+_LABEL = re.compile(r"^\[(국내|미국|코인|장기)[^\]]*\]\s*")
+
+
+def render(kind: str, text: str, mode: str, market_label: str = "") -> str:
+    """텔레그램 HTML 로 다듬기: 첫 줄은 아이콘 + 굵은 제목, 그 아래 작은 꼬리표(시장 · 모드),
+    본문의 [구역] 은 굵은 소제목, '- ' 는 '• ', '합계' 줄은 굵게. 내용(숫자·문구)은 그대로 둔다."""
+    tag = {"live": "실거래", "paper": "페이퍼", "demo": "데모"}.get(mode, mode)
+    lines = (text or "").strip().split("\n")
+    head = lines[0] if lines else ""
+    m = _LABEL.match(head)
+    who = market_label
+    if m:                                         # "[국내] 개장 10분 전 브리핑" → 제목 "개장 10분 전 브리핑", 꼬리표 "국내"
+        who = who or m.group(1)
+        head = head[m.end():]
+    if head.startswith("[") and "]" in head[:12]:  # "[후보] ..." 같은 앞 꼬리표
+        k = head.index("]")
+        tag = f"{head[1:k]} · {tag}"
+        head = head[k + 1:].strip()
+    if len(lines) <= 1 and len(head) > 36:        # 한 줄짜리 긴 알림은 제목과 설명으로 나눈다
+        for sep in (": ", ". ", " (", " · "):
+            i = head.find(sep)
+            if 6 <= i <= 40:
+                rest = head[i + len(sep):] if sep != " (" else "(" + head[i + 2:]
+                head, lines = head[:i], [head[:i], rest]
+                break
+    icon = ICON.get(kind) or ("⚠️" if kind in WARN else "•")
+    out = [f"{icon} <b>{html.escape(head)}</b>", f"<i>단타봇 · {html.escape(' · '.join(x for x in (who, tag) if x))}</i>"]
+    body = lines[1:]
+    if body:
+        out.append("")
+    for ln in body:
+        e = html.escape(ln)
+        if re.fullmatch(r"\[[^\]]{1,30}\]", ln.strip()):
+            out.append(f"<b>▍{html.escape(ln.strip()[1:-1])}</b>")
+        elif ln.startswith("- "):
+            out.append("• " + e[2:])
+        elif ln.startswith("합계"):
+            out.append(f"<b>{e}</b>")
+        elif re.match(r"^[^:\s<>&][^:<>&]{0,11}: ", ln):         # "전략: ..." → 굵은 이름 + 내용
+            k, v = ln.split(": ", 1)
+            out.append(f"<b>{html.escape(k)}</b>  {html.escape(v)}")
+        else:
+            out.append(e)
+    return "\n".join(out)
 
 
 class Notifier:
@@ -37,6 +91,7 @@ class Notifier:
         self._last[kind] = now
         tag = {"live": "실거래", "paper": "페이퍼", "demo": "데모"}.get(self.mode, self.mode)
         msg = f"[단타봇 {self.market_label + ' ' if self.market_label else ''}{tag}] {text}"
+        rich = render(kind, text, self.mode, self.market_label)
         self.sent.append(msg)
         self.sent = self.sent[-50:]
         if not self.enabled:
@@ -46,9 +101,17 @@ class Notifier:
         if self._session is None:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8))
         try:
-            async with self._session.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
-                                          json={"chat_id": self.chat_id, "text": msg,
-                                                "disable_web_page_preview": True}) as r:
+            url = f"https://api.telegram.org/bot{self.token}/sendMessage"
+            body = {"chat_id": self.chat_id, "text": rich, "parse_mode": "HTML", "disable_web_page_preview": True}
+            async with self._session.post(url, json=body) as r:
+                if r.status == 200:
+                    return True
+                if r.status != 400:
+                    log.warning("텔레그램 전송 실패 %s", r.status)
+                    return False
+            # 서식 오류(400)면 서식 없이 한 번 더
+            async with self._session.post(url, json={"chat_id": self.chat_id, "text": msg,
+                                                     "disable_web_page_preview": True}) as r:
                 if r.status != 200:
                     log.warning("텔레그램 전송 실패 %s", r.status)
                     return False

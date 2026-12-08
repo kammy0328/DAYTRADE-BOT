@@ -98,16 +98,24 @@ def bot_net_between(engines: dict, t0: float, t1: float, fx: float | None) -> fl
 
 
 def split_parts(prev: dict, cur: dict, bot_net: float) -> tuple[dict, float]:
-    """두 기준점 사이 투자 손익을 나눠서: 보유 주식 가격(stock) · 달러 현금 환율(fx) · 봇 실거래 실현(bot) ·
+    """두 기준점 사이 투자 손익을 나눠서: 보유 주식 가격(stock) · 환율(fx: 달러 현금 + 미국 주식) · 봇 실거래 실현(bot) ·
     설명 안 되는 작은 나머지(other, 수수료·반올림). 큰 나머지는 입출금(flow)."""
-    stock = 0.0
+    stock = fx = 0.0
+    f0, f1 = prev.get("fx"), cur.get("fx")
     for k, (q1, p1, a1) in cur["holds"].items():
         q0, p0, _ = prev["holds"].get(k, (0.0, p1, a1))
         keep = min(q0, q1)
-        stock += keep * (p1 - p0)
+        if k.startswith("US:") and f0 and f1:
+            # 미국 주식 원화 값 변화 = 달러 가격 변화 × 지금 환율 + 예전 달러 가격 × 환율 변화
+            u0, u1 = p0 / f0, p1 / f1
+            stock += keep * (u1 - u0) * f1
+            fx += keep * u0 * (f1 - f0)
+        else:
+            stock += keep * (p1 - p0)
         if q1 > q0:                                  # 새로 산 몫: 산 값(평균단가 근사)에서 지금까지
             stock += (q1 - q0) * (p1 - a1)
-    fx = prev.get("usd", 0.0) * (cur["fx"] - prev["fx"]) if prev.get("fx") and cur.get("fx") else 0.0
+    if f0 and f1:
+        fx += prev.get("usd", 0.0) * (f1 - f0)      # 달러 현금
     parts = {"stock": stock, "fx": fx, "bot": bot_net, "other": 0.0}
     flow = (cur["total"] - prev["total"]) - (stock + fx + bot_net)
     if abs(flow) < max(NOISE_MIN, abs(prev["total"]) * NOISE_PCT):
@@ -130,6 +138,7 @@ class AssetTracker:
         except (OSError, ValueError):
             pass
         self.now_view: dict | None = None
+        self.fx_now: dict | None = None             # 지금 달러 노출 (fx_exposure)
         self.alerts: list[str] = []           # Runner 가 가져가 텔레그램으로 보낸다
 
     def _save(self) -> None:
@@ -147,6 +156,7 @@ class AssetTracker:
         if cur is None:
             return False
         self.now_view = {"t": cur["t"], "total": cur["total"]}
+        self.fx_now = fx_exposure(cur)
         last = self.st.get("last")
         if not cur["fresh"] or not bot_flat(engines):
             return False
@@ -208,3 +218,15 @@ class AssetTracker:
                 "dd": (1 + st["twr"]) / max(float(st.get("peak") or 1.0), 1 + st["twr"]) - 1,
                 "flows": st["flows"][-5:][::-1],
                 "days": [[d, v["total"], v["principal"]] for d, v in sorted(st["days"].items())]}
+
+
+def fx_exposure(cur: dict | None) -> dict | None:
+    """지금 달러로 들고 있는 것: 현금 · 미국 주식(달러) · 합계 · 자산 중 비중 · 환율 10원당 원화 변화."""
+    if not cur or not cur.get("fx"):
+        return None
+    f = cur["fx"]
+    stock_usd = sum(q * p / f for k, (q, p, _) in cur["holds"].items() if k.startswith("US:"))
+    usd = cur.get("usd", 0.0) + stock_usd
+    tot = cur.get("total") or 0.0
+    return {"fx": f, "cash_usd": cur.get("usd", 0.0), "stock_usd": stock_usd, "usd": usd,
+            "krw": usd * f, "share": (usd * f / tot) if tot else 0.0, "per10": usd * 10}

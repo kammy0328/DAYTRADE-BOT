@@ -165,8 +165,10 @@ class Allocator:
         if us is not None:
             f = us.fund_view()
             target = ((plan or {}).get("targets") or {}).get("US")
-            need = bool(target and target > (us.account.get("buying_power") or 0.0) * 1.05)
-            if f and f["short"] or need:
+            us_bp = us.account.get("buying_power") or 0.0
+            need = bool(target and target > us_bp * 1.05)
+            covered = bool(target and target <= us_bp * 1.02)   # 계획 목표만큼 달러가 이미 있으면 환전 안내는 끝 (운용 금액 올리기만 남음)
+            if (f and f["short"] or need) and not covered:
                 # 장 시작 전·후보가 적을 때는 fund_view 가 없다 → 계획 목표만으로 판단 (예전엔 이때 환전 제안이 빠졌다)
                 f = f or {"capital": float(us.risk.capital) if hasattr(us, "risk") else float(us.s.risk.capital),
                           "n": 0, "ok": 0, "levels": [], "short": True}
@@ -308,8 +310,9 @@ class Allocator:
             if e.s.risk.capital_max:
                 # '최대'(주문가능 전부) 설정: 운용 금액을 올릴 필요는 없고, 돈이 모자라면 채우라는 알림만
                 avail = kr_av if e is kr else us_av
-                if to > avail * 1.02:
-                    need = (to - avail) * (fx if e is us else 1.0)
+                # 미국은 국내 현금을 환전해 채우는 것이라 총자산이 그대로 → 목표도 그대로 (차이만큼이 정답)
+                need = (to - avail) * (fx if e is us else 1.0) if to > avail * 1.02 else 0.0
+                if need >= 10_000:                     # 1만원 미만 차이는 알리지 않는다
                     money = (lambda v: f"{v:,.0f}원") if e is kr else (lambda v: f"${v:,.0f}")
                     out[e.market] = {"kind": "plan", "to": None,
                                      "title": f"{'미국' if e is us else '국내'} 계좌에 약 {_man(need)} 채우기 (내 자산 기준 목표 {money(to)})",

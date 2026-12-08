@@ -114,8 +114,11 @@
     m.className = "mode " + (gmode === "live" ? "live" : "");
     // 이 시장이 실거래면 '실거래 | 페이퍼' 전환 (다시 시작 없이 따로 돈다). 전체가 페이퍼면 예전 모드 버튼
     const base = (S.states || {})[S.market];
-    const seg = !!(base && base.mode === "live");
-    m.hidden = seg;
+    // 실거래 | 페이퍼 | 후보 는 국내·미국 화면에서만. 전체·장기 투자는 시장 하나가 아니라 숨기고,
+    // 코인은 토스에 코인 주문이 없어 항상 가상 매매라 '코인 페이퍼' 표시만 (누를 수 없음)
+    const seg = !!(base && base.mode === "live") && !["coin", "hold", "dash"].includes(S.view);
+    m.hidden = seg || S.view === "hold" || S.view === "dash";
+    m.disabled = S.view === "coin";
     $("#mseg").hidden = !seg;
     if (seg) {
       const cur = vk().endsWith("_P") ? "paper" : vk().endsWith("_C") ? "cand" : "live";
@@ -135,6 +138,10 @@
     }
     const mixed = gmode === "live" && Object.values(S.states || {}).some((st) => st && st.mode !== "live");
     m.title = mixed ? "실거래 · 미국은 페이퍼 (설정 > 시장별 모드)" : "실행 모드 바꾸기";
+    if (S.view === "coin") {
+      m.textContent = "코인 페이퍼"; m.className = "mode";
+      m.title = "코인은 토스 주문이 없어 공개 시세로 가상 매매만 합니다 (실거래·후보 없음)";
+    }
     $("#clock").textContent = (s.now || "").slice(11, 19);
     const ph = $("#phase");
     const waiting = ["CLOSED", "AFTER", "PREOPEN"].includes(s.phase) && s.next_open && s.now;
@@ -159,7 +166,9 @@
       const tail = !iv ? s.regime.reason
         : iv.held.length ? `인버스 보유 중`
         : iv.mode === "hold" && iv.wait_s > 0 ? `${Math.ceil(iv.wait_s / 60)}분 뒤 인버스` : "인버스 대기";
-      rgText = `매수 잠금 · ${tail}`; rgCls = "chip regime rlock";
+      // 이유는 왼쪽 알림과 마우스를 올렸을 때 보이므로 칩은 짧게 (길면 잘림)
+      rgText = iv && iv.held.length ? "매수 잠금 · 인버스 보유" : "매수 잠금"; rgCls = "chip regime rlock";
+      void tail;
     }
     else if (!live || !s.regime.indices.some((i) => i.price > 0)) { rgText = "시장 필터 대기"; rgCls = "chip regime"; }
     else { rgText = "시장 정상 · 매수 가능"; rgCls = "chip regime ok"; }
@@ -167,7 +176,8 @@
     if (rg.className !== rgCls) rg.className = rgCls;
     const ivn = s.regime.inverse && s.regime.inverse.names.join(", ");
     rg.title = s.regime.locked
-      ? `신규 매수 잠금: ${s.regime.reason}\n지수가 회복하면 자동으로 풀립니다`
+      ? `신규 매수 잠금: ${s.regime.reason}` + (s.regime.inverse ? ` (${(s.regime.inverse.held || []).length ? "인버스 보유 중" : "인버스 대기"})` : "")
+        + `\n지수가 회복하면 자동으로 풀립니다`
         + (ivn ? `\n\n하락장 대응: 잠금이 ${s.regime.inverse.wait_min}분 넘게 이어지면 ${ivn}를 사서 잠금 동안 보유하고, 시장이 회복되면 정리합니다` : "")
       : "지수가 급락하거나 5분봉 20이평 아래에 오래 머물면 신규 매수를 멈춥니다";
     renderIndices(s.regime, s);
@@ -184,14 +194,13 @@
     if (!(S.pendingRunUntil > Date.now())) S.halted[key] = s.risk.manual_pause;
     const halted = !!S.halted[key];
     const mk = mkName(key);
-    const other = Object.entries(S.halted).filter(([m]) => m !== key && !isShadowKey(m))
-      .map(([m, h]) => `${mkName(m)} ${h ? "꺼짐" : "켜짐"}`).join(" · ");
     const hb = $("#btnHalt");
     hb.classList.toggle("running", !halted);
     hb.setAttribute("aria-pressed", String(halted));
-    $("#runLabel").textContent = s.shadow ? `${mk} 실행 중` : halted ? `${mk} 자동매매 시작` : `${mk} 정지하기`;
-    $("#runSub").textContent = s.shadow ? (s.variant === "cand" ? `항상 자동 매매 · 후보 전략 ${(s.cand || {}).label || ""}` : "항상 자동 매매 · 실거래와 따로")
-      : (halted ? "정지됨" : `실행 중 · ${s.mode === "live" ? "실거래" : "페이퍼"}`) + (other ? ` · ${other}` : "");
+    // 버튼은 이 탭 시장 것만: 다른 시장 상태·모드는 위쪽 탭에 이미 보인다
+    $("#runLabel").textContent = s.shadow ? "자동매매 중" : halted ? "자동매매 시작" : "자동매매 중지";
+    $("#runSub").textContent = s.shadow ? "페이퍼는 항상 켜짐" : halted ? `${mk} 정지됨` : "";
+    $("#runSub").hidden = !$("#runSub").textContent;
     hb.classList.toggle("always", !!s.shadow);
     hb.disabled = !!s.shadow;
     hb.title = s.shadow ? "페이퍼는 알고리즘 개선용 기록을 위해 항상 자동 매매로 돌아갑니다"
@@ -1028,6 +1037,7 @@
     location.reload();
   }
   $("#mode").addEventListener("click", () => {
+    if (S.view === "coin") return;
     const toLive = S.mode !== "live";
     $("#modeTitle").textContent = toLive ? "실거래로 전환할까요?" : "페이퍼로 전환할까요?";
     $("#modeBody").textContent = toLive
@@ -1882,6 +1892,7 @@
     b.classList.add("view-in");
     $("#coin").hidden = v !== "coin"; $("#dash").hidden = v !== "dash"; $("#hold").hidden = v !== "hold";
     renderTabs();
+    if (S.snap) renderTop(S.snap);
     if (v === "coin") { initCoinChart(); if (C.data) renderCoin(C.data, true); pollCoin(); }
     if (v === "dash") { initDashChart(); if (D.data) renderDash(D.data, true); pollDash(); }
     if (v === "hold") { initHoldChart(); H.key = ""; svDisarm(); svDirty = false; svRefresh(true); pollPlan(); }
@@ -2019,6 +2030,31 @@
     if (a >= 1e4) return sg + Math.round(a / 1e4).toLocaleString("ko-KR") + "만원";
     return sg + Math.round(a).toLocaleString("ko-KR") + "원";
   };
+  // 환율 따로 보기: 달러로 들고 있는 돈, 환율이 지금 어디쯤인지, 환율 때문에 생긴 손익
+  function renderFx(f) {
+    const box = $("#asFx");
+    box.hidden = !f;
+    if (!f) return;
+    const usd = (v) => "$" + Math.round(v).toLocaleString("en-US");
+    const ex = f.exp, mk = f.market;
+    const dd = f.prev ? f.now - f.prev : null;
+    const sg = (v, d = 1) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d);
+    const rows = [];
+    rows.push(`<div class="fx-h"><b>환율</b><span class="fx-now">${f.now.toLocaleString("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}원</span>`
+      + (dd != null ? `<span class="${dd > 0 ? "up" : dd < 0 ? "down" : ""}">어제보다 ${sg(dd)}원</span>` : "") + "</div>");
+    if (ex && ex.usd >= 1) {
+      rows.push(`<div>달러 자산 <b>${usd(ex.usd)}</b> (현금 ${usd(ex.cash_usd)} · 미국 주식 ${usd(ex.stock_usd)}) · 내 자산의 ${(ex.share * 100).toFixed(0)}%`
+        + ` · 환율 10원 움직이면 <b>${wonK(ex.per10)}</b></div>`);
+    }
+    if (mk) {
+      rows.push(`<div>20일 평균 ${mk.ma20.toLocaleString("ko-KR", { maximumFractionDigits: 1 })}원보다 ${sg(mk.gap)}원 · `
+        + `1년 범위 ${Math.round(mk.lo1y).toLocaleString("ko-KR")}~${Math.round(mk.hi1y).toLocaleString("ko-KR")}원 중 아래에서 ${(mk.pct1y * 100).toFixed(0)}%</div>`);
+    }
+    if (f.gain != null && Math.abs(f.gain) >= 1) rows.push(`<div>기록 시작 이후 환율로 생긴 손익 <b class="${f.gain >= 0 ? "up" : "down"}">${sWon(f.gain)}</b></div>`);
+    box.innerHTML = rows.join("");
+    box.title = "환율은 맞히기 어려워 봇은 방향을 예측하지 않습니다. 달러로 바꿀 때는 전체 탭 환전 판단처럼 나눠 바꾸는 쪽을 권합니다.";
+  }
+
   function renderAssets(a, tax) {
     const tx = $("#asTax");
     tx.hidden = !(tax && tax.trades);
@@ -2240,6 +2276,7 @@
   function renderDash(d, redraw) {
     renderAlloc(d.alloc);
     renderAssets(d.assets, d.tax);
+    renderFx(d.fxv);
     renderCompare(d.compare);
     renderCand(d.cand);
     renderReview(d.review);

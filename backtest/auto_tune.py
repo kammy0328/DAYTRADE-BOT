@@ -194,6 +194,7 @@ class AutoTuner:
         self.running = False
         self.last_result: dict | None = None
         self._build = dataset_builder        # 테스트에서 가짜 데이터셋 주입
+        self.busy = None                     # 다른 시장이 장중이면 True 를 주는 함수 (계산을 잠시 멈춤)
 
     # ------------------------------------------------------------------ 성적표
     def _read(self) -> dict:
@@ -298,7 +299,15 @@ class AutoTuner:
                     continue
                 self.status = f"전략 비교 중 {i + 1}/{len(cands)} · {label(name)}"
                 ov2 = {**ov, "risk.fill_penalty_ticks": pen} if pen else ov
-                per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, todo)
+                while self.busy is not None and self.busy():
+                    self.status = "다른 시장이 장중이라 전략 계산을 잠시 멈췄습니다 (장이 끝나면 이어서)"
+                    await asyncio.sleep(30)
+                run_note = self.status = f"전략 비교 중 {i + 1}/{len(cands)} · {label(name)}"
+
+                def _wait_note(on: bool, run_note=run_note):
+                    self.status = "다른 시장이 장중이라 전략 계산을 잠시 멈췄습니다 (장이 끝나면 이어서)" if on else run_note
+                kw = {"busy": self.busy, "on_wait": _wait_note} if self.busy is not None else {}
+                per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, todo, **kw)
                 drow = detail.setdefault(name, {})
                 for d, v in per_day.items():
                     if isinstance(v, dict):
@@ -387,11 +396,25 @@ class AutoTuner:
         return self.last_result
 
 
-def _replay_blocking(market: str, ov: dict, ds, days: list[date]) -> dict[str, float]:
-    """별도 스레드의 별도 이벤트 루프에서 리플레이 (실시간 엔진·화면이 멈추지 않게)."""
+def _hold(busy, on_wait=None, step: float = 15.0) -> None:
+    """다른 시장이 장중(또는 곧 개장)이면 무거운 계산을 멈추고 기다린다. 계산 스레드가 CPU 를 잡아
+    실시간 매매·화면이 느려지는 것을 막는다 (같은 프로그램이라 파이썬 GIL 을 나눠 쓴다)."""
+    import time as _t
+    first = True
+    while busy is not None and busy():
+        if first and on_wait is not None:
+            on_wait(True)
+        first = False
+        _t.sleep(step)
+    if not first and on_wait is not None:
+        on_wait(False)
+
+
+def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_wait=None) -> dict[str, float]:
+    """별도 스레드의 별도 이벤트 루프에서 리플레이 (실시간 엔진·화면이 멈추지 않게). 하루 끝날 때마다 busy 를 확인."""
     from backtest.market_replay import run_replay
 
     async def go():
-        r = await run_replay(lambda: make_settings(market, ov), ds, days, progress=lambda *_: None)
+        r = await run_replay(lambda: make_settings(market, ov), ds, days, progress=lambda *_: _hold(busy, on_wait))
         return {x["day"]: {"ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip")} for x in r["per_day"]}
     return asyncio.run(go())

@@ -56,6 +56,22 @@ def compare_line(c: dict | None) -> str:
     return " · ".join(parts)
 
 
+def fx_line(f: dict | None) -> str:
+    """환율 한 줄: 지금 환율, 달러 자산, 10원당 영향, 기록 이후 환율 손익."""
+    if not f or not f.get("now"):
+        return ""
+    out = [f"환율 {f['now']:,.1f}원"]
+    mk = f.get("market")
+    if mk:
+        out.append(f"20일 평균보다 {mk['gap']:+.1f}원")
+    ex = f.get("exp")
+    if ex and ex.get("usd", 0) >= 1:
+        out.append(f"달러 자산 ${ex['usd']:,.0f} (자산의 {ex['share'] * 100:.0f}%) · 10원당 {round(ex['per10']):,}원")
+    if f.get("gain") is not None and abs(f["gain"]) >= 1:
+        out.append(f"기록 이후 환율 손익 {_won(f['gain'])}")
+    return " · ".join(out)
+
+
 def tax_line(t: dict | None) -> str:
     if not t or not t.get("trades"):
         return ""
@@ -119,6 +135,9 @@ def format_weekly(ov: dict, now: datetime) -> str:
         for m, x in sl:
             lines.append(f"{'국내' if m == 'KR' else '미국'}: 손절 {x['n']}회 중 60분 안에 매수가 회복 {x['recovered']}회 "
                          f"({x['recovered_pct'] * 100:.0f}%)" + (f" · {x['hint']}" if x.get("hint") else ""))
+    fl = fx_line(ov.get("fxv"))
+    if fl:
+        lines.append("\n[환율]\n" + fl)
     tl = tax_line(ov.get("tax"))
     if tl:
         lines.append("\n[세금 참고]\n" + tl + " (참고용, 직접 판 종목 제외)")

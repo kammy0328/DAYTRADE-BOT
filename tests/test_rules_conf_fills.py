@@ -103,8 +103,69 @@ async def test_odd_fill_alert_and_strict_spread(settings, clock):
 
 
 def test_asset_parts_split_fx_from_stock():
-    from execution.asset_track import split_parts
+    from execution.asset_track import split_parts, fx_exposure
+    # 달러 현금 $1,000 + 미국 주식 10주($35.71/주, 달러 가격은 그대로), 환율 1,400 → 1,401
     prev = {"total": 1_000 * 1_400 + 10 * 50_000, "holds": {"US:A": [10.0, 50_000.0, 50_000.0]}, "usd": 1_000, "fx": 1_400}
-    cur = {"total": 1_000 * 1_401 + 10 * 50_000, "holds": {"US:A": [10.0, 50_000.0, 50_000.0]}, "usd": 1_000, "fx": 1_401}
+    p1 = 50_000 * 1_401 / 1_400
+    cur = {"total": 1_000 * 1_401 + 10 * p1, "holds": {"US:A": [10.0, p1, p1]}, "usd": 1_000, "fx": 1_401}
     parts, flow = split_parts(prev, cur, 0.0)
-    assert parts["fx"] == 1_000 and parts["stock"] == 0 and flow == 0
+    assert abs(parts["fx"] - (1_000 + 10 * 50_000 / 1_400)) < 1e-6 and abs(parts["stock"]) < 1e-6 and flow == 0
+    ex = fx_exposure(cur)
+    assert abs(ex["usd"] - (1_000 + 10 * 50_000 / 1_400)) < 1e-6 and abs(ex["per10"] - ex["usd"] * 10) < 1e-9
+
+
+def test_render_telegram_html():
+    from notify.telegram import render
+    t = render("BRIEF", "[미국] 개장 10분 전 브리핑\n전략: 눌림 <재돌파>\n[구역]\n- 하나\n합계: +1원", "live")
+    assert t.startswith("🔔 <b>개장 10분 전 브리핑</b>") and "단타봇 · 미국 · 실거래" in t
+    assert "<b>전략</b>  눌림 &lt;재돌파&gt;" in t and "<b>▍구역</b>" in t and "• 하나" in t and "<b>합계: +1원</b>" in t
+
+
+def test_runner_tg_send_not_shadowed():
+    import main
+    assert callable(getattr(main.Runner, "_tg_send")) and not hasattr(main.Runner, "_tg")
+
+
+async def test_open_protect_skips_wide_spread(settings, clock):
+    from datetime import timedelta
+    from broker.paper_broker import PaperBroker
+    from core.models import EntrySignal, Tick
+    from execution.order_manager import OrderManager
+    from execution.portfolio import Portfolio
+    from execution.risk_manager import RiskManager
+    pf = Portfolio(settings)
+    paper = PaperBroker(settings, clock, cash=50_000_000)
+    om = OrderManager(settings, paper, pf, RiskManager(settings, pf, clock), clock, last_price=lambda s: 10_000)
+    paper.on_market_tick(Tick("A", 10_000, 0, clock.now()))
+
+    async def book(sym):
+        return {"ask": 10_030, "bid": 10_000}               # 스프레드 0.3%: 평소(0.4%)엔 통과, 보호 중(0.2%)엔 막힘
+    om._book = book
+    om.protect_until = clock.now() + timedelta(minutes=5)
+    assert om.protecting() and await om.submit_entry(EntrySignal("A", 10_000, None, "t"), 1, 9_700) is None
+    om.protect_until = clock.now() - timedelta(seconds=1)
+    assert await om.submit_entry(EntrySignal("A", 10_000, None, "t"), 1, 9_700) is not None
+
+
+def test_alloc_no_fx_advice_once_target_covered(tmp_path):
+    # 12-08 실제: 알림대로 달러를 채웠는데 '채우기·환전' 알림이 그대로 남던 문제
+    from tests.test_allocation import Eng, Saver, _alloc
+    kr = Eng("KR", "live", 3_000_000, 6_000_000, saver=Saver())
+    us = Eng("US", "live", 75.61, 75.61, fund=None, fx=1320.0)
+    us.s.risk.capital_max = True
+    al = _alloc(tmp_path, [1350.0] * 260)
+    assert any(i["key"] == "us_short" for i in al.check({"KR": kr, "US": us}))
+    us.account["buying_power"] = us.s.risk.capital = 1_000.0           # 환전해서 목표($700)보다 많아짐
+    kr.account["buying_power"] = 6_000_000 - (1_000 - 75.61) * 1_320
+    items = al.check({"KR": kr, "US": us})
+    assert not any(i["key"] == "us_short" for i in items) and not (us.cap_plan and "채우기" in us.cap_plan["title"])
+
+
+def test_tuner_hold_waits_while_other_market_busy():
+    from backtest.auto_tune import _hold
+    seq = iter([True, True, False])
+    notes = []
+    _hold(lambda: next(seq), notes.append, step=0.0)
+    assert notes == [True, False]
+    _hold(lambda: False, notes.append, step=0.0)
+    assert notes == [True, False]                                    # 한가하면 바로 지나감, 알림 없음

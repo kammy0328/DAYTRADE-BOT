@@ -219,6 +219,7 @@ class Engine:
         self.cap_plan: dict | None = None     # 자금 배분 판단이 정한 총액 기준 운용 금액 제안 (실거래)
         self.cap_target: float | None = None
         self._tune_wait = ""
+        self.on_cash_changed = None               # Runner: 주문가능이 바뀌면 자금 배분 판단을 바로 다시
         self.others_busy = lambda: False      # Runner 가 '어느 시장이든 장중이면 True' 로 바꿔 끼움
         self._tuned_day: str | None = None
         self._profile_dirty = False
@@ -251,6 +252,10 @@ class Engine:
 
     def _is_market_hours(self) -> bool:
         return self.phase in (Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY, Phase.LIQUIDATION)
+
+    def _is_busy(self) -> bool:
+        """무거운 계산을 피해야 하는 때: 장중이거나 개장 준비(개장 20~30분 전)부터."""
+        return self.phase == Phase.PREOPEN or self._is_market_hours()
 
     def last_price(self, symbol: str) -> float | None:
         ser = self.candles.series.get(symbol)
@@ -1455,6 +1460,15 @@ class Engine:
                 self.log("info", "개장이 가까워 전략 비교를 멈춥니다. 오늘은 기존 전략으로 매매하고 장 마감 뒤 이어서 계산합니다", "auto")
             if ph == Phase.PREOPEN and prev == Phase.CLOSED:
                 await self._preopen_tasks()
+            until = None
+            if ph in (Phase.OPENING, Phase.TRADING) and self.om.protect_until is None and self.s.execution.open_protect_min > 0:
+                # 개장 시각 기준 (중간에 프로그램을 켜도 남은 보호 시간만큼)
+                until = datetime.combine(now.date(), self.schedule.open_t, tzinfo=now.tzinfo) \
+                    + timedelta(minutes=self.s.execution.open_protect_min)
+            if until is not None and until > now:
+                self.om.protect_until = until
+                self.log("info", f"개장 직후 체결 보호 {self.s.execution.open_protect_min}분: 호가 기준 절반, "
+                                 "급하지 않은 청산은 지정가로 (손절은 그대로)", "risk")
             if ph in (Phase.LIQUIDATION, Phase.CLOSING_AUCTION) and not self._liq_started:
                 await self._start_liquidation()
         self.candles.on_timer(now)
@@ -1604,6 +1618,7 @@ class Engine:
     def _new_day(self, now: datetime) -> None:
         self._persist_state()
         self.day = now.date()
+        self.om.protect_until = None
         self.pf.realized_today = 0.0
         self.pf.trades.clear()
         self.risk.entries_today.clear()
@@ -2282,10 +2297,15 @@ class Engine:
                 old_bp = self.account.get("buying_power")
                 if old_bp is not None and bp is not None and abs(bp - old_bp) > max(1.0, abs(old_bp) * 0.01):
                     self.log("info", f"토스 주문가능 변경: {fmt_money(self.market, old_bp)} → {fmt_money(self.market, bp)}", "account")
+                    self._cash_changed = True                # 아래에서 계좌 값을 바꾼 뒤 자금 배분을 바로 다시 본다
                 keep = {k: v for k, v in self.account.items() if k.startswith("stock_")}   # 5분마다 받는 보유 평가액은 유지
                 self.account = {**keep, "buying_power": bp, "currency": self.prof.currency,
                                 "at": self.clock.now().isoformat(), "error": ""}
                 self._apply_capital_cap(bp)
+                if getattr(self, "_cash_changed", False):
+                    self._cash_changed = False
+                    if self.on_cash_changed is not None:      # 입금·환전 직후 '채우기' 알림이 5분 동안 남지 않게
+                        self.on_cash_changed()
             except BrokerError as e:
                 self.account = {**self.account, "error": e.code}
             except Exception as e:  # noqa: BLE001

@@ -414,6 +414,7 @@ class Runner:
         from config.settings import _env as _cfg_env
         self.us_paper = bool(_cfg_env("US_PAPER_ONLY", False, bool))       # 실거래 모드에서도 미국은 페이퍼로
         self._tg = None
+        self._alloc_wake = asyncio.Event()
         upd_task = asyncio.create_task(self._update_loop())
         # 코인 (김프 감시 + 페이퍼): 공개 시세만 쓰므로 모드와 상관없이 항상 돈다
         from coin.kimp import KimpMonitor
@@ -479,7 +480,7 @@ class Runner:
         await asyncio.sleep(90)                      # 엔진이 시세·잔고를 받은 뒤부터
         if getattr(self, "issues", None):            # 설치 점검 문제는 휴대폰으로도 한 번
             try:
-                await self._tg("SELFCHECK", ["[단타봇] 설치 점검에서 문제를 찾았습니다: " + " · ".join(self.issues)
+                await self._tg_send("SELFCHECK", ["[단타봇] 설치 점검에서 문제를 찾았습니다: " + " · ".join(self.issues)
                                              + "\n프로그램 위쪽 '다시 설치'를 누르면 최신 설치 파일로 다시 깝니다."])
             except Exception:  # noqa: BLE001
                 pass
@@ -523,7 +524,27 @@ class Runner:
                 if msg != getattr(self, "_alloc_err", ""):
                     logging.getLogger("main").warning(msg, exc_info=True)
                 self._alloc_err = msg
-            await asyncio.sleep(300)
+            self._alloc_wake.clear()
+            try:                                     # 5분마다, 또는 입금·환전으로 주문가능이 바뀌면 바로
+                await asyncio.wait_for(self._alloc_wake.wait(), 300)
+                await asyncio.sleep(3)
+            except asyncio.TimeoutError:
+                pass
+
+    def _fx_view(self, assets: dict | None) -> dict | None:
+        """환율 따로 보기: 달러 노출, 환율 위치(20일 평균·1년 범위), 기록 시작 이후 환율 손익."""
+        ex = getattr(getattr(self, "assets", None), "fx_now", None)
+        us = (getattr(self, "engines", {}) or {}).get("US")
+        fx = (ex or {}).get("fx") or (us.fx_krw if us is not None else None)
+        if not fx:
+            return None
+        al = getattr(self, "alloc", None)
+        mk = al.fx_view(fx) if al is not None else None
+        out = {"now": fx, "exp": ex, "market": mk,
+               "gain": ((assets or {}).get("parts") or {}).get("fx") if (assets or {}).get("ready") else None}
+        if al is not None and len(al.fx_hist) >= 2:
+            out["prev"] = al.fx_hist[-2] if abs(al.fx_hist[-1] - fx) < 0.05 else al.fx_hist[-1]
+        return out
 
     def _extras(self) -> dict:
         """전체 탭·텔레그램 요약에 붙이는 것: 전체 자산, 페이퍼 vs 실거래, 미국 양도차익. 30초 캐시."""
@@ -534,6 +555,7 @@ class Runner:
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
         from execution.insights import compare_recent, compare_summary, us_tax
         out: dict = {"assets": self.assets.view() if getattr(self, "assets", None) else None, "compare": {}, "tax": None}
+        out["fxv"] = self._fx_view(out["assets"])
         week0 = (_dt.now(_tz(_td(hours=9))) - _td(days=7)).date().isoformat()
         for m, e in (getattr(self, "engines", {}) or {}).items():
             if e.mode != "live":
@@ -789,7 +811,7 @@ class Runner:
         body["recs"] = [r for r in keep if r["day"] in days]
         path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
 
-    async def _tg(self, kind: str, msgs: list[str]) -> None:
+    async def _tg_send(self, kind: str, msgs: list[str]) -> None:
         """텔레그램 한 번 보내기 (연결돼 있을 때만)."""
         if not msgs or not self.settings.secrets.telegram_bot_token or self.settings.mode not in ("paper", "live"):
             return
@@ -803,7 +825,7 @@ class Runner:
 
     async def _send_asset_alerts(self) -> None:
         msgs, self.assets.alerts = self.assets.alerts, []
-        await self._tg("ASSET", msgs)
+        await self._tg_send("ASSET", msgs)
 
     async def _session(self, mode: str, secrets: dict) -> str | None:
         """한 모드로 엔진을 띄우고 종료/모드 전환을 기다린다. 전환이면 새 모드를 돌려준다."""
@@ -828,7 +850,10 @@ class Runner:
             shared.limiter._is_peak = kr._is_peak if kr else (lambda: False)
         for m, e in self.engines.items():
             others = [x for k, x in self.engines.items() if k != m]
-            e.others_busy = (lambda others=others: any(x._is_market_hours() for x in others))
+            e.others_busy = (lambda others=others: any(x._is_busy() for x in others))
+            e.on_cash_changed = self._alloc_wake.set
+            if e.tuner is not None:
+                e.tuner.busy = e.others_busy             # 계산 중에 다른 시장이 열리면 그 사이 멈춘다
         if ip_note:
             for e in self.engines.values():
                 e.status_msg = ip_note
