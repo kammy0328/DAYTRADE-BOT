@@ -1106,8 +1106,7 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .mseg button:hover { color: var(--ink); }
 .mseg button[data-v="live"].on { background: var(--up); color: #000; }
 .mseg button[data-v="paper"].on { background: #ececec; color: #000; }
-.mseg button[data-v="paper"].running::after { content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px;
-  border-radius: 50%; background: #16a05a; }
+/* 실행 표시 점은 페이퍼에만 있어 어색해서 뺌: 실행 여부는 시장 탭 글자(실거래 · 실거래 꺼짐 · 페이퍼 · 후보)로 보인다 */
 .mseg button.busy { opacity: .55; cursor: progress; }
 .mseg button:focus-visible { outline: 2px solid #ececec; outline-offset: 1px; }
 .mini-toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; max-width: min(520px, 90vw);
@@ -1215,3 +1214,11 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .as-fx .fx-h { display: flex; gap: 8px; align-items: baseline; }
 .as-fx .fx-now { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .as-fx .up { color: var(--up); } .as-fx .down { color: var(--down); }
+/* 탭 사이 화면 전환: 나가는 화면은 탭 방향으로 살짝 밀리며 사라지고, 들어오는 화면은 반대쪽에서 들어온다 */
+.sit, .notice { transition: opacity .2s ease, transform .3s var(--ease); }
+body.vw-out .sit, body.vw-out .runway, body.vw-out .notice, body.vw-out .grid, body.vw-out .lower,
+body.vw-out .coin, body.vw-out .dash, body.vw-out .hold { opacity: 0; transform: translateX(calc(var(--dir, 1) * -18px)); }
+body.view-in .coin, body.view-in .dash, body.view-in .hold { transform: translateX(calc(var(--dir, 1) * 18px)); }
+body.sw-in .sit, body.sw-in .notice { opacity: 0; transform: translateX(calc(var(--dir) * 18px)); transition: none; }
+body.sw-out .sit, body.sw-out .notice { opacity: 0; transform: translateX(calc(var(--dir) * -18px)); }
+@media (prefers-reduced-motion: reduce) { body.vw-out * { transform: none !important; } }

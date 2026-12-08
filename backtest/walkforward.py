@@ -74,6 +74,10 @@ def candidates(market: str) -> dict[str, dict]:
             # 변동성 큰 날: 지수 1분 변동성(최근 30분)이 기준을 넘는 동안 수량 절반
             "vol_half": {"risk.vol_scale": True, "risk.vol_cap": 0.0010},
             "vol_half_tight": {"risk.vol_scale": True, "risk.vol_cap": 0.0007},
+            # 거래가 너무 적을 때: 거래량 조건(평소 대비 3배)을 2배로 낮춘 것. 11/30~12/07 1주일만 보고 3배로 올렸으니
+            # 더 긴 기간에서 다시 겨루게 한다 (자동 판단 신뢰도 80%를 넘을 때만 바뀜)
+            "rvol2": {"scanner.min_rvol": 2.0},
+            "rvol2_pb": {"strategy.name": "pullback", "scanner.min_rvol": 2.0},
             **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
 
 

@@ -130,11 +130,10 @@
       $("#msegC").hidden = !candOn(S.market);
       const cu = (S.cstates[S.market] || {}).entry_until;
       $("#msegC").title = cl ? `후보 전략 페이퍼: ${cl}${cu ? ` · 신규 매수는 ${cu}(현지)까지` : ""} · 지금 전략 페이퍼와 같은 시세·같은 금액으로 나란히` : "";
-      const ps = S.pstates[S.market];
       $("#msegP").title = paperOn(S.market)
         ? `${mkName(S.market)} 페이퍼 · 항상 자동 매매, 가상 운용 금액은 실거래와 따로`
         : `${mkName(S.market)} 페이퍼를 다시 켜는 중`;
-      $("#msegP").classList.toggle("running", !!(ps && !ps.risk.manual_pause && paperOn(S.market)));
+      $("#msegP").classList.toggle("busy", !paperOn(S.market));     // 다시 켜는 중일 때만 흐리게
     }
     const mixed = gmode === "live" && Object.values(S.states || {}).some((st) => st && st.mode !== "live");
     m.title = mixed ? "실거래 · 미국은 페이퍼 (설정 > 시장별 모드)" : "실행 모드 바꾸기";
@@ -1746,10 +1745,20 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function switchMarket(m) {
     if (["coin", "dash", "hold"].includes(S.view)) {    // 코인·전체·장기 탭에서 주식 탭으로
+      const from = S.view, b = document.body, calm0 = reduceMotion();
+      const seq0 = ++viewSeq;
       S.view = "stock";
-      document.body.classList.remove("coin-on", "dash-on", "hold-on");   // 장기 탭 표시도 꼭 끈다 (빠지면 주식 화면이 계속 숨음)
+      b.style.setProperty("--dir", tabPos(m) > tabPos(from) ? 1 : -1);
+      if (m === S.market) renderTabs();
+      if (!calm0) { b.classList.add("vw-out"); await sleep(170); b.classList.remove("vw-out"); if (seq0 !== viewSeq) return; }
+      b.classList.remove("coin-on", "dash-on", "hold-on");   // 장기 탭 표시도 꼭 끈다 (빠지면 주식 화면이 계속 숨음)
       $("#coin").hidden = true; $("#dash").hidden = true; $("#hold").hidden = true;
-      if (m === S.market) { renderTabs(); return; }
+      if (m === S.market) {
+        if (S.snap) renderTop(S.snap);
+        if (!calm0) { b.classList.add("sw-in"); void b.offsetWidth; requestAnimationFrame(() => b.classList.remove("sw-in")); }
+        return;
+      }
+      if (!calm0) b.classList.add("sw-out");             // 다른 시장이면 아래에서 새 시장을 받아 들어오게
     }
     if (m === S.market) return;
     const seq = ++switchSeq;
@@ -1884,10 +1893,24 @@
   const wonK = (v) => Math.round(v).toLocaleString("ko-KR") + "원";
   const sWon = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.round(Math.abs(v)).toLocaleString("ko-KR") + "원";
   const C = { chart: null, line: null, lines: [], data: null, n: 0 };
-  function showView(v) {
+  // 탭 순서 (전체 · 국내 · 미국 · 코인 · 장기 투자): 오른쪽 탭으로 가면 화면이 왼쪽으로 밀려 나간다
+  const tabPos = (x) => x === "dash" ? 0 : x === "coin" ? 100 : x === "hold" ? 101
+    : 1 + Math.max(0, (S.markets || []).map((y) => y.market).indexOf(x));
+  let viewSeq = 0;
+  async function showView(v) {
     if (S.view === v) return;
+    const from = S.view === "stock" || !S.view ? S.market : S.view;
+    const seq = ++viewSeq;
     S.view = v;
     const b = document.body;
+    b.style.setProperty("--dir", tabPos(v) > tabPos(from) ? 1 : -1);
+    renderTabs();                                      // 알약은 바로 움직이고
+    if (!reduceMotion()) {                             // 지금 화면이 부드럽게 밀려 나간 뒤 새 화면이 들어온다
+      b.classList.add("vw-out");
+      await sleep(170);
+      b.classList.remove("vw-out");
+      if (seq !== viewSeq) return;                     // 그 사이 다른 탭을 눌렀으면 그쪽이 그린다
+    }
     b.classList.toggle("coin-on", v === "coin"); b.classList.toggle("dash-on", v === "dash"); b.classList.toggle("hold-on", v === "hold");
     b.classList.add("view-in");
     $("#coin").hidden = v !== "coin"; $("#dash").hidden = v !== "dash"; $("#hold").hidden = v !== "hold";
