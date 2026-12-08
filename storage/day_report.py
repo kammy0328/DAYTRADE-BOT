@@ -157,7 +157,8 @@ def write_day_report(engine) -> Path | None:
         html_text = build_day_report(engine.market, engine.mode, day, trades, engine.risk.capital, jpath,
                                      engine.db.cumulative(), engine.auto_label(),
                                      engine.tuner.status if engine.tuner else "", engine.last_compare)
-        out = DATA_DIR / "reports" / f"{engine.market.lower()}_{engine.mode}_{day}.html"
+        tag = engine.mode + ("_cand" if getattr(engine, "variant", "") == "cand" else "")   # 후보 페이퍼는 따로
+        out = DATA_DIR / "reports" / f"{engine.market.lower()}_{tag}_{day}.html"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(html_text, encoding="utf-8")
         return out

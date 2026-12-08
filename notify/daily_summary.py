@@ -20,7 +20,7 @@ def _won(v: float) -> str:
 
 def _recent(row: dict, today: str) -> float:
     """오늘 손익. 미국 주식은 오늘 새벽에 끝난 장(현지 날짜로 어제)을 오늘 몫으로 본다."""
-    if row["key"] != "US":
+    if not str(row["key"]).startswith("US"):        # 미국 페이퍼·후보(US_P, US_C)도 같은 날짜 기준
         return float(row.get("today") or 0.0)
     y = (datetime.fromisoformat(today) - timedelta(days=1)).date().isoformat()
     return sum(v for d, v in (row.get("days") or []) if d in (today, y)) or float(row.get("today") or 0.0)
@@ -87,7 +87,8 @@ def format_weekly(ov: dict, now: datetime) -> str:
             continue
         lines.append(f"\n[{title} · 이번 주]")
         for r, v in got:
-            lines.append(f"{r['label']}{' (페이퍼)' if r['key'].endswith('_P') else ''}: {_won(v)} · 누적 {_won(r.get('cum') or 0)}")
+            tag = " (페이퍼)" if r["key"].endswith("_P") else " (후보 페이퍼)" if r["key"].endswith("_C") else ""
+            lines.append(f"{r['label']}{tag}: {_won(v)} · 누적 {_won(r.get('cum') or 0)}")
         lines.append(f"합계: {_won(sum(v for _, v in got))}")
     cmp_ = ov.get("compare") or {}
     cl = [(m, compare_line((c or {}).get("week"))) for m, c in cmp_.items()]
@@ -96,6 +97,12 @@ def format_weekly(ov: dict, now: datetime) -> str:
         lines.append("\n[페이퍼 vs 실거래 · 이번 주]")
         for m, x in cl:
             lines.append(f"{'국내' if m == 'KR' else '미국'}: {x}")
+    cd = [(m, c) for m, c in (ov.get("cand") or {}).items() if c and (c.get("a_n") or c.get("b_n"))]
+    if cd:
+        lines.append("\n[후보 전략 vs 지금 전략 · 같은 시세 페이퍼]")
+        for m, c in cd:
+            lines.append(f"{'국내' if m == 'KR' else '미국'}: 후보 {c['label']} {_pct(c['b_ret'])} ({c['b_n']}회) · "
+                         f"지금 {c.get('active_label', '')} {_pct(c['a_ret'])} ({c['a_n']}회) · {c['since'][5:]}부터 {c['days']}일")
     tl = tax_line(ov.get("tax"))
     if tl:
         lines.append("\n[세금 참고]\n" + tl + " (참고용, 직접 판 종목 제외)")
@@ -124,6 +131,8 @@ def format_summary(ov: dict, now: datetime) -> str:
             hold = f" · 보유 {r['positions']}" if r.get("positions") else ""
             if r["key"].endswith("_P"):
                 hold += " (페이퍼)"
+            elif r["key"].endswith("_C"):
+                hold += " (후보 페이퍼)"
             cum = f"누적 {_won(r['cum'])} ({r['trades']}회)" if r.get("trades") else "아직 거래 없음"
             fx = " (환율 확인 중)" if r.get("fx_missing") else ""
             lines.append(f"{r['label']}: 오늘 {_won(td)}{hold} · {cum}{fx}")

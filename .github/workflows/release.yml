@@ -49,6 +49,10 @@ jobs:
           Copy-Item README.md dist\DaytradeBot\README.md
           New-Item -ItemType Directory -Force dist\DaytradeBot\tools | Out-Null
           Copy-Item tools\*.bat dist\DaytradeBot\tools\
+          # 설치 점검용 파일 목록 (켤 때 빠지거나 깨진 파일을 찾는다)
+          $root = (Resolve-Path dist\DaytradeBot).Path
+          $files = Get-ChildItem dist\DaytradeBot\_internal -Recurse -File | ForEach-Object { @{ p = $_.FullName.Substring($root.Length + 1).Replace('\','/'); s = $_.Length } }
+          @{ version = "${{ steps.ver.outputs.version }}"; files = @($files) } | ConvertTo-Json -Depth 4 -Compress | Set-Content -Encoding utf8 dist\DaytradeBot\install_manifest.json
       - name: Build (single exe)
         run: |
           pyinstaller --noconfirm --onefile --windowed --name DaytradeBot --icon assets\icon.ico `

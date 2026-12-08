@@ -384,19 +384,23 @@ def _apply_env_section(obj, prefix: str) -> None:
             setattr(obj, f.name, v)
 
 
-def _apply_active_params(s: "Settings") -> bool:
-    """워크포워드 결과(data/active_params_{market}.json)를 적용. 4일 넘게 지난 파일은 무시."""
+def _apply_active_params(s: "Settings", body: dict | None = None, use_file: bool = True) -> bool:
+    """워크포워드 결과(data/active_params_{market}.json)를 적용. 4일 넘게 지난 파일은 무시.
+    body 를 주면 파일 대신 그 결정(pick·params)을 적용한다."""
     from datetime import datetime as _dt
-    path = DATA_DIR / f"active_params_{s.market.lower()}.json"
-    if not path.exists():
-        return False
-    try:
-        body = json.loads(path.read_text(encoding="utf-8"))
-        age = (_dt.now() - _dt.fromisoformat(body["generated_at"])).total_seconds()
-    except (ValueError, KeyError, OSError):
-        return False
-    if age > 4 * 86400:
-        return False
+    if body is None:
+        if not use_file:
+            return False
+        path = DATA_DIR / f"active_params_{s.market.lower()}.json"
+        if not path.exists():
+            return False
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+            age = (_dt.now() - _dt.fromisoformat(body["generated_at"])).total_seconds()
+        except (ValueError, KeyError, OSError):
+            return False
+        if age > 4 * 86400:
+            return False
     params = body.get("params") or {}
     # 백테스트(make_settings)와 똑같이: 기본 전략에서 출발 → 전략 프리셋 → 후보의 개별 값
     s.strategy.name = params.get("strategy.name", "momentum_breakout")
@@ -431,7 +435,9 @@ def set_env_value(path: Path, key: str, value: str) -> None:
     _os2.environ[key] = value
 
 
-def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR") -> Settings:
+def load_settings(mode: str | None = None, env_file: str | Path | None = None, market: str = "KR",
+                  active: dict | bool = True) -> Settings:
+    """active: True 면 자동 판단 결과(active_params)를 적용, dict 면 그 결정(pick·params)을 대신 적용 (후보 전략 페이퍼)."""
     """market='US' 면 미국 기본값을 깔고, 환경변수는 US_ 접두(예: US_RISK_CAPITAL)를 우선 적용한다."""
     if load_dotenv is not None:
         load_dotenv(env_file or ENV_PATH, override=False)
@@ -464,7 +470,7 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
     if s.market != "KR":
         s.db_path = str(DATA_DIR / f"daytrade_{s.market.lower()}.sqlite3")
     # 전략·청산 값은 자동 판단(active_params)이 정한다. 예전 화면 설정(user_settings.json)은 더 이상 적용하지 않음
-    if not _apply_active_params(s):
+    if not _apply_active_params(s, active if isinstance(active, dict) else None, use_file=bool(active)):
         s.apply_strategy_preset()
     # 실거래 체결 측정으로 보정한 페이퍼·리플레이 체결 불리함 (틱)
     try:

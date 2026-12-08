@@ -50,6 +50,115 @@ LABELS = {
 }
 
 
+PAPER_CALIB_MIN = 20      # 체결가 비교(매수·매도 각각)가 이만큼(같은 거래 10쌍) 쌓이면 페이퍼 비교로 체결 보정
+PAPER_CALIB_DAYS = 20
+
+
+def _read_calib(path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_calib(path, body: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+
+
+def _final_pen(cal: dict) -> int:
+    """최종 체결 보정(틱): 같은 신호끼리 비교한 페이퍼 쪽이 충분하면 그것을, 아니면 리플레이 비교 값."""
+    if int(cal.get("paper_n") or 0) >= PAPER_CALIB_MIN and cal.get("paper_pen") is not None:
+        return int(cal["paper_pen"])
+    return int(cal.get("replay_pen", cal.get("penalty_ticks", 0)) or 0)
+
+
+def calibrate_from_paper(market: str, db, day: str) -> dict | None:
+    """그날 실거래 vs 페이퍼(같은 신호)의 체결가 차이를 틱으로 바꿔 체결 보정에 반영한다.
+    페이퍼 체결에는 이미 그때 보정값이 들어가 있으므로 필요한 보정 = 쓰던 보정 + 실거래가 더 불리했던 틱.
+    하루에 1틱 넘게 바꾸지 않는다 (한 번 튄 날에 휘둘리지 않게). 결과는 페이퍼·리플레이 체결 계산에 쓰인다."""
+    from core.market import sec_of
+    from core.ticks import tick_size
+    from execution.insights import MATCH_S, _t
+    path = DATA_DIR / f"exec_calib_{market.lower()}.json"
+    cal = _read_calib(path)
+    used = int(cal.get("penalty_ticks", 0) or 0)
+    replay = int(cal.get("replay_pen", cal.get("penalty_ticks", 0)) or 0)   # 예전 파일: 그때 값은 리플레이 비교로 정한 것
+    rows = db._query("""SELECT mode, symbol, entry_time, entry_price, exit_price FROM trades
+                        WHERE day=? AND mode IN ('live','paper')""", (day,))
+    live = [r for r in rows if r["mode"] == "live"]
+    paper = [r for r in rows if r["mode"] == "paper"]
+    gaps, taken = [], set()
+    for a in live:
+        ta = _t(a["entry_time"])
+        best = None
+        for i, b in enumerate(paper):
+            tb = _t(b["entry_time"])
+            if i in taken or b["symbol"] != a["symbol"] or ta is None or tb is None or abs(ta - tb) > MATCH_S:
+                continue
+            if best is None or abs(ta - tb) < abs(ta - _t(paper[best]["entry_time"])):
+                best = i
+        if best is None:
+            continue
+        taken.add(best)
+        b, sec = paper[best], sec_of(a["symbol"])
+        if b["entry_price"] and a["entry_price"]:
+            gaps.append((float(a["entry_price"]) - float(b["entry_price"])) / tick_size(float(b["entry_price"]), sec))
+        if b["exit_price"] and a["exit_price"]:
+            gaps.append((float(b["exit_price"]) - float(a["exit_price"])) / tick_size(float(a["exit_price"]), sec))
+    hist = [h for h in cal.get("paper_history", []) if h.get("day") != day]
+    if gaps:
+        hist.append({"day": day, "pen_used": used, "n": len(gaps), "gap": round(sum(gaps) / len(gaps), 3)})
+    hist = sorted(hist, key=lambda h: h["day"])[-60:]
+    recent = hist[-PAPER_CALIB_DAYS:]
+    n = sum(h["n"] for h in recent)
+    cal["paper_history"] = hist
+    cal["paper_n"] = n
+    if n:
+        need = sum((h["pen_used"] + h["gap"]) * h["n"] for h in recent) / n
+        target = max(0, min(5, round(need)))
+        prev = cal.get("paper_pen")
+        prev = used if prev is None else int(prev)
+        cal["paper_pen"] = max(prev - 1, min(prev + 1, target))
+    cal["replay_pen"] = replay
+    cal["market"] = market
+    cal["penalty_ticks"] = _final_pen(cal)
+    _write_calib(path, cal)
+    return {"day": day, "pairs_today": len(gaps) // 2 if gaps else 0, "n": n, "paper_pen": cal.get("paper_pen"),
+            "penalty_ticks": cal["penalty_ticks"], "changed": cal["penalty_ticks"] != used}
+
+
+def challenger(market: str) -> dict | None:
+    """후보 전략 페이퍼에 쓸 전략: 자동 판단 성적표에서 지금 쓰는 전략을 뺀 최근 성적 1등.
+    리플레이(과거 시세 재생)로만 보던 후보를 실시간 시세로 지금 전략과 나란히 돌려 본다. 표가 없으면 None."""
+    from backtest.walkforward import candidates
+    try:
+        body = json.loads((DATA_DIR / f"wf_matrix_{market.lower()}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    mat = body.get("matrix") or {}
+    try:
+        act = json.loads((DATA_DIR / f"active_params_{market.lower()}.json").read_text(encoding="utf-8")).get("pick") or DEFAULT
+    except (OSError, ValueError):
+        act = DEFAULT
+    cands = candidates(market)
+    days = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+    if len(days) < 5:
+        return None
+    best, score = None, float("-inf")
+    for name, row in mat.items():
+        if name == act or name not in cands:
+            continue
+        v = sum(row.get(d, 0.0) for d in days)
+        if v > score:
+            best, score = name, v
+    if best is None:
+        return None
+    base = sum(mat.get(act, {}).get(d, 0.0) for d in days)
+    return {"name": best, "label": label(best), "params": cands[best], "score": score, "days": len(days),
+            "active": act, "active_label": label(act), "active_score": base}
+
+
 def label(name: str | None) -> str:
     if not name:
         return "관망"
@@ -139,10 +248,11 @@ class AutoTuner:
                     need.append(h.get("pen_used", 0) + a - b)
         if len(need) >= 10:                      # 실거래 체결 비교가 10건 이상 쌓이면 보정
             pen = max(0, min(5, round(sum(need) / len(need))))
-        self.calib_path.parent.mkdir(parents=True, exist_ok=True)
-        self.calib_path.write_text(json.dumps({"market": self.market, "penalty_ticks": pen, "history": hist},
-                                              ensure_ascii=False), encoding="utf-8")
-        rep["penalty_ticks"] = pen
+        cal = _read_calib(self.calib_path)
+        cal.update({"market": self.market, "replay_pen": pen, "history": hist})
+        cal["penalty_ticks"] = _final_pen(cal)
+        _write_calib(self.calib_path, cal)
+        rep["penalty_ticks"] = cal["penalty_ticks"]
         return rep
 
     # ------------------------------------------------------------------ 실행

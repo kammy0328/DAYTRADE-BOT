@@ -29,6 +29,10 @@ class _Bucket:
         self.updated = now
 
 
+SHADOW_PRIO = 9          # 이 우선순위 이상은 실거래 옆 페이퍼(지금 전략·후보 전략)의 조회
+SHADOW_SHARE = 0.4       # 페이퍼 조회는 그룹 한도의 40% 안에서만 (나머지 60% 이상은 항상 실거래 몫)
+
+
 class RateLimiter:
     def __init__(self, limits: dict[str, float], safety: float = 0.8,
                  peak_limits: dict[str, float] | None = None, is_peak: Callable[[], bool] | None = None):
@@ -42,6 +46,8 @@ class RateLimiter:
         self.stats: dict[str, int] = {}
 
     def _rate_for(self, group: str) -> float:
+        if group.endswith(":shadow"):
+            return max(0.2, self._rate_for(group[:-7]) * SHADOW_SHARE)
         base = self.learned.get(group, self._base.get(group, 1.0))
         if self._is_peak() and group in self._peak:
             base = min(base, self._peak[group])
@@ -59,6 +65,8 @@ class RateLimiter:
         return b
 
     async def acquire(self, group: str, priority: int = 5) -> None:
+        if priority >= SHADOW_PRIO and not group.endswith(":shadow"):
+            await self.acquire(group + ":shadow", 5)      # 페이퍼 몫 버킷을 먼저 통과해야 본 버킷으로
         b = self._bucket(group)
         while True:
             async with b.lock:

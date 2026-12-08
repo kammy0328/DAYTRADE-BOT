@@ -38,7 +38,8 @@ def build_overview(engines: dict, kimp, fut) -> dict:
         k = 1.0 if mk == "KR" else (fx or 0.0)
         r = e.risk.to_dict()
         cu = e.db.cumulative()
-        rows.append({"key": m, "label": f"{e.prof.label} 주식", "kind": e.mode, "running": not r["manual_pause"],
+        cand = (getattr(e, "cand", None) or {}) if getattr(e, "variant", "") == "cand" else {}
+        rows.append({"key": m, "label": f"{e.prof.label} 주식" + (f" · 후보 {cand.get('label', '')}" if cand else ""), "kind": e.mode, "running": not r["manual_pause"],
                      "state": getattr(e, "_sit_head", "") or e.phase.label, "note": e.auto_label() if hasattr(e, "auto_label") else "",
                      "today": r["pnl"] * k, "open": r["unrealized"] * k, "cum": cu["net"] * k, "trades": cu["trades"], "wins": cu["wins"],
                      "positions": r["positions"], "capital": r["capital"] * k, "usd": mk != "KR", "fx_missing": mk != "KR" and not fx,

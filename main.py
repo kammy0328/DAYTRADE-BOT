@@ -394,11 +394,20 @@ class Runner:
         from core.updater import Updater
         self.updater = Updater()
         self.ui.on_update = self.handle_update
+        # 설치 점검: 빠지거나 깨진 파일·시간대·구성 요소 (문제가 있으면 화면 안내 + '다시 설치')
+        from core import selfcheck
+        from ui.server import STATIC as _STATIC
+        try:
+            self.issues = selfcheck.run(_STATIC)
+        except Exception as e:  # noqa: BLE001
+            self.issues = [f"설치 점검 실패: {e!r}"[:200]]
+        self.updater.issues = self.issues
         self.ui.on_telegram = self.handle_telegram
         self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
         self.ui.on_paper = self.set_paper
         self.paper_engines: dict[str, Engine] = {}
+        self.cand_engines: dict[str, Engine] = {}     # 후보 전략 페이퍼 (자동 판단 표의 2등을 실시간으로)
         self._paper_lock = asyncio.Lock()
         self._shared = None
         from config.settings import _env as _cfg_env
@@ -434,7 +443,8 @@ class Runner:
                 n = self._sum_notifier = Notifier(self.settings, m)
             return n
         self.summary = DailySummary(DATA_DIR, lambda: {**build_overview({**(getattr(self, "engines", {}) or {}),
-                                                                          **{f"{m}_P": e for m, e in (getattr(self, "paper_engines", {}) or {}).items()}},
+                                                                          **{f"{m}_P": e for m, e in (getattr(self, "paper_engines", {}) or {}).items()},
+                                                                          **{f"{m}_C": e for m, e in (getattr(self, "cand_engines", {}) or {}).items()}},
                                                                          self.coin, [self.coin_fut, self.coin_fut_eth]),
                                                           **self._extras()},
                                     _notifier)
@@ -466,6 +476,12 @@ class Runner:
     async def _alloc_loop(self) -> None:
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
         await asyncio.sleep(90)                      # 엔진이 시세·잔고를 받은 뒤부터
+        if getattr(self, "issues", None):            # 설치 점검 문제는 휴대폰으로도 한 번
+            try:
+                await self._tg("SELFCHECK", ["[단타봇] 설치 점검에서 문제를 찾았습니다: " + " · ".join(self.issues)
+                                             + "\n프로그램 위쪽 '다시 설치'를 누르면 최신 설치 파일로 다시 깝니다."])
+            except Exception:  # noqa: BLE001
+                pass
         while True:
             try:
                 eng = getattr(self, "engines", {}) or {}
@@ -475,6 +491,7 @@ class Runner:
                         await self._send_asset_alerts()
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("전체 자산 기록 실패", exc_info=True)
+                    await self._calibrate_fills()
                     await self.alloc.refresh_market()
                     self.alloc.check(eng, self.coin, [self.coin_fut, self.coin_fut_eth])
                     applied = await self.alloc.auto_apply(eng)
@@ -517,6 +534,23 @@ class Runner:
                                      "week": compare_summary([d for d in days if d["day"] > week0])}
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").debug("compare", exc_info=True)
+        out["cand"] = {}
+        for m, b in (getattr(self, "cand_engines", {}) or {}).items():
+            a = (getattr(self, "paper_engines", {}) or {}).get(m)
+            live = self.engines.get(m)
+            if a is None or live is None or not b.cand:
+                continue
+            try:
+                since = b.cand["since"]
+                q = "SELECT day, SUM(net) AS net, COUNT(*) AS n FROM trades WHERE mode='paper' AND day>=? GROUP BY day"
+                rb, ra = b.db._query(q, (since,)), live.db._query(q, (since,))
+                cap_b, cap_a = float(b.s.risk.capital or 0), float(a.s.risk.capital or 0)
+                out["cand"][m] = {**b.cand, "days": len({r["day"] for r in rb} | {r["day"] for r in ra}),
+                                  "b_ret": sum(float(r["net"] or 0) for r in rb) / cap_b if cap_b else 0.0,
+                                  "a_ret": sum(float(r["net"] or 0) for r in ra) / cap_a if cap_a else 0.0,
+                                  "b_n": sum(int(r["n"]) for r in rb), "a_n": sum(int(r["n"]) for r in ra)}
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").debug("cand compare", exc_info=True)
         us = (getattr(self, "engines", {}) or {}).get("US")
         if us is not None and us.mode == "live":
             try:
@@ -526,17 +560,46 @@ class Runner:
         self._extras_cache = (now, out)
         return out
 
-    async def _send_asset_alerts(self) -> None:
-        msgs, self.assets.alerts = self.assets.alerts, []
-        if not msgs or not self.settings.secrets.telegram_bot_token:
+    async def _calibrate_fills(self) -> None:
+        """장이 끝난 시장마다 하루 한 번: 실거래 vs 페이퍼(같은 신호) 체결 차이로 체결 보정을 맞춘다."""
+        from backtest.auto_tune import calibrate_from_paper
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            if e.mode != "live" or m not in self.paper_engines or e._is_market_hours() or e.phase.value != "AFTER":
+                continue
+            day = e.day.isoformat()
+            if e.db.kv_get("paper_calib_day", None, shared=True) == day:
+                continue
+            e.db.kv_set("paper_calib_day", day, shared=True)
+            try:
+                r = calibrate_from_paper(m, e.db, day)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("%s 체결 보정 실패", m, exc_info=True)
+                continue
+            if not r:
+                continue
+            for x in (self.paper_engines.get(m), self.cand_engines.get(m)):   # 페이퍼 체결에 바로 반영
+                if x is not None:
+                    x.s.risk.fill_penalty_ticks = r["penalty_ticks"]
+            if r["pairs_today"] or r["changed"]:
+                e.log("info", f"체결 보정: 오늘 같은 거래 {r['pairs_today']}쌍 · 누적 비교 {r['n']}개 → "
+                              f"페이퍼·리플레이 체결을 {r['penalty_ticks']}틱 불리하게 계산"
+                              + (" (바뀜, 다음 자동 판단부터 반영)" if r["changed"] else ""), "risk")
+
+    async def _tg(self, kind: str, msgs: list[str]) -> None:
+        """텔레그램 한 번 보내기 (연결돼 있을 때만)."""
+        if not msgs or not self.settings.secrets.telegram_bot_token or self.settings.mode not in ("paper", "live"):
             return
         from notify.telegram import Notifier
         n = Notifier(self.settings, self.settings.mode)
         try:
             for m in msgs:
-                await n.send("ASSET", m, 0)
+                await n.send(kind, m, 0)
         finally:
             await n.close()
+
+    async def _send_asset_alerts(self) -> None:
+        msgs, self.assets.alerts = self.assets.alerts, []
+        await self._tg("ASSET", msgs)
 
     async def _session(self, mode: str, secrets: dict) -> str | None:
         """한 모드로 엔진을 띄우고 종료/모드 전환을 기다린다. 전환이면 새 모드를 돌려준다."""
@@ -597,6 +660,8 @@ class Runner:
         await (self._tg or tg).stop()
         self._tg = None
         self.ui.attach({})
+        for m in list(self.cand_engines):
+            await self._stop_cand(m)
         for m in list(self.paper_engines):
             await self._stop_paper(m)
         for e in self.engines.values():
@@ -649,7 +714,7 @@ class Runner:
                 pass
         return n
 
-    async def handle_update(self, apply: bool, refresh: bool = False, now: bool = False) -> dict:
+    async def handle_update(self, apply: bool, refresh: bool = False, now: bool = False, force: bool = False) -> dict:
         u = self.updater
         if not apply:
             if refresh:
@@ -665,7 +730,9 @@ class Runner:
                                "보유가 정리되거나 장이 끝나면 자동으로 설치합니다."}
         self._upd_pending = False
         await u.check()                      # 누르는 순간 다시 확인 (예전 확인 결과로 판단하지 않게)
-        if not u.available:
+        if force and u.latest and u.installable:
+            pass                              # 설치가 깨졌을 때: 같은 버전이라도 다시 설치
+        elif not u.available:
             latest = (u.latest or {}).get("version", "?")
             return {**u.status(), "ok": False,
                     "msg": f"이미 최신 버전입니다 (지금 v{u.current}, 배포된 최신 v{latest})" if not u.error else u.error}
@@ -953,9 +1020,50 @@ class Runner:
         if e is not None:
             await e.stop()
 
+    async def _start_cand(self, m: str) -> Engine | None:
+        """후보 전략 페이퍼: 지금 전략 페이퍼와 같은 시세·같은 가상 금액으로, 전략만 자동 판단 표의 2등으로."""
+        from backtest.auto_tune import challenger
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        ch = challenger(m)
+        if ch is None:
+            return None
+        live = self.engines[m]
+        s = load_settings("paper", market=m, active={"pick": ch["name"], "params": ch["params"], "trade": True})
+        s.ui_port = self.settings.ui_port
+        s.secrets = live.s.secrets
+        s.db_path = str(DATA_DIR / f"daytrade_{m.lower()}_cand.sqlite3")
+        e = Engine(s, md=self._shared, shadow=True, variant="cand")
+        e.peer = live
+        e.others_busy = live.others_busy
+        today = _dt.now(_tz(_td(hours=9))).date().isoformat()
+        if e.db.kv_get("cand_name") != ch["name"]:          # 후보가 바뀌면 그날부터 새로 비교
+            e.db.kv_set("cand_name", ch["name"])
+            e.db.kv_set("cand_since", today)
+        e.cand = {"name": ch["name"], "label": ch["label"], "since": e.db.kv_get("cand_since", today),
+                  "replay_score": ch["score"], "replay_days": ch["days"], "active_label": ch["active_label"],
+                  "active_score": ch["active_score"]}
+        pa = self.paper_engines.get(m)
+        if pa is not None and abs(e.s.risk.capital - pa.s.risk.capital) > 1e-6:
+            e._set_shadow_capital(pa.s.risk.capital)            # 지금 전략 페이퍼와 같은 금액으로 비교
+        ctx = contextvars.copy_context()
+        ctx.run(REQ_PRIO.set, 5)
+        await asyncio.get_running_loop().create_task(e.start(), context=ctx)
+        self.cand_engines[m] = e
+        self.ui.cand = self.cand_engines
+        logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (리플레이 %d일 %+.2f%%, 지금 전략 %s %+.2f%%)", m,
+                                          ch["label"], ch["days"], ch["score"] * 100, ch["active_label"], ch["active_score"] * 100)
+        return e
+
+    async def _stop_cand(self, m: str) -> None:
+        e = self.cand_engines.pop(m, None)
+        self.ui.cand = self.cand_engines
+        if e is not None:
+            await e.stop()
+
     async def _ensure_paper(self) -> None:
         if self._shared is None:
             return
+        from backtest.auto_tune import challenger
         async with self._paper_lock:
             for m, e in list(self.engines.items()):
                 if e.mode == "live" and m not in self.paper_engines:
@@ -963,6 +1071,26 @@ class Runner:
                         await self._start_paper(m)
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("%s 페이퍼를 켜지 못했습니다 (5분 뒤 다시)", m, exc_info=True)
+            for m, e in list(self.engines.items()):
+                if e.mode != "live" or m not in self.paper_engines:
+                    continue
+                c = self.cand_engines.get(m)
+                try:
+                    if c is not None:
+                        pa = self.paper_engines[m]
+                        flat = not c.pf.positions and not c._is_market_hours()
+                        ch = challenger(m)
+                        if flat and ch is not None and ch["name"] != (c.cand or {}).get("name"):
+                            logging.getLogger("main").info("%s 후보 전략이 바뀌어 다시 켭니다: %s → %s", m,
+                                                           (c.cand or {}).get("label"), ch["label"])
+                            await self._stop_cand(m)
+                            c = None
+                        elif not c.pf.positions and abs(c.s.risk.capital - pa.s.risk.capital) > 1e-6:
+                            c._set_shadow_capital(pa.s.risk.capital)
+                    if c is None:
+                        await self._start_cand(m)
+                except Exception:  # noqa: BLE001
+                    logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켜지 못했습니다 (5분 뒤 다시)", m, exc_info=True)
         for c in self._coins():
             if c.paused:                   # 예전 버전에서 꺼 둔 코인 페이퍼도 다시 켠다
                 c.set_paused(False)

@@ -46,7 +46,7 @@
   <div class="bar-left drag-region">
     <button class="mode" id="mode" type="button" title="실행 모드 바꾸기">데모</button>
     <div class="mseg" id="mseg" role="group" aria-label="실거래와 페이퍼 중 보기" hidden>
-      <button type="button" data-v="live" id="msegL">실거래</button><button type="button" data-v="paper" id="msegP">페이퍼</button>
+      <button type="button" data-v="live" id="msegL">실거래</button><button type="button" data-v="paper" id="msegP">페이퍼</button><button type="button" data-v="cand" id="msegC" hidden>후보</button>
     </div>
     <div class="mkt" id="mkt" role="tablist" aria-label="시장 선택"></div>
     <time class="clock" id="clock">--:--:--</time>
@@ -167,7 +167,8 @@
       <div class="chart" id="dashChart"></div><p class="empty" id="dashEmpty" hidden>거래가 쌓이면 전략별 누적 손익이 그려집니다.</p></section>
   </div>
   <section class="panel cmp" id="cmpPanel" aria-label="페이퍼와 실거래 비교">
-    <div class="panel-head"><h2>페이퍼 vs 실거래</h2><span class="muted">같은 종목을 5분 안에 산 거래끼리 맞춰 봅니다 · 최근 20거래일 · 차이가 크면 체결 방식을 고칠 자리</span></div>
+    <div class="panel-head"><h2>페이퍼 비교</h2><span class="muted">위: 후보 전략 vs 지금 전략 (같은 시세 페이퍼) · 아래: 실거래 vs 페이퍼, 같은 종목을 5분 안에 산 거래끼리 · 최근 20거래일</span></div>
+    <div class="cand-sum" id="candSum" hidden title="자동 판단 표에서 지금 전략 다음으로 성적이 좋은 후보를 실시간 시세로 나란히 돌린 페이퍼 성적입니다. 며칠 쌓이면 리플레이보다 믿을 만한 비교가 됩니다."></div>
     <div class="cmp-sum" id="cmpSum"></div>
     <div class="cmp-head"><span>날짜</span><span>시장</span><span>거래 수 (실·페)</span><span>같은 거래</span><span>매수가 차이</span><span>매도가 차이</span><span>수익률 차이</span><span>한쪽만 한 거래</span></div>
     <div class="cmp-rows" id="cmpRows"></div>
@@ -334,6 +335,10 @@
 <div class="upd-toast al-toast" id="alToast" hidden role="status">
   <div><b id="atTitle">자금 배분 제안</b><small id="atNotes"></small></div>
   <button type="button" class="btn arm" id="atGo">보기</button><button type="button" class="btn ghost" id="atLater">닫기</button>
+</div>
+<div class="upd-toast fix-toast" id="fixToast" hidden role="alert">
+  <div><b id="fxTitle">설치에 문제가 있습니다</b><small id="fxNotes"></small></div>
+  <button type="button" class="btn danger" id="fxGo">다시 설치</button><button type="button" class="btn ghost" id="fxLater">닫기</button>
 </div>
 <div class="upd-toast" id="updToast" hidden role="status">
   <div><b id="utTitle">새 버전이 있습니다</b><small id="utNotes"></small></div>

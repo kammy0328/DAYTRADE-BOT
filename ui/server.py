@@ -121,6 +121,7 @@ class UIServer:
         self.on_market_mode = None   # async (market, paper) -> dict (Runner 가 설정)
         self.on_paper = None         # async (market, on|None) -> dict: 실거래 옆 페이퍼 켜기·끄기 (Runner 가 설정)
         self.paper: dict = {}        # 시장 → 실거래 옆에서 따로 도는 페이퍼 엔진 (화면 키는 "KR_P" 처럼)
+        self.cand: dict = {}         # 시장 → 후보 전략 페이퍼 엔진 (화면 키는 "KR_C")
         self.assets = None           # 전체 자산 기록 (Runner 가 설정)
         self.extras = None           # 전체 탭에 붙일 것 (전체 자산·페이퍼 vs 실거래·양도차익): Runner 가 설정
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
@@ -217,7 +218,7 @@ class UIServer:
         if self.on_update is None:
             return web.json_response({"available": False})
         return web.json_response(await self.on_update(req.method == "POST", req.query.get("refresh") == "1",
-                                                      req.query.get("now") == "1"))
+                                                      req.query.get("now") == "1", req.query.get("force") == "1"))
 
     async def market_mode(self, req: web.Request) -> web.Response:
         if not self._auth(req):
@@ -277,6 +278,8 @@ class UIServer:
         k = (m or "").upper()
         if k.endswith("_P"):
             return (self.paper or {}).get(k[:-2])
+        if k.endswith("_C"):
+            return (getattr(self, "cand", None) or {}).get(k[:-2])
         if k in self.engines:
             return self.engines[k]
         return next(iter(self.engines.values()))
@@ -291,6 +294,7 @@ class UIServer:
     def _all_engines(self) -> dict:
         out = dict(self.engines)
         out.update({f"{m}_P": e for m, e in (self.paper or {}).items()})
+        out.update({f"{m}_C": e for m, e in (getattr(self, "cand", None) or {}).items()})
         return out
 
     async def trade_api(self, req: web.Request) -> web.Response:
@@ -329,7 +333,8 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         out = [{"market": m, "label": e.prof.label, "phase": e.phase.value, "open": e._is_market_hours(),
-                "mode": e.mode, "paper_on": m in (self.paper or {})}
+                "mode": e.mode, "paper_on": m in (self.paper or {}), "cand_on": m in (self.cand or {}),
+                "cand_label": ((self.cand or {}).get(m).cand or {}).get("label") if m in (self.cand or {}) else None}
                for m, e in self.engines.items()]
         return web.Response(text=_dumps(out), content_type="application/json")
 

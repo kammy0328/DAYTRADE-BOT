@@ -42,6 +42,7 @@ log = logging.getLogger("engine")
 
 SNAP_EVERY_S = 120      # 수급·호가 기록 주기 (초)
 SNAP_MAX = 20           # 한 번에 기록할 최대 종목 수
+BRIEF_MIN = 10          # 개장 몇 분 전에 브리핑을 보내나
 # 실거래 옆 페이퍼의 기본 가상 운용 금액: 자동 판단 리플레이와 같은 기준 (실거래 금액과 상관없이 따로)
 PAPER_CAPITAL = {"KR": 10_000_000.0, "US": 7_000.0}
 
@@ -54,10 +55,14 @@ def _reason_kind(reason: str) -> str:
     return f"{sym} {'급락' if '급락' in reason else '이평'}"
 
 class Engine:
-    def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None, shadow: bool = False):
+    def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None, shadow: bool = False,
+                 variant: str = "paper"):
         self.s = settings
         # shadow: 실거래 엔진 옆에서 따로 도는 페이퍼 엔진. 시세 연결만 같이 쓰고 주문·자동 판단·알림·장기 모으기는 하지 않는다
+        # variant: "paper" = 지금 전략 페이퍼, "cand" = 후보 전략 페이퍼 (DB·일지를 따로 쓴다)
         self.shadow = bool(shadow)
+        self.variant = variant if self.shadow else ""
+        self.cand: dict | None = None         # 후보 전략 정보 (variant cand)
         if self.shadow:
             settings.mode = "paper"
         self.peer = None                      # shadow 일 때 같은 시장의 실거래 엔진 (환율·주문가능 표시만 빌려 씀)
@@ -120,7 +125,7 @@ class Engine:
 
         # 배선 (토스 클라이언트를 국내·미국 엔진이 공유하면 시장별로 등록)
         if self.shadow:
-            self._tap = f"paper:{self.market}"
+            self._tap = f"{self.variant}:{self.market}"
             self.md.add_follower(self._tap, self.market, on_tick=self._on_tick, on_reconnected=self._on_ws_reconnected)
         elif isinstance(self.md, TossClient):
             self.md.register(self.market, on_tick=self._on_tick, on_reconnected=self._on_ws_reconnected,
@@ -141,8 +146,7 @@ class Engine:
         self.om.on_alert = self._alert
         self.om.on_slippage = self._on_slippage
         from storage.journal import Journal
-        from config.settings import DATA_DIR as _DD
-        self.journal = Journal(_DD / "journal", self.market, self.mode, self.tz,
+        self.journal = Journal(self._journal_dir(), self.market, self.mode, self.tz,
                                enabled=self.mode in ("paper", "live") and isinstance(self.md, TossClient))
         self.om.journal = self.journal
         self._entry_meta: dict[str, dict] = {}
@@ -238,6 +242,10 @@ class Engine:
         self.status_msg = ""
 
     # ------------------------------------------------------------------ 헬퍼
+    def _journal_dir(self):
+        from config.settings import DATA_DIR as _DD
+        return _DD / ("journal" if self.variant in ("", "paper") else f"journal_{self.variant}")
+
     def _is_peak(self) -> bool:
         return self.schedule.is_peak(self.clock.now())
 
@@ -254,7 +262,8 @@ class Engine:
     def log(self, level: str, msg: str, cat: str = "engine") -> None:
         now = self.clock.now()
         if getattr(self, "interactive", True):
-            getattr(log, {"warn": "warning"}.get(level, level), log.info)(("[페이퍼] " + msg) if getattr(self, "shadow", False) else msg)
+            getattr(log, {"warn": "warning"}.get(level, level), log.info)(
+                ({"cand": "[후보] "}.get(getattr(self, "variant", ""), "[페이퍼] ") + msg) if getattr(self, "shadow", False) else msg)
         else:                       # 자동 판단용 리플레이 엔진: 과거 날짜를 돌리는 기록이라 실행 로그(bot.log)를 어지럽히지 않게
             log.debug("[리플레이] %s", msg)
         self.db.log_event(now, level, cat, msg)
@@ -1393,6 +1402,7 @@ class Engine:
                 path = write_day_report(self)
                 if path:
                     self.log("info", "오늘 매매 보고서를 만들었습니다 (기록 칸의 '보고서' 버튼)", "report")
+        self._guard("개장 전 브리핑", lambda: self._maybe_brief(now))
         # 시작 직후·미뤄 둔 자동 판단: 모든 시장이 장외일 때 (10분마다 확인)
         if self.tuner is not None and not self._is_market_hours() and self.clock.monotonic() > self._tune_check_at:
             self._tune_check_at = self.clock.monotonic() + 600
@@ -1405,6 +1415,45 @@ class Engine:
                 self._tuned_day = self.day.isoformat()       # 오늘 장 마감 뒤에 이미 계산함 (재시작해도 다시 안 함)
             else:
                 self._maybe_start_tune("장 마감")
+
+    def _maybe_brief(self, now: datetime) -> None:
+        """개장 10분 전 텔레그램 브리핑 (시장마다 하루 한 번). 화면에서 쓰는 실거래·페이퍼 엔진만."""
+        if self.shadow or not self.interactive or self.mode not in ("paper", "live") or not self.notifier.enabled:
+            return
+        loc = now.astimezone(self.tz)
+        if self.schedule.holiday or loc.weekday() >= 5:
+            return
+        op = datetime.combine(loc.date(), self.schedule.open_t, tzinfo=self.tz)
+        if not (op - timedelta(minutes=BRIEF_MIN) <= loc < op):
+            return
+        day = loc.date().isoformat()
+        if self.db.kv_get("brief_day") == day:
+            return
+        self.db.kv_set("brief_day", day)
+        self.notifier.fire("BRIEF", self.brief_text(), throttle_s=0)
+
+    def brief_text(self) -> str:
+        """개장 전 브리핑: 오늘 전략·운용 금액·시장·감시 후보·재료·지난 거래일 (화면 '지금 하는 일'과 같은 내용을 짧게)."""
+        loc = self.clock.now().astimezone(self.tz)
+        snap = self.snapshot(light=False)
+        story = {it["k"]: it["t"] for it in ((snap.get("sit") or {}).get("story") or [])}
+        tier = self.risk.tier()
+        lines = [f"[{self.prof.label}] 개장 {BRIEF_MIN}분 전 브리핑 {loc.month}/{loc.day} ({'월화수목금토일'[loc.weekday()]})",
+                 f"운용 {fmt_money(self.market, self.risk.capital)} · 최대 {tier['max_positions']}종목 · 자동 매매 "
+                 + ("켜짐" if not self.risk.manual_pause else "꺼짐 (▶ 시작을 눌러야 삽니다)")]
+        if self.risk.slow_reason:
+            lines.append(f"감속: {self.risk.slow_reason}")
+        for k in ("전략", "시장", "감시", "재료", "주의", "다음"):
+            if story.get(k):
+                lines.append(f"{k}: {story[k]}")
+        last = self.db.daily_summary(1)
+        if last:
+            d = last[0]
+            lines.append(f"지난 거래일 {d['day'][5:].replace('-', '/')}: {fmt_money(self.market, d['net'], True)} "
+                         f"({d['trades']}회, 승 {d['wins']})")
+        if self.market == "US" and self.fx_krw:
+            lines.append(f"환율 {self.fx_krw:,.1f}원")
+        return "\n".join(lines)
 
     def _new_day(self, now: datetime) -> None:
         self._persist_state()
@@ -1545,7 +1594,6 @@ class Engine:
 
     def trade_view(self, day: str, symbol: str, entry_time: str) -> dict:
         """지난 거래 다시 보기: 그날 1분봉과 매수·매도 위치, 신호·주문 기록."""
-        from config.settings import DATA_DIR as _DD
         from execution.insights import read_trade
         rows = self.db._query("""SELECT day, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, gross, costs, net, reason
                                  FROM trades WHERE mode=? AND day=? AND symbol=? AND entry_time=? LIMIT 1""",
@@ -1560,7 +1608,7 @@ class Engine:
         except Exception:  # noqa: BLE001
             cached = None
         return {"ok": True, "market": self.market, "currency": self.prof.currency,
-                **read_trade(_DD / "journal", self.market, self.mode, t, cached)}
+                **read_trade(self._journal_dir(), self.market, self.mode, t, cached)}
 
     async def _regime_loop(self) -> None:
         gov_at = 0.0
@@ -2286,6 +2334,7 @@ class Engine:
         conn = self.md.conn
         snap = {
             "mode": self.mode, "market": self.market, "market_label": self.prof.label, "shadow": self.shadow,
+            "variant": self.variant, "cand": self.cand,
             "currency": self.prof.currency, "decimals": self.prof.decimals,
             "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,

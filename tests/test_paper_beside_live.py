@@ -93,3 +93,32 @@ def test_ui_resolves_paper_keys():
     assert u._resolve("KR") is live and u._resolve("kr_p") is paper
     assert u._resolve("US_P") is None
     assert u._all_engines() == {"KR": live, "KR_P": paper}
+
+
+async def test_candidate_paper_uses_own_feed_key_and_journal(settings, data_dir):
+    from engine import Engine
+    shared = TossClient(settings, trading_enabled=True)
+    a = Engine(settings, md=shared, shadow=True)
+    settings2 = type(settings)()
+    settings2.db_path = settings.db_path + ".cand"
+    b = Engine(settings2, md=shared, shadow=True, variant="cand")
+    try:
+        assert {"paper:KR", "cand:KR"} <= set(shared._followers)
+        assert b.journal.base.name == "journal_cand" and a.journal.base.name == "journal"
+        assert b.snapshot(light=True)["variant"] == "cand"
+    finally:
+        for e in (a, b):
+            await e.stop()
+            e.db.close()
+    assert not shared._followers
+
+
+async def test_paper_requests_capped_to_share_of_group_rate():
+    import time
+    from broker.rate_limiter import RateLimiter
+    rl = RateLimiter({"G": 10}, safety=1.0)
+    t0, n = time.monotonic(), 0
+    while time.monotonic() - t0 < 1.0:
+        await rl.acquire("G", 9)              # 페이퍼 조회만
+        n += 1
+    assert n <= 10                             # 40% (4/초) + 처음 몇 개 여유, 실거래 몫(6/초 이상)은 남는다

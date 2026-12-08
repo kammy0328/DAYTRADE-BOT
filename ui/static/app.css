@@ -1157,3 +1157,11 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .trd-ev li span:first-child { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .trd-ev li i { font-style: normal; color: var(--ink-2); }
 #recentTrades li { cursor: pointer; }
+.fix-toast { bottom: 110px; border-color: var(--down) !important; }
+.mseg button[data-v="cand"].on { background: #f2b33d; color: #000; }
+.cand-sum { display: flex; flex-direction: column; gap: 6px; padding: 0 10px 12px; }
+.cand-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.cand-row i { font-style: normal; color: var(--ink-2); }
+.cand-row small { color: var(--ink-3); }
+.cand-row .muted { font-size: 12px; }
+#cmpEmpty { max-width: none; padding: 14px 10px; margin: 0; text-align: left; }
