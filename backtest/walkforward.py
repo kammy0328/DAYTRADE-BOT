@@ -50,7 +50,9 @@ _BASE_CANDIDATES: dict[str, dict] = {
 def candidates(market: str) -> dict[str, dict]:
     morning = [["09:05", "10:15"]] if market == "KR" else [["09:35", "10:45"]]
     extra = ({"mom_staged": {"risk.exit_mode": "staged", "risk.min_stop_atr": 1.0}} if market == "KR"
-             else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0}})
+             else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
+                   # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
+                   "mom_morning": {"strategy.entry_window_end": "11:30"}})
     return {**_BASE_CANDIDATES, **extra,
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning}}
 

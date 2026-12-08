@@ -53,5 +53,5 @@ def build_overview(engines: dict, kimp, fut) -> dict:
         s["all_trades"] = fut.state["trades"]
         pos = s.get("pos")
         rows.append(_paper_row("FUT", "비트코인 선물", s, ("매수 보유" if pos["side"] > 0 else "매도 보유") if pos else "대기 중",
-                               "개인 쏠림 역추세 · 24시간 보유"))
+                               "개인 쏠림 역추세 · 48시간 보유"))
     return {"fx": fx, "rows": rows, "at": time.time()}

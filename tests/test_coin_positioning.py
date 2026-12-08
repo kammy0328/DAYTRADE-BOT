@@ -13,7 +13,7 @@ def test_decide_needs_history_and_fades_the_crowd():
     hist = [1.0 + (i % 100) / 100 for i in range(MIN_H + 100)]          # 1.00 ~ 1.99 고르게
     assert decide(hist[:100], 5.0)[0] == 0                              # 기록 부족
     side, hi, lo = decide(hist, 1.99)
-    assert side == -1 and 1.93 < hi < 1.96                              # 롱 쏠림 → 매도
+    assert side == -1 and 1.95 < hi < 1.99                              # 롱 쏠림 → 매도
     assert decide(hist, 1.01)[0] == 1                                   # 숏 쏠림 → 매수
     assert decide(hist, 1.50)[0] == 0
 
@@ -26,7 +26,7 @@ def seeded(tmp_path):
     return p, t0 + (MIN_H + 200) * H
 
 
-def test_enters_once_per_hour_holds_24h_then_exits(tmp_path):
+def test_enters_once_per_hour_holds_then_exits(tmp_path):
     p, t = seeded(tmp_path)
     p.hours[t] = 2.5                                                    # 개인이 롱에 크게 쏠림
     assert p.on_hour(t, t + H + 5, 50_000.0) == -1
@@ -34,10 +34,10 @@ def test_enters_once_per_hour_holds_24h_then_exits(tmp_path):
     pos = p.state["pos"]
     assert pos["side"] == -1 and pos["px"] == 50_000.0
     p.on_price(t + H + HOLD_S - 60, 49_000.0)
-    assert p.state["pos"] is not None                                   # 24시간 전에는 보유
+    assert p.state["pos"] is not None                                   # 보유 시간이 끝나기 전에는 유지
     p.on_price(t + H + 5 + HOLD_S, 49_000.0)
     tr = p.state["trades"][-1]
-    assert p.state["pos"] is None and tr["why"] == "24시간 경과"
+    assert p.state["pos"] is None and tr["why"] == f"{HOLD_S // 3600}시간 경과"
     assert abs(tr["net_pct"] - (0.02 - COST)) < 1e-9 and tr["net_krw"] > 0
     assert len(PositioningPaper(tmp_path).state["trades"]) == 1         # 다시 켜도 기록 유지
 

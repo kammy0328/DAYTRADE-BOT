@@ -1294,7 +1294,7 @@
     } else {
       ps.textContent = "대기 중"; ps.className = "cp-state";
       $("#fpWhy").textContent = f.error ? f.error : f.status !== "실시간" ? f.status
-        : f.hi != null ? `롱/숏 비율 ${f.ratio.toFixed(2)} · ${f.lo.toFixed(2)} 이하면 매수, ${f.hi.toFixed(2)} 이상이면 매도` : "90일 기록을 모으는 중";
+        : f.hi != null ? `롱/숏 비율 ${f.ratio.toFixed(2)} · ${f.lo.toFixed(2)} 이하면 매수, ${f.hi.toFixed(2)} 이상이면 매도` : "180일 기록을 모으는 중";
     }
     if (f.hi != null && f.ratio != null) {
       const vals = (f.series || []).map((x) => x[1]);

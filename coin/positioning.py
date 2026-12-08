@@ -1,9 +1,10 @@
 """코인: 비트코인 선물 '개인 쏠림 역추세' 페이퍼 매매.
 
 4년(2023~2026) 검증에서 유일하게 남은 방향성 신호:
-  바이낸스 선물의 개인 계좌 롱/숏 비율이 최근 90일 중 상위 5% 로 롱에 쏠리면 매도(숏),
-  하위 5% 로 숏에 쏠리면 매수(롱). 24시간 보유 후 정리. 진입가에서 8% 불리하면 손절.
-  1배 기준 4년 +81% (연 +14~34%, 네 해 모두 +), 최대 낙폭 31%, 한 달에 7~8회.
+  바이낸스 선물의 개인 계좌 롱/숏 비율이 최근 180일 중 상위 2.5% 로 롱에 쏠리면 매도(숏),
+  하위 2.5% 로 숏에 쏠리면 매수(롱). 48시간 보유 후 정리. 진입가에서 8% 불리하면 손절.
+  설정 216가지 비교(2026-12): 기준 기간이 길수록(180일), 보유가 길수록(48~96시간) 수익·낙폭이 모두 나아짐.
+  이전 값(90일·5%·24시간)은 4년 +81%·낙폭 31%, 지금 값은 +115%·낙폭 14% (1배, 네 해 모두 +, 한 달에 2~3회).
 스캘핑이 아니다 (1분봉 스캘핑은 수수료 때문에 전부 손실이었음). 지금은 가상 매매만 한다.
 """
 from __future__ import annotations
@@ -25,10 +26,10 @@ log = logging.getLogger("coin")
 VISION = "https://data.binance.vision/data/futures/um/daily/metrics/BTCUSDT/BTCUSDT-metrics-{d}.zip"
 BN_RATIO = "https://fapi.binance.com/futures/data/globalLongShortAccountRatio"
 OKX_TICKER = "https://www.okx.com/api/v5/market/ticker"
-WIN_H = 24 * 90
+WIN_H = 24 * 180
 MIN_H = WIN_H // 2
-Q = 0.95
-HOLD_S = 24 * 3600
+Q = 0.975
+HOLD_S = 48 * 3600
 STOP = 0.08
 COST = 0.0012             # 왕복: 시장가 0.05% × 2 + 호가 차이
 
@@ -42,7 +43,7 @@ def quantile(sorted_vals: list[float], p: float) -> float:
 
 
 def decide(history: list[float], cur: float) -> tuple[int, float, float]:
-    """(방향, 숏 기준, 롱 기준). history = 지금 시간 이전의 시간별 비율 (최근 90일)."""
+    """(방향, 숏 기준, 롱 기준). history = 지금 시간 이전의 시간별 비율 (최근 180일)."""
     h = [v for v in history[-WIN_H:] if v == v]
     if len(h) < MIN_H or cur != cur:
         return 0, float("nan"), float("nan")
@@ -125,7 +126,7 @@ class PositioningPaper:
         return True
 
     async def bootstrap(self) -> None:
-        """최근 90일 비율: 바이낸스 공개 기록 파일(하루 단위)에서. 한 번 받은 날은 저장해 두고 다시 받지 않는다."""
+        """최근 180일 비율: 바이낸스 공개 기록 파일(하루 단위)에서. 한 번 받은 날은 저장해 두고 다시 받지 않는다."""
         self._last_in_hour = {h: h + 3599 for h in self.hours}      # 저장된 시간은 완성된 값
         today = datetime.now(timezone.utc).date()
         need = []
@@ -172,7 +173,7 @@ class PositioningPaper:
         if adverse >= STOP:
             self._close(ts, pos["px"] * (1 - STOP * pos["side"]), "손절")
         elif ts - pos["t"] >= HOLD_S:
-            self._close(ts, px, "24시간 경과")
+            self._close(ts, px, f"{HOLD_S // 3600}시간 경과")
 
     def _close(self, ts: float, px: float, why: str) -> None:
         pos = self.state["pos"]

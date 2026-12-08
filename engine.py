@@ -282,9 +282,16 @@ class Engine:
             self.log("info", f"자동 판단 시작 ({reason}): 후보 전략을 최근 거래일로 다시 비교합니다")
             try:
                 res = await self.tuner.run()
+            except asyncio.CancelledError:
+                raise
             except Exception as e:  # noqa: BLE001 — 실패해도 매매는 기존 설정으로 계속
-                self.tuner.status = f"자동 판단 실패: {e}. 기존 전략을 유지합니다"
+                if self._stopping:              # 종료·모드 전환 중이면 조용히 끝낸다 (DB 가 이미 닫혔을 수 있음)
+                    return
+                self.tuner.status = f"자동 판단 실패: {e!r}. 기존 전략을 유지합니다"
                 self.log("warn", self.tuner.status)
+                self._tune_wait = reason        # 10분 뒤 확인 때 다시 시도
+                return
+            if self._stopping:
                 return
             self.log("info", self.tuner.status)
             self.journal.write(self.clock.now(), "auto", **res)
@@ -338,6 +345,8 @@ class Engine:
         if self._stopping:
             return
         self._stopping = True
+        if self._tune_task and not self._tune_task.done():
+            self._tune_task.cancel()            # 자동 판단 계산 중이면 중단 (닫힌 연결·DB 를 건드리지 않게)
         self.log("info", "종료 중: 진입 주문 취소, 상태 저장")
         try:
             await asyncio.wait_for(self.om.cancel_all(Purpose.ENTRY, "프로그램 종료"), 5)
