@@ -1269,6 +1269,7 @@
     $("#tgToken").placeholder = r.token ? `저장된 토큰 ${r.token} (바꿀 때만 입력)` : "123456789:ABC...";
     $("#tgChat").placeholder = r.chat ? `저장됨 ${r.chat}` : "";
     $("#tgTest").hidden = !r.enabled;
+    $("#tgPw").closest(".set-row").hidden = !r.pw;               // 시작 암호는 Windows 암호화를 못 쓰는 PC 에서만
     if (!$("#tgHint").textContent) tgSay(r.enabled ? (r.mode === "demo" ? "데모 모드에서는 알림을 보내지 않습니다 (페이퍼·실거래에서 발송)" : "") : "");
   }
   $("#tgFind").addEventListener("click", async () => {
@@ -1277,7 +1278,7 @@
     b.disabled = false;
     if (!r.ok) return tgSay(r.msg, true);
     $("#tgChat").value = r.chats[0].id;
-    tgSay(r.chats.length > 1 ? `대화방 ${r.chats.length}개: ${r.chats.map((c) => `${c.name || "이름 없음"} ${c.id}`).join(", ")} · 첫 번째를 넣었습니다` : `${r.chats[0].name || "대화방"} (${r.chats[0].id}) 을 찾았습니다. 시작 암호를 넣고 저장하세요`);
+    tgSay(r.chats.length > 1 ? `대화방 ${r.chats.length}개: ${r.chats.map((c) => `${c.name || "이름 없음"} ${c.id}`).join(", ")} · 첫 번째를 넣었습니다` : `${r.chats[0].name || "대화방"} (${r.chats[0].id}) 을 찾았습니다. 저장을 누르세요`);
   });
   $("#tgSave").addEventListener("click", async () => {
     const b = $("#tgSave"); b.disabled = true; tgSay("연결 메시지를 보내는 중…");
@@ -1301,6 +1302,7 @@
     const ph = (el, v, d) => { $(el).placeholder = v ? `저장됨 ${v} (바꿀 때만 입력)` : d; };
     ph("#aiAnth", k.anthropic, "sk-ant-..."); ph("#aiDart", k.dart, "국내 공시 (40자)"); ph("#aiNid", k.naver_id, "국내 뉴스"); ph("#aiNsec", k.naver_secret, "");
     $("#aiSec2").value = r.sec_email || ""; $("#aiBudget").value = r.budget;
+    $("#aiPw").closest(".set-row").hidden = !r.pw;
     $("#aiMat").checked = !!r.materials; $("#aiCand").checked = !!r.candidates;
     const u = r.usage || {};
     $("#aiUsage").textContent = `오늘 ${u.calls || 0}번 · $${(u.usd || 0).toFixed(3)}`;
@@ -2741,6 +2743,11 @@
     await new Promise((resolve) => {
       if (st.state === "setup") {
         const f = $("#setupForm"); f.hidden = false;
+        if (!st.pw) {                                      // 시작 암호 없음: 키는 Windows 암호화로 이 PC·이 사용자만 열 수 있게
+          f.querySelectorAll("[name=password], [name=password2]").forEach((x) => { x.required = false; x.closest("label").hidden = true; });
+          $("#setupNote").textContent = "API 키는 Windows 암호화로 이 PC 의 이 사용자 계정에서만 열 수 있게 저장합니다. 시작 암호는 없습니다.";
+          $("#setupBtn").textContent = "저장하고 시작";
+        }
         if (st.env_keys && st.env_keys.length) {
           const n = $("#envNote"); n.hidden = false;
           n.textContent = `.env 에 있는 키(${st.env_keys.join(", ")})를 암호화해 옮기고 .env 에서는 지웁니다. 아래 칸은 비워 둬도 됩니다.`;
@@ -2750,7 +2757,7 @@
           e.preventDefault();
           const fd = Object.fromEntries(new FormData(f).entries());
           const { password, password2, ...fields } = fd;
-          $("#setupBtn").disabled = true; $("#setupMsg").textContent = "암호화하는 중…";
+          $("#setupBtn").disabled = true; $("#setupMsg").textContent = "저장하는 중…";
           const r = await postJSON("/api/auth/setup", { password, password2, fields });
           $("#setupBtn").disabled = false;
           if (r.ok) { f.hidden = true; resolve(); }
@@ -2758,6 +2765,7 @@
         });
       } else {
         const f = $("#unlockForm"); f.hidden = false;
+        if (st.migrate) $("#unlockNote").textContent = "마지막으로 한 번만 시작 암호를 넣으세요. 이후로는 암호 없이 바로 켜집니다";
         if (st.lock_s > 0) $("#unlockMsg").textContent = `암호를 여러 번 틀려 잠겼습니다. ${st.lock_s}초 후 다시 시도하세요`;
         setTimeout(() => $("#unlockPw").focus(), 50);
         // 암호 길이만큼 입력하면 엔터 없이 바로 확인

@@ -321,7 +321,7 @@ def notify_already_running() -> None:
 
 def migrate_legacy_data() -> None:
     """예전 버전은 exe 옆 data 폴더와 .env 에 저장했다. 사용자 폴더에 키가 없으면 한 번 옮겨 온다."""
-    if not getattr(sys, "frozen", False) or (DATA_DIR / "vault.bin").exists():
+    if not getattr(sys, "frozen", False) or (DATA_DIR / "vault.bin").exists() or (DATA_DIR / "keys.bin").exists():
         return
     import shutil
     for old in (APP_DIR, APP_DIR.parent):
@@ -379,7 +379,8 @@ class Runner:
     async def _main(self) -> None:
         mode = self.settings.mode
         # 1) 잠금 화면부터 띄운다: 시작 암호를 맞혀야 키를 복호화하고 엔진을 만든다
-        gate = Gate(Vault(DATA_DIR), ENV_PATH, mode)
+        from core.keystore import KeyStore
+        gate = Gate(Vault(DATA_DIR), ENV_PATH, mode, KeyStore(DATA_DIR))
         self.ui = UIServer(None, port=self.settings.ui_port, gate=gate)
         self.ui.on_window = self.window_control
         await self.ui.start()
@@ -1231,7 +1232,8 @@ class Runner:
             return {"ok": True, "keys": {"anthropic": mask(sec.anthropic_api_key), "dart": mask(sec.dart_api_key),
                                          "naver_id": mask(sec.naver_client_id), "naver_secret": mask(sec.naver_client_secret)},
                     "materials": it.materials, "candidates": it.candidates, "budget": it.budget_usd, "sec_email": it.sec_email,
-                    "usage": usage, "markets": per, "mode": self.settings.mode}
+                    "usage": usage, "markets": per, "mode": self.settings.mode,
+                    "pw": bool(getattr(getattr(self, "_gate", None), "needs_password", False))}
         if act == "test":
             out = {}
             for m, e in engines.items():
@@ -1274,16 +1276,12 @@ class Runner:
             if any(len(v) < 8 or len(v) > 300 or re.search(r"\s", v) for v in keys.values()):
                 return {"ok": False, "msg": "키 형식이 이상합니다 (공백 없이 그대로 붙여 넣으세요)"}
             gate = getattr(self, "_gate", None)
-            if gate is None or gate.vault is None or not gate.vault.exists():
-                return {"ok": False, "msg": "금고가 없어 저장할 수 없습니다 (처음 설정을 먼저 마치세요)"}
-            from core.vault import VaultError
-            pw = str(body.get("password") or "")
-            loop = asyncio.get_running_loop()
-            try:
-                await loop.run_in_executor(None, gate.vault.unlock, pw)
-                await loop.run_in_executor(None, gate.vault.change, pw, pw, keys)
-            except VaultError as ex:
-                return {"ok": False, "msg": f"시작 암호 확인 실패: {ex}"}
+            if gate is None:
+                return {"ok": False, "msg": "키 보관함이 없어 저장할 수 없습니다"}
+            # 12-09: 예전 금고는 AI 키를 저장 목록에 없다고 버려서, 다시 켜면 Claude 키가 사라졌다
+            r = await gate.save_keys(keys, str(body.get("password") or ""))
+            if not r["ok"]:
+                return r
             REDACT.add(list(keys.values()))
             self._secrets.update(keys)
             for st in [self.settings, *self.settings_by_market.values()]:
@@ -1311,7 +1309,8 @@ class Runner:
         if act == "status":
             return {"ok": True, "enabled": bool(sec.telegram_bot_token and sec.telegram_chat_id),
                     "token": ts.mask(sec.telegram_bot_token), "chat": ts.mask(sec.telegram_chat_id),
-                    "daily": bool(self.settings.notify.daily_report), "mode": self.settings.mode}
+                    "daily": bool(self.settings.notify.daily_report), "mode": self.settings.mode,
+                    "pw": bool(getattr(getattr(self, "_gate", None), "needs_password", False))}
         if act == "find":
             token = str(body.get("token") or "").strip() or sec.telegram_bot_token
             return await ts.find_chats(token)
@@ -1329,21 +1328,20 @@ class Runner:
         if not re.fullmatch(r"-?\d{3,20}", chat or ""):
             return {"ok": False, "msg": "chat id 는 숫자입니다. 'chat id 찾기'를 눌러 채우세요"}
         gate = getattr(self, "_gate", None)
-        if gate is None or gate.vault is None or not gate.vault.exists():
-            return {"ok": False, "msg": "금고가 없어 저장할 수 없습니다 (처음 설정을 먼저 마치세요)"}
-        from core.vault import VaultError
-        loop = asyncio.get_running_loop()
-        try:
-            await loop.run_in_executor(None, gate.vault.unlock, pw)          # 시작 암호 확인 (틀리면 잠금 카운트)
-        except VaultError as e:
-            return {"ok": False, "msg": f"시작 암호 확인 실패: {e}"}
+        if gate is None:
+            return {"ok": False, "msg": "키 보관함이 없어 저장할 수 없습니다"}
+        if gate.needs_password:                               # Windows 암호화를 못 쓰는 PC 만: 먼저 암호 확인
+            from core.vault import VaultError
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, gate.vault.unlock, pw)
+            except VaultError as e:
+                return {"ok": False, "msg": f"시작 암호 확인 실패: {e}"}
         sent = await ts.send_test(token, chat, "[단타봇] 텔레그램 알림을 연결했습니다. 체결·정지·하루 요약이 이 대화방으로 옵니다")
         if not sent["ok"]:
             return sent
-        try:
-            await loop.run_in_executor(None, gate.vault.change, pw, pw, {"telegram_bot_token": token, "telegram_chat_id": chat})
-        except VaultError as e:
-            return {"ok": False, "msg": f"저장 실패: {e}"}
+        r = await gate.save_keys({"telegram_bot_token": token, "telegram_chat_id": chat}, pw)
+        if not r["ok"]:
+            return {"ok": False, "msg": f"저장 실패: {r['msg']}"}
         self._secrets.update(telegram_bot_token=token, telegram_chat_id=chat)
         for s in self.settings_by_market.values():
             s.secrets.telegram_bot_token, s.secrets.telegram_chat_id = token, chat

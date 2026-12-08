@@ -47,46 +47,89 @@ async def _no_cache(req: web.Request, handler):
 
 
 class Gate:
-    """시작 암호 잠금. 잠금 해제 전에는 엔진을 만들지 않고, API 는 423 을 돌려준다."""
+    """키 보관 문지기. 예전에는 시작 암호 잠금이었고, 지금은 암호 없이 Windows 암호화(keys.bin)로 연다.
 
-    def __init__(self, vault=None, env_path: Path | None = None, mode: str = "demo"):
+    - keys.bin 이 있으면 바로 연다 (잠금 화면 없음)
+    - 예전 금고(vault.bin)만 있으면 마지막으로 한 번 암호를 받아 keys.bin 으로 옮기고 금고를 지운다
+    - 둘 다 없으면 처음 설정 (키만 입력, 암호 없음)
+    이 PC 에서 Windows 암호화를 쓸 수 없으면 예전처럼 시작 암호로 동작한다."""
+
+    def __init__(self, vault=None, env_path: Path | None = None, mode: str = "demo", store=None):
         self.vault = vault
         self.env_path = env_path
         self.mode = mode
-        self.secrets: dict | None = None if vault is not None else {}
+        self.store = store if (store is not None and store.available()) else None
+        self.error = ""
+        self.secrets: dict | None = None if (vault is not None or self.store is not None) else {}
         self._evt = asyncio.Event()
-        if vault is None:
+        if self.secrets is not None:
             self._evt.set()
+        elif self.store is not None and self.store.exists():
+            try:
+                self.secrets = self.store.load()
+                self._evt.set()
+            except Exception as e:  # noqa: BLE001
+                self.error = str(e)
 
     @property
     def unlocked(self) -> bool:
         return self.secrets is not None
 
+    @property
+    def needs_password(self) -> bool:
+        """키를 바꿀 때 암호가 필요한지 (Windows 암호화를 못 쓰는 PC 만)."""
+        return self.store is None and self.vault is not None
+
     def status(self) -> dict:
         if self.unlocked:
-            return {"state": "unlocked"}
+            return {"state": "unlocked", "pw": self.needs_password}
         from core.vault import env_secrets
         env = env_secrets(self.env_path) if self.env_path else {}
-        return {"state": "locked" if self.vault.exists() else "setup", "mode": self.mode,
-                "lock_s": round(self.vault.locked_for()), "fails": self.vault.failures(),
-                "pw_len": self.vault.pw_len(),
+        has_vault = self.vault is not None and self.vault.exists()
+        return {"state": "locked" if has_vault else "setup", "mode": self.mode,
+                "migrate": has_vault and self.store is not None, "pw": self.store is None,
+                "lock_s": round(self.vault.locked_for()) if self.vault else 0, "fails": self.vault.failures() if self.vault else 0,
+                "pw_len": self.vault.pw_len() if self.vault else 0, "error": self.error,
                 "env_keys": sorted(env)}
 
     async def wait(self) -> dict:
         await self._evt.wait()
         return self.secrets or {}
 
+    async def save_keys(self, keys: dict, password: str = "") -> dict:
+        """설정 화면에서 키 저장 (텔레그램·AI). Windows 암호화를 쓰면 암호 없이."""
+        loop = asyncio.get_running_loop()
+        if self.store is not None:
+            try:
+                await loop.run_in_executor(None, self.store.save, keys)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "msg": f"키 저장 실패: {e}"}
+            return {"ok": True}
+        if self.vault is None or not self.vault.exists():
+            return {"ok": False, "msg": "키 보관함이 없어 저장할 수 없습니다 (처음 설정을 먼저 마치세요)"}
+        from core.vault import VaultError
+        try:
+            await loop.run_in_executor(None, self.vault.change, password, password, keys)
+        except VaultError as e:
+            return {"ok": False, "msg": f"시작 암호 확인 실패: {e}"}
+        return {"ok": True}
+
     async def setup(self, password: str, fields: dict) -> dict:
-        from core.vault import FIELDS, env_secrets, scrub_env
-        if self.vault.exists():
-            return {"ok": False, "msg": "이미 암호가 설정돼 있습니다"}
+        from core.keystore import KEYS
+        from core.vault import env_secrets, scrub_env
+        if self.vault is not None and self.vault.exists():
+            return {"ok": False, "msg": "이미 키가 저장돼 있습니다"}
         data = env_secrets(self.env_path) if self.env_path else {}
-        data.update({k: str(v).strip() for k, v in fields.items() if k in FIELDS and str(v or "").strip()})
+        data.update({k: str(v).strip() for k, v in fields.items() if k in KEYS and str(v or "").strip()})
         if self.mode in ("paper", "live") and not (data.get("client_id") and data.get("client_secret")):
             return {"ok": False, "msg": "토스 Client ID 와 Client Secret 을 입력하세요"}
+        loop = asyncio.get_running_loop()
         try:
-            await asyncio.get_running_loop().run_in_executor(None, self.vault.create, password, data)
-        except Exception as e:
+            if self.store is not None:
+                await loop.run_in_executor(None, lambda: self.store.save(data, replace=True))
+            else:
+                await loop.run_in_executor(None, self.vault.create, password, data)
+        except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": str(e)}
         scrubbed = scrub_env(self.env_path) if self.env_path else 0
         self.secrets = data
@@ -102,6 +145,13 @@ class Gate:
                     "lock_s": int(e.seconds)}
         except VaultError as e:
             return {"ok": False, "msg": str(e), "fails": self.vault.failures(), "lock_s": round(self.vault.locked_for())}
+        if self.store is not None:                       # 마지막 암호 입력: 키를 Windows 암호화로 옮기고 금고는 지운다
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, lambda: self.store.save(data, replace=True))
+                from core.keystore import retire_vault
+                retire_vault(self.vault.path.parent)
+            except Exception as e:  # noqa: BLE001
+                self.error = f"키 옮기기 실패, 이번엔 암호로 계속합니다: {e}"
         self.secrets = data
         self._evt.set()
         return {"ok": True}
@@ -264,7 +314,7 @@ class UIServer:
             return web.Response(status=403)
         body = await req.json()
         pw, pw2 = str(body.get("password", "")), str(body.get("password2", ""))
-        if pw != pw2:
+        if self.gate.store is None and pw != pw2:            # 암호는 Windows 암호화를 못 쓰는 PC 에서만
             return web.json_response({"ok": False, "msg": "두 암호가 다릅니다"})
         return web.json_response(await self.gate.setup(pw, body.get("fields") or {}))
 

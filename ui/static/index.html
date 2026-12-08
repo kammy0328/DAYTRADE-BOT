@@ -18,14 +18,14 @@
   <div class="lock-drag drag-region" aria-hidden="true"></div>
   <form class="lock-card" id="unlockForm" hidden autocomplete="off">
     <h1>단타봇</h1>
-    <p class="muted">시작 암호를 입력하세요</p>
+    <p class="muted" id="unlockNote">시작 암호를 입력하세요</p>
     <input type="password" id="unlockPw" class="pin" inputmode="numeric" autocomplete="current-password" aria-label="시작 암호" autofocus>
     <p class="lock-msg" id="unlockMsg" role="alert"></p>
     <button class="btn arm wide" id="unlockBtn">잠금 해제</button>
   </form>
   <form class="lock-card setup" id="setupForm" hidden autocomplete="off">
     <h1>처음 설정</h1>
-    <p class="muted">API 키는 이 암호로 암호화해 이 PC 에만 저장합니다. 화면이나 파일에 다시 평문으로 보이지 않습니다.</p>
+    <p class="muted" id="setupNote">API 키는 이 암호로 암호화해 이 PC 에만 저장합니다. 화면이나 파일에 다시 평문으로 보이지 않습니다.</p>
     <label>시작 암호<input type="password" name="password" autocomplete="new-password" required></label>
     <label>암호 확인<input type="password" name="password2" autocomplete="new-password" required></label>
     <div class="env-note" id="envNote" hidden></div>
@@ -455,7 +455,7 @@
   <form id="updForm">
     <h3 id="updTitle">업데이트</h3>
     <p class="upd-notes" id="updNotes" hidden></p>
-    <p>설치하면 프로그램이 1~2분 꺼졌다가 다시 켜지고 시작 암호를 다시 입력해야 합니다. 설정·기록·키는 그대로 남고, 보유 종목과 자동매매 켜짐 상태도 이어집니다.</p>
+    <p>설치하면 프로그램이 1~2분 꺼졌다가 다시 켜집니다. 설정·기록·키는 그대로 남고, 보유 종목과 자동매매 켜짐 상태도 이어집니다.</p>
     <p class="lock-msg" id="updMsg" role="alert"></p>
     <menu><button type="button" class="btn ghost" id="updCancel">나중에</button><button type="submit" class="btn arm" id="updOk">지금 업데이트</button></menu>
   </form>
@@ -487,11 +487,11 @@
     <h3>설정</h3>
     <section class="set-sec" id="tgSec">
       <h4>텔레그램 알림 <span class="sv-badge" id="tgBadge">확인 중</span></h4>
-      <p>체결·정지·손실 한도·하루 요약(평일 16:10)·자금 배분 제안을 휴대폰으로 받습니다. 토큰은 시작 암호로 잠긴 금고에만 저장되고 화면에 다시 보이지 않습니다.</p>
+      <p>체결·정지·손실 한도·하루 요약(평일 16:10)·자금 배분 제안을 휴대폰으로 받습니다. 토큰은 Windows 암호화로 이 PC 에만 저장되고 화면에 다시 보이지 않습니다.</p>
       <ol class="tg-steps">
         <li>텔레그램에서 <b>@BotFather</b> 에게 <code>/newbot</code> 을 보내 봇을 만들고 받은 토큰을 아래에 붙여 넣기</li>
         <li>방금 만든 봇에게 아무 말이나 한 번 보내기</li>
-        <li><b>chat id 찾기</b> → 시작 암호 입력 → <b>저장</b> (연결 메시지가 바로 옵니다)</li>
+        <li><b>chat id 찾기</b> → <b>저장</b> (연결 메시지가 바로 옵니다)</li>
       </ol>
       <label class="set-row"><span>봇 토큰</span><input id="tgToken" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:ABC..."></label>
       <label class="set-row"><span>chat id</span><span class="tg-chat"><input id="tgChat" inputmode="numeric" autocomplete="off" spellcheck="false"><button type="button" class="btn ghost" id="tgFind">chat id 찾기</button></span></label>
@@ -501,7 +501,7 @@
     </section>
     <section class="set-sec" id="aiSec">
       <h4>AI · 재료 <span class="sv-badge" id="aiBadge">확인 중</span></h4>
-      <p>감시 종목의 뉴스·공시를 모아 Claude 가 호재·악재를 판단해 보여 주고 기록합니다 (아직 매매 판단에는 쓰지 않음). 장 마감 뒤에는 Claude 가 전략 후보를 제안하고, 리플레이 검증을 통과할 때만 쓰입니다. 손절·손실 한도·주문은 AI 가 바꿀 수 없습니다. 키는 시작 암호로 잠긴 금고에만 저장됩니다.</p>
+      <p>감시 종목의 뉴스·공시를 모아 Claude 가 호재·악재를 판단해 보여 주고 기록합니다 (아직 매매 판단에는 쓰지 않음). 장 마감 뒤에는 Claude 가 전략 후보를 제안하고, 리플레이 검증을 통과할 때만 쓰입니다. 손절·손실 한도·주문은 AI 가 바꿀 수 없습니다. 키는 Windows 암호화로 이 PC 에만 저장됩니다.</p>
       <label class="set-row"><span>Claude API 키</span><input id="aiAnth" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..."></label>
       <label class="set-row"><span>DART 인증키</span><input id="aiDart" type="password" autocomplete="off" spellcheck="false" placeholder="국내 공시 (40자)"></label>
       <label class="set-row"><span>네이버 Client ID</span><input id="aiNid" type="password" autocomplete="off" spellcheck="false" placeholder="국내 뉴스"></label>
