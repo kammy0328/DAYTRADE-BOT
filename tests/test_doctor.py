@@ -44,5 +44,5 @@ def test_compare_today_lane_bumps_penalty(tmp_path, monkeypatch):
     reps = [t.compare_today(d, "pn_base", -0.002, 2, {}, live=False) for d in days]
     assert [r.get("lane_bump") for r in reps].count(1) == 1 and reps[7]["lane_bump"] == 1   # 8번째에 한 번만
     assert t.penalty_ticks() == 1
-    cal = json.loads((tmp_path / "exec_calib_kr_penny.json").read_text())
+    cal = json.loads((tmp_path / "exec_calib_kr_penny.json").read_text(encoding="utf-8"))
     assert cal["lane_bump_day"] == days[7] and reps[-1]["doctor"]["verdict"] == "체결 차이"

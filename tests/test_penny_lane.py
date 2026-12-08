@@ -41,7 +41,7 @@ def test_penny_active_params_file_is_separate(data_dir):
     from datetime import datetime
     from config.settings import load_settings
     (data_dir / "active_params_kr_penny.json").write_text(json.dumps(
-        {"generated_at": datetime.now().isoformat(), "pick": "pn_wide", "params": {"risk.stop_loss_pct": 0.035}}))
+        {"generated_at": datetime.now().isoformat(), "pick": "pn_wide", "params": {"risk.stop_loss_pct": 0.035}}), encoding="utf-8")
     s = load_settings("paper", market="KR", lane="penny")
     assert s.wf_pick == "pn_wide" and s.risk.stop_loss_pct == 0.035
     assert s.scanner.max_price == 999                          # 탭 기본값은 그대로
@@ -83,11 +83,11 @@ def test_decide_lane_proven_and_paper_only(data_dir):
     bad = [-0.002] * 22
     res = t.decide_lane(_mat(keys, {"pn_base": bad, "pn_wide": good}))
     assert res["pick"] == "pn_wide" and res["proven"]
-    body = json.loads((data_dir / "active_params_kr_penny.json").read_text())
+    body = json.loads((data_dir / "active_params_kr_penny.json").read_text(encoding="utf-8"))
     assert body["proven"] is True and body["params"]["risk.stop_loss_pct"] == 0.035
     res = t.decide_lane(_mat(keys, {"pn_base": bad, "pn_tight": [-0.001] * 22}))
     assert res["pick"] == "pn_tight" and not res["proven"] and res["trade"]     # 가상 매매는 계속 (기록 쌓기)
-    assert json.loads((data_dir / "active_params_kr_penny.json").read_text())["proven"] is False
+    assert json.loads((data_dir / "active_params_kr_penny.json").read_text(encoding="utf-8"))["proven"] is False
     res = t.decide_lane(_mat(keys[:3], {"pn_wide": good[:3]}))
     assert res["pick"] == "pn_base" and not res["proven"]                        # 3일뿐 → 기본 후보
 
@@ -275,11 +275,11 @@ async def test_penny_lanes_manager_promotes_when_rules_pass(settings, data_dir, 
     lanes.lane("KR")["run_days"] = [f"2026-11-{d:02d}" for d in range(1, 21)]
     await lanes.ensure()
     assert started == [False]                                             # 처음엔 가상 매매
-    (data_dir / "active_params_kr_penny.json").write_text(json.dumps({"proven": True}))
+    (data_dir / "active_params_kr_penny.json").write_text(json.dumps({"proven": True}), encoding="utf-8")
     await lanes.ensure()
     assert lanes.lane("KR")["mode"] == "live" and started == [False, True], lanes.lane("KR")["why"]
     assert lanes.view("KR")["mode"] == "live"
-    assert json.loads((data_dir / "lane_penny.json").read_text())["KR"]["mode"] == "live"
+    assert json.loads((data_dir / "lane_penny.json").read_text(encoding="utf-8"))["KR"]["mode"] == "live"
     runner._shared.trading_enabled = False                                # 메인이 가상으로 바뀌면 다음 점검에서 내린다
     lanes.lane("KR")["checked"] = ""
     await lanes.ensure()
