@@ -1165,3 +1165,37 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .cand-row small { color: var(--ink-3); }
 .cand-row .muted { font-size: 12px; }
 #cmpEmpty { max-width: none; padding: 14px 10px; margin: 0; text-align: left; }
+
+/* 주간 AI 진단 · 손절 뒤 · 시간대 · 자동 제외 · 경제 일정 */
+.rv { border-bottom: 1px solid var(--line); }
+.rv .panel-head .btn { margin-left: auto; }
+.rv-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; padding: 0 10px 8px; }
+.rv-m h3 { margin: 0 0 6px; font-size: 13px; }
+.rv-m p { margin: 0 0 8px; font-size: 13px; line-height: 1.55; }
+.rv-m ul { margin: 0 0 8px; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); line-height: 1.55; }
+.rv-m .rv-c { font-size: 12.5px; padding: 6px 8px; border-radius: 8px; background: var(--raise-2); margin-bottom: 4px; }
+.rv-m .rv-c code { font-size: 11.5px; color: var(--ink-3); }
+.dash-ins { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
+.dash-ins > .panel { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 0; }
+.st-sum { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 0 10px 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.st-sum b { margin-left: 4px; }
+.st-sum .hint { flex-basis: 100%; color: var(--ink-2); font-size: 12.5px; }
+.st-list, .ab-list, .ev-list { list-style: none; margin: 0; padding: 0 10px 10px; font-size: 12.5px; max-height: 220px; overflow: auto; }
+.st-list li, .ab-list li, .ev-list li { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.04); font-variant-numeric: tabular-nums; }
+.st-list li span:first-child, .ev-list li span:first-child { color: var(--ink-3); min-width: 74px; }
+.ab-list li .btn { margin-left: auto; padding: 2px 10px; font-size: 12px; }
+.ab-list li small, .st-list li small { color: var(--ink-3); }
+.seg-mini { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--raise-2); }
+.seg-mini button { font: inherit; font-size: 11.5px; border: 0; background: transparent; color: var(--ink-3); padding: 2px 9px; border-radius: 6px; cursor: pointer; }
+.seg-mini button.on { background: #ececec; color: #000; }
+.tt-head, .tt-row { display: grid; grid-template-columns: 60px 1fr 1fr; gap: 10px; padding: 5px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.tt-head { color: var(--ink-3); font-size: 11.5px; border-bottom: 1px solid var(--line); }
+.tt-rows { max-height: 240px; overflow: auto; }
+.tt-row span:not(:first-child) { display: flex; gap: 8px; }
+.tt-row i { font-style: normal; display: inline-block; height: 6px; border-radius: 3px; align-self: center; }
+.tt-note { font-size: 11px; padding: 4px 10px 10px; margin: 0; }
+@media (max-width: 1100px) { .dash-ins { grid-template-columns: 1fr; } }
+/* 전체 탭: 칸이 많아져 한 화면에 맞추지 않고 위아래로 스크롤 (각 칸은 제 높이) */
+.dash { display: block; overflow-y: auto; }
+.dash .dash-mid { height: 440px; }
+.dash .panel.rv, .dash .panel.cmp, .dash .dash-ins > .panel { overflow: visible; }

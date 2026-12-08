@@ -166,3 +166,111 @@ def read_trade(journal_dir: Path, market: str, mode: str, trade: dict, cached_ba
             near.append({"t": r["t"], "k": k, **{x: r.get(x) for x in ("why", "block", "reason", "px", "purpose", "qty", "ticks", "otype")
                                                    if r.get(x) is not None}})
     return {"trade": trade, "bars": bars_l, "src": src if bars_l else None, "mfe": mfe, "mae": mae, "events": near[-30:]}
+
+
+# ---------------------------------------------------------------------- 손절 사후 분석
+STOP_REASONS = ("STOP_LOSS", "CATASTROPHE")
+AFTER_MIN = 60                  # 손절 뒤 이만큼(분) 가격을 본다
+
+
+def stop_followup_day(rows: list[dict], journal_file: Path) -> list[dict]:
+    """그날 손절한 거래마다 손절 뒤 60분 가격: 매수가를 다시 넘었나, 더 떨어졌나 (일지의 1분봉으로)."""
+    stops = [r for r in rows if r.get("reason") in STOP_REASONS]
+    if not stops:
+        return []
+    want = {r["symbol"] for r in stops}
+    bars: dict[str, list] = {}
+    for r in _journal(journal_file):
+        if r.get("k") == "bar" and r.get("s") in want and r.get("ts"):
+            t = _t(r["ts"])
+            if t is not None:
+                bars.setdefault(r["s"], []).append((t, float(r["h"]), float(r["l"]), float(r["c"])))
+    out = []
+    for r in stops:
+        tx, ep, xp = _t(r.get("exit_time")), float(r.get("entry_price") or 0), float(r.get("exit_price") or 0)
+        after = [b for b in bars.get(r["symbol"], []) if tx is not None and tx <= b[0] < tx + AFTER_MIN * 60]   # 손절 다음 봉부터
+        if not after or not ep or not xp:
+            continue
+        hi, lo = max(b[1] for b in after), min(b[2] for b in after)
+        back = next((b[0] for b in sorted(after) if b[1] >= ep), None)
+        out.append({"day": r.get("day"), "symbol": r["symbol"], "name": r.get("name"), "mode": r.get("mode"),
+                    "exit_time": r.get("exit_time"), "entry": ep, "exit": xp,
+                    "recovered": back is not None,                      # 60분 안에 매수가를 다시 넘음 (너무 일찍 손절했을 수 있음)
+                    "mins_to_back": round((back - tx) / 60) if back is not None else None,
+                    "up_after": hi / xp - 1, "down_after": lo / xp - 1, "close_after": after[-1][3] / xp - 1})
+    return out
+
+
+def stop_summary(recs: list[dict]) -> dict | None:
+    if not recs:
+        return None
+    n = len(recs)
+
+    def avg(k):
+        return sum(r[k] for r in recs) / n
+    rec = sum(1 for r in recs if r["recovered"])
+    return {"n": n, "recovered": rec, "recovered_pct": rec / n, "up_after": avg("up_after"), "down_after": avg("down_after"),
+            "close_after": avg("close_after"),
+            "hint": ("손절 뒤 매수가를 다시 넘은 경우가 절반이 넘습니다. 손절 폭이 좁을 수 있어 후보로 시험해 볼 만합니다"
+                     if n >= 8 and rec / n > 0.5 else
+                     "손절 뒤 대부분 더 내려가거나 회복하지 못했습니다. 손절 폭은 맞는 편입니다"
+                     if n >= 8 and rec / n < 0.25 else "")}
+
+
+# ---------------------------------------------------------------------- 시간대·요일별 성적
+def time_table(db, market: str, days: int = 60) -> dict:
+    """진입 시각(현지 30분 단위)·요일별 거래 수·승률·평균 수익률 (실거래·페이퍼 따로)."""
+    from core.market import MARKETS
+    tz = MARKETS[market].tz
+    rows = db._query("""SELECT mode, entry_time, entry_price, qty, net FROM trades WHERE mode IN ('live','paper') AND day IN
+                        (SELECT DISTINCT day FROM trades WHERE mode IN ('live','paper') ORDER BY day DESC LIMIT ?)""", (days,))
+    hours: dict = {}
+    wds: dict = {}
+    for r in rows:
+        try:
+            t = datetime.fromisoformat(r["entry_time"]).astimezone(tz)
+        except (TypeError, ValueError):
+            continue
+        b = f"{t.hour:02d}:{0 if t.minute < 30 else 30:02d}"
+        ret = _ret(r)
+        for table, key in ((hours, b), (wds, "월화수목금토일"[t.weekday()])):
+            c = table.setdefault(key, {}).setdefault(r["mode"], {"n": 0, "win": 0, "sum": 0.0})
+            c["n"] += 1
+            c["win"] += 1 if (r["net"] or 0) > 0 else 0
+            c["sum"] += ret
+
+    def rows_of(table, order):
+        out = []
+        for k in order:
+            if k not in table:
+                continue
+            row = {"k": k}
+            for m in ("live", "paper"):
+                c = table[k].get(m)
+                row[m] = {"n": c["n"], "win": c["win"] / c["n"], "avg": c["sum"] / c["n"], "sum": c["sum"]} if c else None
+            out.append(row)
+        return out
+    return {"hours": rows_of(hours, sorted(hours)), "weekdays": rows_of(wds, list("월화수목금")), "days": days}
+
+
+# ---------------------------------------------------------------------- 자주 진 종목
+BLOCK_LOOKBACK = 20      # 거래일
+BLOCK_MIN_TRADES = 3
+BLOCK_MAX_WINRATE = 1 / 3
+BLOCK_MAX_RET = -0.02    # 거래당 수익률 합계
+BLOCK_DAYS = 14          # 달력 기준 (약 10거래일)
+
+
+def losing_symbols(db) -> dict[str, dict]:
+    """최근 20거래일 실거래+페이퍼에서 3회 이상 거래, 승률 1/3 이하, 수익률 합 -2% 이하인 종목."""
+    rows = db._query("""SELECT symbol, name, net, entry_price, qty FROM trades WHERE mode IN ('live','paper') AND day IN
+                        (SELECT DISTINCT day FROM trades WHERE mode IN ('live','paper') ORDER BY day DESC LIMIT ?)""",
+                     (BLOCK_LOOKBACK,))
+    agg: dict[str, dict] = {}
+    for r in rows:
+        a = agg.setdefault(r["symbol"], {"name": r.get("name") or r["symbol"], "n": 0, "win": 0, "ret": 0.0})
+        a["n"] += 1
+        a["win"] += 1 if (r["net"] or 0) > 0 else 0
+        a["ret"] += _ret(r)
+    return {s: a for s, a in agg.items()
+            if a["n"] >= BLOCK_MIN_TRADES and a["win"] / a["n"] <= BLOCK_MAX_WINRATE and a["ret"] <= BLOCK_MAX_RET}

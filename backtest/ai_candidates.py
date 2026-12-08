@@ -141,6 +141,27 @@ def _base(market: str) -> Settings:
     return s
 
 
+def add_items(market: str, got: list[dict], today: str, source: str = "", data_dir: Path | None = None) -> list[dict]:
+    """검증을 마친 후보를 목록 앞에 넣는다 (이미 시험한 설정은 빼고). 넣은 후보를 돌려준다."""
+    d = load(market, data_dir)
+    tried = d.setdefault("tried", [])
+    seen = {json.dumps(t, sort_keys=True) for t in tried}
+    now = time.time()
+    new = []
+    for i, c in enumerate(got):
+        sig = json.dumps(c["overrides"], sort_keys=True)
+        if sig in seen:
+            continue
+        c.update(key=f"ai_{source}{today.replace('-', '')}_{i + 1}", created=today, created_ts=now, source=source)
+        new.append(c)
+        tried.append(c["overrides"])
+    if new:
+        d["items"] = (new + d["items"])[:MAX_ACTIVE]
+        d["tried"] = tried[-50:]
+        save(market, d, data_dir)
+    return new
+
+
 def build_brief(market: str, mat: dict, detail: dict, cands: dict, extra: dict) -> dict:
     """Claude 에 보낼 요약 (성적표 + 허용 목록과 지금 값 + 오늘 기록). 계좌·금액 정보는 넣지 않는다."""
     keys = sorted({d for row in mat.values() for d in row})

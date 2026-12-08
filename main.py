@@ -406,6 +406,7 @@ class Runner:
         self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
         self.ui.on_paper = self.set_paper
+        self.ui.on_review = self.run_review
         self.paper_engines: dict[str, Engine] = {}
         self.cand_engines: dict[str, Engine] = {}     # 후보 전략 페이퍼 (자동 판단 표의 2등을 실시간으로)
         self._paper_lock = asyncio.Lock()
@@ -492,6 +493,10 @@ class Runner:
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("전체 자산 기록 실패", exc_info=True)
                     await self._calibrate_fills()
+                    try:
+                        await self._review_tick()
+                    except Exception:  # noqa: BLE001
+                        logging.getLogger("main").warning("주간 AI 진단 실패", exc_info=True)
                     await self.alloc.refresh_market()
                     self.alloc.check(eng, self.coin, [self.coin_fut, self.coin_fut_eth])
                     applied = await self.alloc.auto_apply(eng)
@@ -551,6 +556,25 @@ class Runner:
                                   "b_n": sum(int(r["n"]) for r in rb), "a_n": sum(int(r["n"]) for r in ra)}
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").debug("cand compare", exc_info=True)
+        import json as _json
+        from execution.insights import stop_summary, time_table
+        out["stops"], out["times"], out["autoblock"] = {}, {}, {}
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            try:
+                recs = _json.loads((DATA_DIR / f"stop_followup_{m.lower()}.json").read_text(encoding="utf-8")).get("recs", [])
+            except (OSError, ValueError):
+                recs = []
+            out["stops"][m] = {"live": stop_summary([r for r in recs if r.get("mode") == "live"]),
+                               "paper": stop_summary([r for r in recs if r.get("mode") == "paper"]),
+                               "recent": sorted(recs, key=lambda r: r.get("exit_time") or "")[-8:][::-1]}
+            try:
+                out["times"][m] = time_table(e.db, m, 60)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").debug("time table", exc_info=True)
+            out["autoblock"][m] = getattr(e, "autoblock_view", [])
+            if m == "US":
+                out["events"] = e._events_view()
+        out["review"] = self._review_view()
         us = (getattr(self, "engines", {}) or {}).get("US")
         if us is not None and us.mode == "live":
             try:
@@ -575,6 +599,10 @@ class Runner:
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").warning("%s 체결 보정 실패", m, exc_info=True)
                 continue
+            try:
+                self._stop_followup(m, e, day)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("%s 손절 사후 분석 실패", m, exc_info=True)
             if not r:
                 continue
             for x in (self.paper_engines.get(m), self.cand_engines.get(m)):   # 페이퍼 체결에 바로 반영
@@ -584,6 +612,96 @@ class Runner:
                 e.log("info", f"체결 보정: 오늘 같은 거래 {r['pairs_today']}쌍 · 누적 비교 {r['n']}개 → "
                               f"페이퍼·리플레이 체결을 {r['penalty_ticks']}틱 불리하게 계산"
                               + (" (바뀜, 다음 자동 판단부터 반영)" if r["changed"] else ""), "risk")
+
+    # ------------------------------------------------------------------ 주간 AI 진단
+    def _review_view(self) -> dict:
+        import json as _json
+        try:
+            v = _json.loads((DATA_DIR / "ai_review.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            v = {}
+        ready = any(getattr(getattr(e, "intel", None), "claude", None) is not None and e.intel.claude.ready
+                    for e in (getattr(self, "engines", {}) or {}).values())
+        return {**v, "key": ready, "running": bool(getattr(self, "_review_running", False))}
+
+    async def run_review(self, force: bool = False) -> dict:
+        """지난 한 주 기록을 Claude 가 진단. 토요일 09:00 에 자동, 화면에서 '지금 진단'으로도."""
+        import json as _json
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        from backtest import ai_candidates
+        from backtest.auto_tune import LOOKBACK, label
+        from intel import review
+        if getattr(self, "_review_running", False):
+            return {"ok": False, "msg": "진단하는 중입니다"}
+        self._review_running = True
+        try:
+            now = _dt.now(_tz(_td(hours=9)))
+            since = (now - _td(days=7)).date().isoformat()
+            self._extras_cache = None
+            ex = self._extras()
+            res: dict = {}
+            for m, e in (getattr(self, "engines", {}) or {}).items():
+                claude = getattr(getattr(e, "intel", None), "claude", None)
+                if claude is None or not claude.ready:
+                    res[m] = {"ok": False, "error": "Claude API 키가 없습니다 (설정 > AI·재료)"}
+                    continue
+                rows = e.db._query("""SELECT mode, entry_price, qty, net, reason FROM trades
+                                      WHERE day>=? AND mode IN ('live','paper')""", (since,))
+                c = self.cand_engines.get(m)
+                if c is not None:
+                    rows += [{**r, "mode": "cand"} for r in c.db._query(
+                        "SELECT mode, entry_price, qty, net, reason FROM trades WHERE day>=? AND mode='paper'", (since,))]
+                try:
+                    mat = _json.loads((DATA_DIR / f"wf_matrix_{m.lower()}.json").read_text(encoding="utf-8")).get("matrix", {})
+                except (OSError, ValueError):
+                    mat = {}
+                days = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+                top = sorted(({"name": label(k), "sum_pct": round(sum(r.get(d, 0) for d in days) * 100, 2)} for k, r in mat.items()),
+                             key=lambda x: -x["sum_pct"])[:5]
+                allowed = ai_candidates.build_brief(m, {}, {}, {}, {})["allowed"]
+                data = review.build_input(m, rows, ex, top, e.auto_label(), allowed, ai_candidates.load(m).get("tried", []))
+                r = await review.run(m, claude, data)
+                res[m] = r
+                if r.get("candidates"):
+                    e._tune_wait = "AI 후보 검증"
+                    e.log("info", "주간 AI 진단 후보 " + ", ".join(f"'{x['name']}'" for x in r["candidates"])
+                          + ": 리플레이로 검증합니다 (통과해야만 사용)", "auto")
+            body = {"at": now.isoformat(timespec="minutes"), "week": now.date().isoformat(), "since": since, "markets": res}
+            (DATA_DIR / "ai_review.json").write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
+            self._extras_cache = None
+            ok = any(v.get("ok") for v in res.values())
+            return {"ok": ok, "msg": "진단했습니다" if ok else "진단하지 못했습니다: " + "; ".join(
+                f"{k} {v.get('error', '')}" for k, v in res.items()), **self._review_view()}
+        finally:
+            self._review_running = False
+
+    async def _review_tick(self) -> None:
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        now = _dt.now(_tz(_td(hours=9)))
+        if now.weekday() != 5 or now.hour < 9 or self._review_view().get("week") == now.date().isoformat():
+            return
+        if not self._review_view().get("key"):
+            return
+        await self.run_review()
+
+    def _stop_followup(self, m: str, e, day: str) -> None:
+        """그날 손절한 거래(실거래·페이퍼)의 손절 뒤 60분 가격을 일지로 확인해 쌓는다 (최근 30거래일 보관)."""
+        import json as _json
+        from execution.insights import stop_followup_day
+        path = DATA_DIR / f"stop_followup_{m.lower()}.json"
+        try:
+            body = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            body = {"recs": []}
+        rows = e.db._query("""SELECT day, mode, symbol, name, entry_time, exit_time, entry_price, exit_price, reason
+                              FROM trades WHERE day=? AND mode IN ('live','paper')""", (day,))
+        recs = []
+        for mode in ("live", "paper"):
+            recs += stop_followup_day([r for r in rows if r["mode"] == mode], DATA_DIR / "journal" / f"{m.lower()}_{mode}_{day}.jsonl")
+        keep = [r for r in body.get("recs", []) if r.get("day") != day] + recs
+        days = sorted({r["day"] for r in keep})[-30:]
+        body["recs"] = [r for r in keep if r["day"] in days]
+        path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
 
     async def _tg(self, kind: str, msgs: list[str]) -> None:
         """텔레그램 한 번 보내기 (연결돼 있을 때만)."""
@@ -1091,6 +1209,8 @@ class Runner:
                         await self._start_cand(m)
                 except Exception:  # noqa: BLE001
                     logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켜지 못했습니다 (5분 뒤 다시)", m, exc_info=True)
+            for m, e in self.engines.items():          # 자동 제외를 풀면 페이퍼들도 바로 따라가게
+                e._shadows = [x for x in (self.paper_engines.get(m), self.cand_engines.get(m)) if x is not None]
         for c in self._coins():
             if c.paused:                   # 예전 버전에서 꺼 둔 코인 페이퍼도 다시 켠다
                 c.set_paused(False)

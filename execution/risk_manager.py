@@ -160,6 +160,9 @@ class RiskManager:
             return self.pause_reason
         if phase != Phase.TRADING:
             return f"진입 불가 시간 ({phase.label})"
+        ev = getattr(self, "event_no_entry", None)        # 경제 일정 (예: FOMC 발표 30분 전부터)
+        if ev and now.astimezone(ev[0]).time() >= ev[1]:
+            return ev[2]
         if self.r.daily_profit_lock_pct > 0 and self.pf.daily_pnl() >= self.r.daily_profit_lock_pct * self.capital:
             return "당일 목표 수익 달성 (신규 진입 중단)"
         if symbol in self.pf.positions:
@@ -211,8 +214,9 @@ class RiskManager:
         if t["risk"] > 0 and stop and price > stop:
             risk_qty = math.floor(self.capital * t["risk"] / (price - stop))
             qty = min(qty, risk_qty)
-        if self.size_factor < 1.0 and qty > 1:
-            qty = max(1, math.floor(qty * self.size_factor))
+        f = self.size_factor * getattr(self, "event_factor", 1.0)
+        if f < 1.0 and qty > 1:
+            qty = max(1, math.floor(qty * f))
         return max(0, qty)
 
     def max_affordable_price(self) -> float:
@@ -374,4 +378,5 @@ class RiskManager:
             "pause_reason": self.pause_reason,
             "positions": len(self.pf.positions), "max_positions": self.tier()["max_positions"],
             "tier": self.tier(), "size_factor": self.size_factor, "slow_reason": self.slow_reason,
+            "event_factor": getattr(self, "event_factor", 1.0), "event_reason": getattr(self, "event_reason", ""),
         }

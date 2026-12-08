@@ -27,7 +27,7 @@ def _dumps(o) -> str:
 
 
 # 사용자가 할 수 있는 것: 킬스위치 켜기/끄기, 포지션 종료(전체/종목), 차트 종목 선택
-ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital", "test_order", "save_config", "reset_paper",
+ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital", "test_order", "save_config", "reset_paper", "unblock",
                 "refresh_account"}
 
 
@@ -123,6 +123,7 @@ class UIServer:
         self.paper: dict = {}        # 시장 → 실거래 옆에서 따로 도는 페이퍼 엔진 (화면 키는 "KR_P" 처럼)
         self.cand: dict = {}         # 시장 → 후보 전략 페이퍼 엔진 (화면 키는 "KR_C")
         self.assets = None           # 전체 자산 기록 (Runner 가 설정)
+        self.on_review = None        # async (force) -> dict: 주간 AI 진단 지금 실행 (Runner 가 설정)
         self.extras = None           # 전체 탭에 붙일 것 (전체 자산·페이퍼 vs 실거래·양도차익): Runner 가 설정
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
@@ -152,6 +153,7 @@ class UIServer:
         self.app.router.add_post("/api/alloc", self.alloc_post)
         self.app.router.add_post("/api/market_mode", self.market_mode)
         self.app.router.add_get("/api/trade", self.trade_api)
+        self.app.router.add_post("/api/review", self.review_api)
         self.app.router.add_get("/api/paper", self.paper_api)
         self.app.router.add_post("/api/paper", self.paper_api)
         self.app.router.add_get("/api/telegram", self.telegram)
@@ -296,6 +298,13 @@ class UIServer:
         out.update({f"{m}_P": e for m, e in (self.paper or {}).items()})
         out.update({f"{m}_C": e for m, e in (getattr(self, "cand", None) or {}).items()})
         return out
+
+    async def review_api(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_review is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
+        return web.Response(text=_dumps(await self.on_review(True)), content_type="application/json")
 
     async def trade_api(self, req: web.Request) -> web.Response:
         """지난 거래 다시 보기 (m=KR|US|KR_P.., day, s, entry)."""

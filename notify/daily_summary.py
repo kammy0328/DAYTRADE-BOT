@@ -103,6 +103,22 @@ def format_weekly(ov: dict, now: datetime) -> str:
         for m, c in cd:
             lines.append(f"{'국내' if m == 'KR' else '미국'}: 후보 {c['label']} {_pct(c['b_ret'])} ({c['b_n']}회) · "
                          f"지금 {c.get('active_label', '')} {_pct(c['a_ret'])} ({c['a_n']}회) · {c['since'][5:]}부터 {c['days']}일")
+    rv = (ov.get("review") or {}).get("markets") or {}
+    rl = [(m, v) for m, v in rv.items() if v.get("ok")]
+    if rl and (ov.get("review") or {}).get("week") == now.date().isoformat():
+        lines.append("\n[AI 주간 진단]")
+        for m, v in rl:
+            lines.append(f"{'국내' if m == 'KR' else '미국'}: {v.get('summary', '')}")
+            for c in v.get("candidates") or []:
+                lines.append(f"- 시험할 후보: {c['name']} ({c['why']})")
+    st = ov.get("stops") or {}
+    sl = [(m, (v or {}).get("live") or (v or {}).get("paper")) for m, v in st.items()]
+    sl = [(m, x) for m, x in sl if x]
+    if sl:
+        lines.append("\n[손절 사후 분석 · 최근 30거래일]")
+        for m, x in sl:
+            lines.append(f"{'국내' if m == 'KR' else '미국'}: 손절 {x['n']}회 중 60분 안에 매수가 회복 {x['recovered']}회 "
+                         f"({x['recovered_pct'] * 100:.0f}%)" + (f" · {x['hint']}" if x.get("hint") else ""))
     tl = tax_line(ov.get("tax"))
     if tl:
         lines.append("\n[세금 참고]\n" + tl + " (참고용, 직접 판 종목 제외)")

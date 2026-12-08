@@ -103,6 +103,7 @@ class Scanner:
         self.watch: dict[str, WatchItem] = {}
         self.held: set[str] = set()
         self.warn: dict[str, _WarnCache] = {}
+        self.auto_block: dict[str, str] = {}      # 자주 진 종목 (엔진이 매일 정함): 종목 → 이유
         self._prep_tasks: dict[str, asyncio.Task] = {}
         self._hist: dict[str, tuple] = {}      # symbol -> (date, 분별 평균 누적거래량) — 재편입 시 재조회 방지
         self._dropped_at: dict[str, datetime] = {}
@@ -134,6 +135,8 @@ class Scanner:
             return "감시 목록 아님"
         if w.blocked:
             return w.blocked
+        if symbol in self.auto_block:
+            return self.auto_block[symbol]
         wc = self.warn.get(symbol)
         if wc:
             if wc.types & VI_WARNINGS:

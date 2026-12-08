@@ -2103,11 +2103,102 @@
         + `<span class="muted">${v.since.slice(5).replace("-", "/")}부터 ${v.days}일 · 차이 <b class="${cls(better)}">${pp(better)}</b> · 리플레이 ${v.replay_days}일 후보 ${pct(v.replay_score)} vs 지금 ${pct(v.active_score)}</span></div>`;
     }).join("");
   }
+  // 주간 AI 진단 · 손절 뒤 60분 · 시간대별 · 자동 제외 · 경제 일정
+  const mkLabel = (m) => (m === "US" ? "미국" : "국내");
+  function renderReview(v) {
+    v = v || {};
+    $("#rvMeta").textContent = v.at ? `${v.at.slice(5, 10).replace("-", "/")} ${v.at.slice(11, 16)} 진단 · 지난 7일 · 제안은 리플레이 검증을 통과해야만 쓰입니다`
+      : v.key === false ? "Claude API 키가 있어야 합니다 (설정 > AI·재료)" : "토요일 09:00 에 지난 한 주를 Claude 가 읽고 정리합니다";
+    $("#rvRun").disabled = !!v.running || v.key === false;
+    $("#rvRun").textContent = v.running ? "진단하는 중…" : rvArm ? "한 번 더 누르면 진단 (약 100원 이내)" : "지금 진단";
+    const key = JSON.stringify(v.markets || {});
+    if ($("#rvBody").dataset.k === key) return;
+    $("#rvBody").dataset.k = key;
+    const ms = Object.entries(v.markets || {});
+    if (!ms.length) { $("#rvBody").innerHTML = '<p class="empty">아직 진단이 없습니다.</p>'; return; }
+    $("#rvBody").innerHTML = ms.map(([m, r]) => !r.ok
+      ? `<div class="rv-m"><h3>${mkLabel(m)}</h3><p class="muted">${escapeHtml(r.error || "진단하지 못했습니다")}</p></div>`
+      : `<div class="rv-m"><h3>${mkLabel(m)}</h3><p>${escapeHtml(r.summary || "")}</p>`
+        + ((r.findings || []).length ? `<ul>${r.findings.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul>` : "")
+        + (r.candidates || []).map((c) => `<div class="rv-c">시험할 후보 <b>${escapeHtml(c.name)}</b> · ${escapeHtml(c.why || "")}<br><code>${escapeHtml(JSON.stringify(c.overrides))}</code></div>`).join("")
+        + ((r.watch || []).length ? `<ul>${r.watch.map((x) => `<li>다음 주: ${escapeHtml(x)}</li>`).join("")}</ul>` : "") + "</div>").join("");
+  }
+  let rvArm = null;
+  $("#rvRun").addEventListener("click", async () => {
+    if (!rvArm) { rvArm = setTimeout(() => { rvArm = null; renderReview((D.data || {}).review); }, 5000); renderReview((D.data || {}).review); return; }
+    clearTimeout(rvArm); rvArm = null;
+    $("#rvRun").disabled = true; $("#rvRun").textContent = "진단하는 중…";
+    const r = await fetch(`/api/review?t=${T}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    toast(r.msg || (r.ok ? "진단했습니다" : "진단하지 못했습니다"), !r.ok);
+    renderReview(r);
+    pollDash();
+  });
+  function renderStops(st) {
+    st = st || {};
+    const parts = [], recent = [];
+    Object.entries(st).forEach(([m, v]) => {
+      [["live", "실거래"], ["paper", "페이퍼"]].forEach(([k, lb]) => {
+        const x = v && v[k];
+        if (!x) return;
+        parts.push(`<span>${mkLabel(m)} ${lb} 손절 ${x.n}회<b>회복 ${x.recovered}회 (${Math.round(x.recovered_pct * 100)}%)</b></span>`
+          + `<span>손절 뒤 최고<b class="up">${pct(x.up_after)}</b> 최저<b class="down">${pct(x.down_after)}</b></span>`);
+        if (x.hint) parts.push(`<span class="hint">${mkLabel(m)} ${lb}: ${escapeHtml(x.hint)}</span>`);
+      });
+      (v && v.recent || []).forEach((r) => recent.push({ m, ...r }));
+    });
+    $("#stSum").innerHTML = parts.join("") || '<span class="muted">손절 기록이 쌓이면 장 마감 뒤 분석합니다</span>';
+    recent.sort((a, b) => ((a.exit_time || "") < (b.exit_time || "") ? 1 : -1));
+    $("#stList").innerHTML = recent.slice(0, 10).map((r) => `<li><span>${(r.exit_time || "").slice(5, 16).replace("T", " ").replace("-", "/")}</span>`
+      + `<span>${escapeHtml(r.name || r.symbol)} <small>${r.mode === "live" ? "실거래" : "페이퍼"}</small></span>`
+      + `<span>${r.recovered ? `<b class="up">${r.mins_to_back}분 뒤 매수가 회복</b>` : "회복 안 함"} · 최고 ${pct(r.up_after)} · 60분 뒤 ${pct(r.close_after)}</span></li>`).join("");
+  }
+  let ttMarket = "KR";
+  $("#ttSeg").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    ttMarket = b.dataset.m; $("#ttSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    renderTimes((D.data || {}).times);
+  });
+  function renderTimes(t) {
+    const v = (t || {})[ttMarket];
+    const cell = (c) => (!c ? "<span>-</span>" : `<span>${c.n}회 · ${Math.round(c.win * 100)}% · <b class="${cls(c.avg)}">${pct(c.avg)}</b>`
+      + `<i style="width:${Math.min(60, Math.abs(c.sum) * 1500)}px;background:${c.sum >= 0 ? "#ff5c5c" : "#4f8cff"}"></i></span>`);
+    const rows = v ? [...(v.hours || []), { k: "—" }, ...(v.weekdays || [])] : [];
+    $("#ttRows").innerHTML = rows.length ? rows.map((r) => r.k === "—" ? '<div class="tt-row muted"><span>요일</span></div>'
+      : `<div class="tt-row"><span>${r.k}</span>${cell(r.live)}${cell(r.paper)}</div>`).join("") : '<p class="empty">거래가 쌓이면 시각별로 나눠 봅니다</p>';
+  }
+  function renderAutoblock(ab) {
+    const items = [];
+    Object.entries(ab || {}).forEach(([m, list]) => (list || []).forEach((b) => items.push({ m, ...b })));
+    $("#abList").innerHTML = items.length ? items.map((b) => `<li><span>${mkLabel(b.m)}</span><span><b>${escapeHtml(b.name)}</b> <small>${escapeHtml(b.reason)} · ${b.until.slice(5).replace("-", "/")}까지</small></span>`
+      + `<button type="button" class="btn ghost" data-m="${b.m}" data-s="${escapeHtml(b.symbol)}">풀기</button></li>`).join("") : '<li class="muted">지금 제외된 종목이 없습니다</li>';
+  }
+  $("#abList").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-s]"); if (!b) return;
+    if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "한 번 더"; setTimeout(() => { b.dataset.armed = ""; b.textContent = "풀기"; }, 4000); return; }
+    const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd: "unblock", arg: b.dataset.s, market: b.dataset.m }) }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    toast(r.ok ? "자동 제외를 풀었습니다 (이번 기간 동안)" : r.msg, !r.ok);
+    setTimeout(pollDash, 500);
+  });
+  function renderEvents(ev) {
+    const list = [];
+    if (ev && ev.today && (ev.today.names || []).length) list.push({ day: ev.today.day, names: ev.today.names, today: true });
+    (ev && ev.upcoming || []).forEach((u) => list.push(u));
+    const stale = ev && ev.today && ev.today.stale;
+    $("#evList").innerHTML = (stale ? '<li class="down">경제 일정표가 끝났습니다. 업데이트가 필요합니다</li>' : "")
+      + (list.length ? list.map((u) => `<li><span>${u.day.slice(5).replace("-", "/")}${u.today ? " (오늘)" : ""}</span><span>${u.names.map(escapeHtml).join(" · ")}</span></li>`).join("")
+        : '<li class="muted">앞으로 7일 동안 큰 일정이 없습니다</li>');
+  }
   function renderDash(d, redraw) {
     renderAlloc(d.alloc);
     renderAssets(d.assets, d.tax);
     renderCompare(d.compare);
     renderCand(d.cand);
+    renderReview(d.review);
+    renderStops(d.stops);
+    renderTimes(d.times);
+    renderAutoblock(d.autoblock);
+    renderEvents(d.events);
     const rows = d.rows || [];
     const sum = (list, k) => list.reduce((a, r) => a + (r[k] || 0), 0);
     const live = rows.filter((r) => r.kind === "live" && !r.hold), paper = rows.filter((r) => r.kind !== "live" && !r.hold);

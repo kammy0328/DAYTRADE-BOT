@@ -556,7 +556,91 @@ class Engine:
             self.db.kv_set(f"{d}:paper", self.paper.export_state())
 
     # ------------------------------------------------------------------ 장전 준비
+    # ------------------------------------------------------------------ 경제 일정 · 자주 진 종목
+    def _apply_events(self) -> None:
+        """미국 경제 일정(CPI·고용·FOMC): 매수 수량 절반, FOMC 는 발표 전 신규 매수 중단·보유 정리. 국내는 없음."""
+        self.risk.event_factor, self.risk.event_reason, self.risk.event_no_entry = 1.0, "", None
+        self.events_today = None
+        self._event_flattened = False
+        if self.market != "US":
+            return
+        from core.econ import events
+        ev = events(self.clock.now().astimezone(self.tz).date())
+        self.events_today = ev
+        if ev["size_factor"] < 1.0:
+            self.risk.event_factor = ev["size_factor"]
+            self.risk.event_reason = " · ".join(n for n in ev["names"] if "만기" not in n)
+        if ev["no_entry_after"]:
+            self.risk.event_no_entry = (self.tz, ev["no_entry_after"],
+                                        f"FOMC 발표 전 신규 매수 중단 ({ev['no_entry_after'].strftime('%H:%M')} ET 부터)")
+        if ev["names"] and not self.shadow:
+            rule = (" → 매수 수량 절반" if ev["size_factor"] < 1 else "") + \
+                   (f", {ev['no_entry_after'].strftime('%H:%M')} 부터 신규 매수 없음, {ev['flatten_at'].strftime('%H:%M')} 보유 정리"
+                    if ev["flatten_at"] else "")
+            self.log("info", f"오늘 경제 일정: {' · '.join(ev['names'])}{rule}", "schedule")
+        if ev["stale"] and not self.shadow:
+            self.log("warn", "경제 일정표가 끝났습니다 (2027년까지). 업데이트에서 새 일정표를 받아야 합니다", "schedule")
+
+    async def _event_flatten(self, now: datetime) -> None:
+        ev = getattr(self, "events_today", None)
+        if not ev or not ev.get("flatten_at") or getattr(self, "_event_flattened", False) or not self._is_market_hours():
+            return
+        loc = now.astimezone(self.tz)
+        if loc.date().isoformat() != ev["day"] or loc.time().replace(tzinfo=None) < ev["flatten_at"]:
+            return
+        self._event_flattened = True
+        await self.om.cancel_all(Purpose.ENTRY, "FOMC 발표 전")
+        if self.pf.positions:
+            self.log("warn", f"FOMC 발표 전 보유 정리 — {len(self.pf.positions)}종목", "schedule")
+        for sym, p in list(self.pf.positions.items()):
+            if not p.exiting:
+                p.exiting = True
+                asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.TIME_CUT))
+
+    def _refresh_autoblock(self) -> None:
+        """자주 진 종목(최근 20거래일 3회 이상·승률 1/3 이하·수익률 합 -2% 이하)을 2주 동안 신규 매수에서 뺀다.
+        실거래 DB(실거래+페이퍼 기록)로 정하고, 같은 시장의 페이퍼·후보 페이퍼도 같은 목록을 쓴다 (공정한 비교)."""
+        from execution.insights import BLOCK_DAYS, losing_symbols
+        src = (self.peer or self) if self.shadow else self
+        db = src.db
+        today = self.clock.now().astimezone(self.tz).date()
+        iso = today.isoformat()
+        st = db.kv_get("autoblock", {}, shared=True) or {}
+        off = db.kv_get("autoblock_off", {}, shared=True) or {}
+        if not self.shadow:
+            added = []
+            for sym, a in losing_symbols(db).items():
+                if (st.get(sym) or {}).get("until", "") >= iso or off.get(sym, "") >= iso:
+                    continue
+                st[sym] = {"name": a["name"], "until": (today + timedelta(days=BLOCK_DAYS)).isoformat(), "since": iso,
+                           "reason": f"자주 진 종목: 최근 {a['n']}회 중 {a['win']}승 · 수익률 합 {a['ret'] * 100:+.1f}%"}
+                added.append(a["name"])
+            st = {k: v for k, v in st.items() if v.get("until", "") >= iso}
+            db.kv_set("autoblock", st, shared=True)
+            if added:
+                self.log("info", f"자주 진 종목을 2주 동안 신규 매수에서 뺍니다: {', '.join(added)}", "scanner")
+        self.scanner.auto_block = {k: f"{v['reason']} ({v['until'][5:].replace('-', '/')}까지 제외)"
+                                   for k, v in st.items() if v.get("until", "") >= iso and off.get(k, "") < iso}
+        self.autoblock_view = [{"symbol": k, "name": v.get("name", k), "reason": v["reason"], "until": v["until"]}
+                               for k, v in sorted(st.items()) if k in self.scanner.auto_block]
+
+    def unblock(self, sym: str) -> dict:
+        src = (self.peer or self) if self.shadow else self
+        st = src.db.kv_get("autoblock", {}, shared=True) or {}
+        if sym not in st:
+            return {"ok": False, "msg": "자동 제외 목록에 없는 종목입니다"}
+        off = src.db.kv_get("autoblock_off", {}, shared=True) or {}
+        off[sym] = st[sym]["until"]                 # 이번 제외 기간 동안은 다시 넣지 않는다
+        src.db.kv_set("autoblock_off", off, shared=True)
+        self._refresh_autoblock()
+        for e in (getattr(src, "_shadows", None) or []):
+            e._refresh_autoblock()
+        self.log("info", f"{st[sym].get('name', sym)} 자동 제외를 풀었습니다", "scanner")
+        return {"ok": True}
+
     async def _preopen_tasks(self, initial: bool = False) -> None:
+        self._guard("경제 일정", self._apply_events)
+        self._guard("자주 진 종목", self._refresh_autoblock)
         # 토큰: 장중(약 7시간)에 만료되지 않도록 장 시작 전에 미리 갱신
         if isinstance(self.md, TossClient) and not self.shadow and self.md.token_expires_in() < 8 * 3600:
             try:
@@ -1403,6 +1487,7 @@ class Engine:
                 if path:
                     self.log("info", "오늘 매매 보고서를 만들었습니다 (기록 칸의 '보고서' 버튼)", "report")
         self._guard("개장 전 브리핑", lambda: self._maybe_brief(now))
+        await self._guard_async("경제 일정 정리", lambda: self._event_flatten(now))
         # 시작 직후·미뤄 둔 자동 판단: 모든 시장이 장외일 때 (10분마다 확인)
         if self.tuner is not None and not self._is_market_hours() and self.clock.monotonic() > self._tune_check_at:
             self._tune_check_at = self.clock.monotonic() + 600
@@ -1415,6 +1500,14 @@ class Engine:
                 self._tuned_day = self.day.isoformat()       # 오늘 장 마감 뒤에 이미 계산함 (재시작해도 다시 안 함)
             else:
                 self._maybe_start_tune("장 마감")
+
+    def _events_view(self) -> dict | None:
+        if self.market != "US":
+            return None
+        from core.econ import upcoming
+        ev = getattr(self, "events_today", None)
+        up = upcoming(self.clock.now().astimezone(self.tz).date() + timedelta(days=1), 7)
+        return {"today": ev, "upcoming": [{"day": u["day"], "names": u["names"]} for u in up]}
 
     def _maybe_brief(self, now: datetime) -> None:
         """개장 10분 전 텔레그램 브리핑 (시장마다 하루 한 번). 화면에서 쓰는 실거래·페이퍼 엔진만."""
@@ -1451,6 +1544,18 @@ class Engine:
             d = last[0]
             lines.append(f"지난 거래일 {d['day'][5:].replace('-', '/')}: {fmt_money(self.market, d['net'], True)} "
                          f"({d['trades']}회, 승 {d['wins']})")
+        ev = getattr(self, "events_today", None)
+        if ev and ev.get("names"):
+            rule = []
+            if ev["size_factor"] < 1:
+                rule.append("매수 수량 절반")
+            if ev.get("no_entry_after"):
+                rule.append(f"{ev['no_entry_after'].strftime('%H:%M')} ET 부터 신규 매수 없음 · {ev['flatten_at'].strftime('%H:%M')} 보유 정리")
+            lines.append(f"경제 일정: {' · '.join(ev['names'])}" + (f" → {', '.join(rule)}" if rule else ""))
+        if ev and ev.get("stale"):
+            lines.append("경제 일정표가 끝났습니다. 업데이트가 필요합니다")
+        if getattr(self, "autoblock_view", None):
+            lines.append("자동 제외: " + ", ".join(b["name"] for b in self.autoblock_view))
         if self.market == "US" and self.fx_krw:
             lines.append(f"환율 {self.fx_krw:,.1f}원")
         return "\n".join(lines)
@@ -1465,6 +1570,8 @@ class Engine:
         self.risk.safe_mode = ""
         self._kill_handled = self._liq_started = self._deadline_forced = False
         self.log("info", f"새 거래일 {self.day.isoformat()}")
+        self._guard("경제 일정", self._apply_events)
+        self._guard("자주 진 종목", self._refresh_autoblock)
         self._slip = {}
         if self._profile_dirty and not self.pf.positions:
             self.reload_profile()
@@ -1616,6 +1723,9 @@ class Engine:
             if self.interactive and self.clock.monotonic() >= gov_at:
                 gov_at = self.clock.monotonic() + 60
                 self._guard("성적 감속 계산", self._update_governor)
+                if self.clock.monotonic() >= getattr(self, "_ab_at", 0.0):
+                    self._ab_at = self.clock.monotonic() + 1800
+                    self._guard("자주 진 종목", self._refresh_autoblock)
             if self.phase not in (Phase.CLOSED, Phase.AFTER):
                 await self._regime_step()
             if self.saver is not None:
@@ -2011,6 +2121,8 @@ class Engine:
             return await self.reset_paper(keep_saver=not (isinstance(arg, dict) and arg.get("saver")))
         if cmd == "save_config":
             return await self.save_config(arg)
+        if cmd == "unblock":
+            return self.unblock(str(arg or ""))
         if cmd == "refresh_account":
             ev = self.__dict__.get("_acct_wake")
             if ev is not None:
@@ -2335,6 +2447,7 @@ class Engine:
         snap = {
             "mode": self.mode, "market": self.market, "market_label": self.prof.label, "shadow": self.shadow,
             "variant": self.variant, "cand": self.cand,
+            "autoblock": getattr(self, "autoblock_view", []), "events": self._events_view(),
             "currency": self.prof.currency, "decimals": self.prof.decimals,
             "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
