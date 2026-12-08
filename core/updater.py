@@ -2,6 +2,9 @@
 
 - version.json: {"version": "1.1.42", "sha": "...", "setup": "DaytradeBot-Setup.exe", "sha256": "...", "size": 123, "built_at": "..."}
 - 받은 설치 파일은 sha256 을 확인한 뒤에만 실행한다.
+- builds 브랜치의 '지금 커밋'을 GitHub API 로 먼저 묻고, 그 커밋에 고정된 주소로 version.json 과 설치 파일을 받는다.
+  (12-09: 브랜치 주소는 GitHub 파일 서버가 최대 5분 예전 파일을 주어, 새 버전을 올린 직후엔 앱이 못 보거나
+  version.json 과 설치 파일이 서로 다른 버전이 될 수 있었다. 커밋 주소는 내용이 바뀌지 않아 늘 맞다)
 - 설치는 프로그램이 완전히 꺼진 뒤 시작되고, 설치가 끝나면 프로그램이 다시 켜진다 (설치 파일의 [Run]).
 """
 from __future__ import annotations
@@ -10,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +27,8 @@ log = logging.getLogger("updater")
 REPO = os.environ.get("UPDATE_REPO", "kammy0328/DAYTRADE-BOT")
 BRANCH = os.environ.get("UPDATE_BRANCH", "builds")
 BASE = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}"
+RAW = f"https://raw.githubusercontent.com/{REPO}"
+API_COMMIT = f"https://api.github.com/repos/{REPO}/commits/{BRANCH}"
 
 
 def build_info() -> dict:
@@ -40,9 +46,14 @@ def _ver(v: str) -> tuple:
 
 
 class Updater:
-    def __init__(self, session_factory=None, base: str = BASE):
+    def __init__(self, session_factory=None, base: str = BASE, api: str | None = None, raw: str | None = None):
         self.current = build_info().get("version", "dev")
         self.base = base
+        # 커밋 고정 주소: 기본 저장소일 때만 (테스트처럼 base 를 직접 주면 api 도 같이 줘야 쓴다)
+        self.api = api if api is not None else (API_COMMIT if base == BASE else None)
+        self.raw = raw if raw is not None else RAW
+        self.commit = ""
+        self._dl_base = base
         self.latest: dict | None = None
         self.state = ""          # "" | checking | downloading | ready | installing | error
         self.error = ""
@@ -68,14 +79,31 @@ class Updater:
                 "built_at": (self.latest or {}).get("built_at"), "notes": (self.latest or {}).get("notes") or "",
                 "issues": list(getattr(self, "issues", []) or [])}
 
+    async def _pinned(self, s) -> str:
+        """builds 브랜치의 지금 커밋 주소. API 가 안 되면(요청 한도 등) 예전처럼 브랜치 주소."""
+        if not self.api:
+            return self.base
+        try:
+            async with s.get(self.api, headers={"Accept": "application/vnd.github.sha", "User-Agent": "DaytradeBot"}) as r:
+                if r.status == 200:
+                    sha = (await r.text()).strip()
+                    if re.fullmatch(r"[0-9a-f]{40}", sha):
+                        self.commit = sha
+                        return f"{self.raw}/{sha}"
+        except Exception:  # noqa: BLE001
+            pass
+        return self.base
+
     async def check(self) -> dict:
         self.state, self.error = "checking", ""
         try:
             async with self._sf() as s:
-                async with s.get(f"{self.base}/version.json") as r:
+                base = await self._pinned(s)
+                async with s.get(f"{base}/version.json") as r:
                     if r.status != 200:
                         raise RuntimeError(f"HTTP {r.status}")
                     self.latest = json.loads(await r.text())
+                self._dl_base = base            # 설치 파일도 같은 커밋에서 (version.json 과 짝이 맞게)
             self.state = ""
         except Exception as e:  # noqa: BLE001
             self.state, self.error = "error", f"업데이트 확인 실패: {e}"
@@ -94,7 +122,7 @@ class Updater:
         size = int(info.get("size") or 0)
         got = 0
         async with self._sf() as s:
-            async with s.get(f"{self.base}/{name}") as r:
+            async with s.get(f"{self._dl_base or self.base}/{name}") as r:
                 if r.status != 200:
                     raise RuntimeError(f"설치 파일 다운로드 실패 (HTTP {r.status})")
                 with open(dest, "wb") as f:

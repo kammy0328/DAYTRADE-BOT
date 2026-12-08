@@ -161,7 +161,17 @@
       const c = document.createElement("span"); c.className = "countdown"; c.textContent = `개장까지 ${left}`;
       ph.append(c);
     } else {
-      ph.textContent = s.phase_label;
+      // 장 마감 1시간 전부터 남은 시간 (10분 안쪽은 초까지)
+      const sec = s.close_at && s.now ? Math.round((Date.parse(s.close_at) - Date.parse(s.now)) / 1000) : -1;
+      const near = ["OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION", "CLOSING_AUCTION"].includes(s.phase) && sec > 0 && sec <= 3600;
+      if (near) {
+        const mm = Math.floor(sec / 60), ss = sec % 60;
+        ph.innerHTML = "";
+        ph.append(document.createTextNode(s.phase_label));
+        const c = document.createElement("span"); c.className = "countdown close";
+        c.textContent = `마감까지 ${sec < 600 ? `${mm}분 ${String(ss).padStart(2, "0")}초` : `${mm}분`}`;
+        ph.append(c);
+      } else ph.textContent = s.phase_label;
     }
     S.mode = gmode;
     const live = ["PREOPEN", "OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION", "CLOSING_AUCTION"].includes(s.phase);
@@ -187,14 +197,18 @@
         + `\n지수가 회복하면 자동으로 풀립니다`
         + (ivn ? `\n\n하락장 대응: 잠금이 ${s.regime.inverse.wait_min}분 넘게 이어지면 ${ivn}를 사서 잠금 동안 보유하고, 시장이 회복되면 정리합니다` : "")
       : "지수가 급락하거나 5분봉 20이평 아래에 오래 머물면 신규 매수를 멈춥니다";
-    renderIndices(s.regime, s);
+    // 지수 카드는 그 시장 실거래 엔진 것 하나로 (페이퍼·후보·동전주 화면에서도 같은 숫자, 바꿔도 다시 불러오지 않음)
+    const ixBase = S.market.replace(/_N$/, "");
+    const ixSrc = (S.states[ixBase] && S.states[ixBase].regime) || s.regime;
+    renderIndices(ixSrc, s);
     const c = $("#conn");
     const t = s.toss || { state: "demo", label: "데모" };
     const st = t.state === "ok" ? "ok" : t.state === "ws" ? (live ? "bad" : "idle")
       : ["ip", "auth", "nokey"].includes(t.state) ? "err" : "idle";
     c.className = "conn " + st;
-    $("#connText").textContent = t.label + (t.state === "ok" && s.conn.subscribed ? ` · 실시간 ${s.conn.subscribed}종목` : "");
-    c.title = `토스 Open API: ${t.label}` + (s.conn.last_error ? `\n최근 오류: ${s.conn.last_error}` : "");
+    $("#connText").textContent = t.label;
+    c.title = `토스 Open API: ${t.label}` + (t.state === "ok" && s.conn.subscribed ? ` · 실시간 시세 ${s.conn.subscribed}종목` : "")
+      + (s.conn.last_error ? `\n최근 오류: ${s.conn.last_error}` : "");
     if (s.fx_krw) S.fx = s.fx_krw;
     S.halted = S.halted || {};
     const key = sk(s);
@@ -205,9 +219,9 @@
     hb.classList.toggle("running", !halted);
     hb.setAttribute("aria-pressed", String(halted));
     // 버튼은 이 탭 시장 것만: 다른 시장 상태·모드는 위쪽 탭에 이미 보인다
-    $("#runLabel").textContent = s.shadow ? "자동매매 중" : halted ? "자동매매 시작" : "자동매매 중지";
-    $("#runSub").textContent = s.variant === "penny" ? (s.mode === "live" ? "동전주 실거래" : "동전주 가상 매매")
-      : s.shadow ? "페이퍼는 항상 켜짐" : halted ? `${mk} 정지됨` : "";
+    $("#runLabel").textContent = "자동매매";
+    $("#runSub").textContent = s.variant === "penny" ? (s.mode === "live" ? "동전주 실거래 · 항상 켜짐" : "동전주 가상 · 항상 켜짐")
+      : s.shadow ? "페이퍼 · 항상 켜짐" : halted ? `${mk} 꺼짐` : `${mk} 켜짐`;
     $("#runSub").hidden = !$("#runSub").textContent;
     hb.classList.toggle("always", !!s.shadow);
     hb.disabled = !!s.shadow;
@@ -216,8 +230,9 @@
       : halted ? `${mk} 자동 매매 시작 (다른 시장은 그 탭에서 따로 켭니다)` : `${mk} 자동 매매 정지: 신규 매수 중단, 보유 종목은 손절·익절대로 계속 관리`;
     const held = s.shadow ? (s.positions || []).length
       : Object.values(S.states || {}).reduce((a, st) => a + ((st && st.positions) || []).length, 0) || (s.positions || []).length;
-    $("#closeSub").textContent = `보유 ${held}종목`;
+    $("#closeSub").textContent = held ? `보유 ${held}종목 시장가로` : "보유 없음";
     $("#btnClose").disabled = !held;
+    $("#btnClose").classList.toggle("has", !!held);
     const au = $("#auto");
     if (s.auto) {
       // 지금 쓰는 전략은 항상 보여주고, 다음 거래일 전략 계산은 진행 상황만 짧게 덧붙인다
@@ -1262,7 +1277,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -1347,12 +1362,15 @@
   async function aiRefresh() {
     const r = await fetch(`/api/intel?t=${T}`).then((x) => x.json()).catch(() => null);
     if (!r || !r.keys) return;
-    const k = r.keys, on = !!(k.anthropic && (k.dart || k.naver_id || r.sec_email));
-    $("#aiBadge").textContent = on ? "사용 중" : k.anthropic || k.dart || k.naver_id ? "일부 설정" : "미설정";
+    const k = r.keys, cerr = Object.values(r.markets || {}).map((m) => m.claude_error).find((x) => x);
+    const on = !!k.anthropic && !cerr;
+    $("#aiBadge").textContent = !k.anthropic ? "미설정" : cerr ? "확인 필요" : "연결됨";
     $("#aiBadge").className = "sv-badge" + (on ? " on" : "");
+    $("#aiBadge").title = !k.anthropic ? "Claude API 키를 넣어 주세요" : cerr ? `Claude: ${cerr}` : "Claude API 연결됨"
+      + `${k.dart ? " · 국내 공시" : ""}${k.naver_id ? " · 국내 뉴스" : ""}${r.sec_email ? " · 미국 공시" : ""}`;
     const ph = (el, v, d) => { $(el).placeholder = v ? `저장됨 ${v} (바꿀 때만 입력)` : d; };
     ph("#aiAnth", k.anthropic, "sk-ant-..."); ph("#aiDart", k.dart, "국내 공시 (40자)"); ph("#aiNid", k.naver_id, "국내 뉴스"); ph("#aiNsec", k.naver_secret, "");
-    $("#aiSec2").value = r.sec_email || ""; $("#aiBudget").value = r.budget;
+    $("#aiSec2").value = r.sec_email || ""; $("#aiBudget").value = Number(r.budget) > 0 ? r.budget : "";
     $("#aiPw").closest(".set-row").hidden = !r.pw;
     $("#aiMat").checked = !!r.materials; $("#aiCand").checked = !!r.candidates;
     const u = r.usage || {};
@@ -1409,60 +1427,81 @@
     if (r.ok) document.querySelectorAll(".mm-opts button").forEach((x) => x.classList.toggle("sel", (x.dataset.us === "paper") === !!r.us_paper));
   }));
 
-  // ------------------------------------------------------------ 설정 → 페이퍼 기록 초기화 (두 번 눌러야 실행)
-  let rstArm = null;
-  // 초기화 대상: 그 시장 전체가 페이퍼면 그 엔진, 실거래 옆 페이퍼가 켜져 있으면 그 페이퍼
+  // ------------------------------------------------------------ 설정 → 가상 기록 초기화 (항목마다 버튼, 두 번 눌러야 실행)
+  // 주식 대상: 그 시장 전체가 페이퍼면 그 엔진, 실거래 옆 페이퍼가 켜져 있으면 그 페이퍼
   const rstKey = (m) => (["paper", "demo"].includes(((S.states || {})[m] || {}).mode) ? m : paperOn(m) ? m + "_P" : null);
-  const isPaper = (m) => !!rstKey(m);
+  const cmdPost = (body) => fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+  const jsonPost = (url, body) => fetch(`${url}?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+  const RST = [
+    { id: "KR", label: "국내 주식", sub: "실거래 옆 페이퍼 (또는 전체 페이퍼)",
+      key: () => rstKey("KR"), why: "실거래만 돌고 있어 지울 가상 기록이 없습니다",
+      run: async () => { const r = await cmdPost({ cmd: "reset_paper", market: rstKey("KR"), arg: { saver: false } }); return r.ok ? `${r.trades}건` : r; } },
+    { id: "US", label: "미국 주식", sub: "실거래 옆 페이퍼 (또는 전체 페이퍼)",
+      key: () => rstKey("US"), why: "실거래만 돌고 있어 지울 가상 기록이 없습니다",
+      run: async () => { const r = await cmdPost({ cmd: "reset_paper", market: rstKey("US"), arg: {} }); return r.ok ? `${r.trades}건` : r; } },
+    { id: "KR_N", label: "국내 동전주", sub: "가상 매매",
+      key: () => ((S.states.KR_N || {}).mode === "paper" ? "KR_N" : null), why: "실거래 중이거나 아직 켜지지 않았습니다",
+      run: async () => { const r = await cmdPost({ cmd: "reset_paper", market: "KR_N", arg: {} }); return r.ok ? `${r.trades}건` : r; } },
+    { id: "US_N", label: "미국 동전주", sub: "가상 매매",
+      key: () => ((S.states.US_N || {}).mode === "paper" ? "US_N" : null), why: "실거래 중이거나 아직 켜지지 않았습니다",
+      run: async () => { const r = await cmdPost({ cmd: "reset_paper", market: "US_N", arg: {} }); return r.ok ? `${r.trades}건` : r; } },
+    { id: "KIMP", label: "김프", sub: "김프 헤지 가상 매매", key: () => "KIMP",
+      run: async () => { const r = await jsonPost("/api/coin", { reset: true }); if (S.view === "coin") pollCoin(); return r.ok ? `${r.n}건` : r; } },
+    { id: "CSPOT", label: "코인 현물", sub: "가상 매매 중인 코인만 (실거래 코인은 그대로)", key: () => "CSPOT",
+      run: async () => { const r = await jsonPost("/api/lane", { k: "spot", action: "reset" }); return r.ok ? r.msg : r; } },
+    { id: "CFUT", label: "코인 선물", sub: "가상 매매", key: () => "CFUT",
+      run: async () => { const r = await jsonPost("/api/lane", { k: "fut", action: "reset" }); return r.ok ? r.msg : r; } },
+    { id: "SAVE", label: "장기 모으기", sub: "전체가 페이퍼일 때의 가상 모으기",
+      key: () => (rstKey("KR") === "KR" ? "SAVE" : null), why: "실거래 모으기는 실제 계좌라 지우지 않습니다",
+      run: async () => { const r = await cmdPost({ cmd: "save_config", market: "KR", arg: { reset: true } }); return r.ok ? "" : r; } },
+  ];
+  const rstArm = {};
   function rstRefresh() {
-    const paperAny = ["KR", "US"].some(isPaper);
-    [["#rstKR", "KR"], ["#rstUS", "US"]].forEach(([id, m]) => {
-      const el = $(id), has = !!(S.states || {})[m];
-      el.disabled = !has || !isPaper(m);
-      if (el.disabled) el.checked = false;
-      el.closest("label").classList.toggle("off", el.disabled);
+    const ul = $("#rstList");
+    if (!ul.children.length) {
+      RST.forEach((it) => {
+        const li = document.createElement("li");
+        li.dataset.id = it.id;
+        li.innerHTML = `<span class="rst-t"><b>${it.label}</b><small></small></span><button type="button" class="btn danger rst-b">초기화</button>`;
+        li.querySelector("button").addEventListener("click", () => rstClick(it, li));
+        ul.appendChild(li);
+      });
+    }
+    RST.forEach((it) => {
+      const li = ul.querySelector(`li[data-id="${it.id}"]`);
+      const ok = !!it.key();
+      li.classList.toggle("off", !ok);
+      li.querySelector("button").disabled = !ok;
+      if (!rstArm[it.id]) li.querySelector("small").textContent = ok ? it.sub : it.why || it.sub;
     });
-    $("#rstSave").disabled = rstKey("KR") !== "KR";      // 장기 모으기(가상)는 전체가 페이퍼일 때만 (실거래 옆 페이퍼에는 없음) if ($("#rstSave").disabled) $("#rstSave").checked = false;
-    $("#rstSave").closest("label").classList.toggle("off", $("#rstSave").disabled);
-    const any = ["#rstKR", "#rstUS", "#rstCoin", "#rstSave"].some((id) => $(id).checked);
-    $("#rstHint").textContent = !paperAny ? "지금은 실거래 모드라 주식은 초기화할 수 없습니다 (실거래 기록은 지우지 않음). 코인 페이퍼만 고를 수 있습니다."
-      : "보유 중인 가상 종목도 함께 지워집니다 (팔지 않고 없앰).";
-    $("#rstHint").className = "muted set-hint" + (!paperAny ? " warn" : "");
-    $("#rstBtn").disabled = !any;
   }
-  function rstDisarm() { clearTimeout(rstArm); rstArm = null; $("#rstBtn").classList.remove("armed"); $("#rstBtn").textContent = "고른 항목 초기화"; }
-  ["#rstKR", "#rstUS", "#rstCoin", "#rstSave"].forEach((id) => $(id).addEventListener("change", () => { rstDisarm(); rstRefresh(); }));
-  $("#rstBtn").addEventListener("click", async () => {
-    const b = $("#rstBtn");
-    if (!rstArm) {
-      b.classList.add("armed"); b.textContent = "한 번 더 누르면 지웁니다 (되돌릴 수 없음)";
-      rstArm = setTimeout(rstDisarm, 5000);
+  function rstDisarm(id) {
+    const ids = id ? [id] : Object.keys(rstArm);
+    ids.forEach((k) => {
+      clearTimeout(rstArm[k]); delete rstArm[k];
+      const li = $("#rstList").querySelector(`li[data-id="${k}"]`);
+      if (li) { const b = li.querySelector("button"); b.classList.remove("armed"); b.textContent = "초기화"; }
+    });
+    rstRefresh();
+  }
+  async function rstClick(it, li) {
+    const b = li.querySelector("button");
+    if (!rstArm[it.id]) {
+      rstDisarm();
+      b.classList.add("armed"); b.textContent = "한 번 더";
+      li.querySelector("small").textContent = "한 번 더 누르면 지웁니다 (되돌릴 수 없음)";
+      rstArm[it.id] = setTimeout(() => rstDisarm(it.id), 5000);
       return;
     }
-    rstDisarm(); b.disabled = true;
-    const done = [], fail = [];
-    const post = (body) => fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
-    for (const [id, m, label] of [["#rstKR", "KR", "국내"], ["#rstUS", "US", "미국"]]) {
-      if (!$(id).checked) continue;
-      const r = await post({ cmd: "reset_paper", market: rstKey(m), arg: { saver: m === "KR" && rstKey(m) === "KR" && $("#rstSave").checked } });
-      (r.ok ? done : fail).push(r.ok ? `${label} ${r.trades}건` : `${label}: ${r.msg}`);
-    }
-    if ($("#rstSave").checked && !$("#rstKR").checked) {
-      const r = await post({ cmd: "save_config", market: "KR", arg: { reset: true } });
-      (r.ok ? done : fail).push(r.ok ? "장기 모으기" : `장기 모으기: ${r.msg}`);
-    }
-    if ($("#rstCoin").checked) {
-      const r = await fetch(`/api/coin?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reset: true }) })
-        .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
-      (r.ok ? done : fail).push(r.ok ? `코인 ${r.n}건` : `코인: ${r.msg}`);
-      if (S.view === "coin") pollCoin();
-    }
-    D.key = ""; pollDash();
-    $("#rstMsg").textContent = (done.length ? `초기화했습니다: ${done.join(", ")}` : "") + (fail.length ? ` 실패: ${fail.join(" / ")}` : "");
-    $("#rstMsg").className = "tst-msg " + (fail.length ? "bad" : "ok");
-    rstRefresh();
-  });
+    rstDisarm(it.id); b.disabled = true;
+    const r = await it.run();
+    const bad = r && typeof r === "object";
+    $("#rstMsg").textContent = bad ? `${it.label}: ${r.msg || "실패"}` : `${it.label} 초기화했습니다${r ? ` (${r})` : ""}`;
+    $("#rstMsg").className = "tst-msg " + (bad ? "bad" : "ok");
+    D.key = ""; pollDash(); rstRefresh();
+  }
 
   // ------------------------------------------------------------ 설정 → 대기 자금 모으기 (국내, 기본 꺼짐)
   const svState = () => (S.states && S.states.KR && S.states.KR.save) || null;
@@ -1765,7 +1804,8 @@
       b.classList.toggle("closed-mkt", !open);
       const kind = m.penny ? (st && st.mode === "live" ? "실거래" : "가상 매매") : k.endsWith("_C") ? "후보" : k.endsWith("_P") ? "페이퍼"
         : st && st.mode === "live" ? "실거래" : "페이퍼";
-      const t = `${m.label} · ${kind} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
+      const t = m.starting ? `${m.label} · 켜는 중` : `${m.label} · ${kind} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;
+      b.classList.toggle("starting", !!m.starting);
       b.setAttribute("aria-label", t); b.title = t;
     }
     const coin = [["COIN", "coin", "김프"], ["CSPOT", "cspot", "현물"], ["CFUT", "cfut", "선물"]].map(([key, view, label]) => {
@@ -1840,7 +1880,8 @@
     S.rows.forEach((r) => r.remove()); S.rows.clear(); S.watchSeeded = false;
     S.cards.forEach((c) => c.remove()); S.cards.clear(); S.lastExit = {};
     S.histKey = S.reasonsKey = null;
-    $("#idx").innerHTML = "";
+    const ixBase = (S.market || "").replace(/_N$/, "");
+    if (S.idxBase !== ixBase) { $("#idx").innerHTML = ""; S.idxBase = ixBase; }   // 같은 시장(실거래·페이퍼·후보·동전주)이면 지수 카드 그대로
     if (S.candle) { S.candle.setData([]); S.vwap.setData([]); if (S.candle.setMarkers) S.candle.setMarkers([]); }
     if (S.candle) S.lines.forEach((l) => { try { S.candle.removePriceLine(l); } catch (e) { /* 이미 없음 */ } });
     S.lines = [];
@@ -1899,6 +1940,12 @@
 
   async function loadMarket() {
     let s = await fetch(`/api/snapshot?t=${T}&m=${vk()}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!s && S.market.endsWith("_N")) {                 // 동전주 탭이 아직 켜지는 중: 비워 두고 곧 다시
+      const m = S.market;
+      $("#chartTitle").textContent = "동전주 탭을 켜는 중입니다 (잠시 뒤 자동으로 보입니다)";
+      setTimeout(() => { if (S.market === m && (!S.snap || sk(S.snap) !== m)) { clearView(); loadMarket(); } }, 2000);
+      return;
+    }
     if (!s) {                                            // 페이퍼가 꺼져 있으면 실거래 화면으로
       S.pv[S.market] = "live";
       s = await fetch(`/api/snapshot?t=${T}&m=${S.market}`).then((r) => r.json());
@@ -2091,7 +2138,55 @@
     if (!d) return;
     D.data = d;
     if (S.view === "dash") renderDash(d);
+    pollAdvice();
   }
+  // ------------------------------------------------------------ 자산 배분 판단 (Claude)
+  let advAt = 0;
+  async function pollAdvice(force) {
+    if (!force && performance.now() - advAt < 30000) return;
+    advAt = performance.now();
+    const a = await fetch(`/api/advice?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!a || a.ok === false && !a.last) { $("#adv").hidden = true; return; }
+    (a.alerts || []).forEach((x) => toast("자산 배분: " + x.split("\n")[0]));
+    renderAdvice(a);
+  }
+  function renderAdvice(a) {
+    $("#adv").hidden = false;
+    $("#advCash").textContent = a.cash ? `${Math.round(a.cash).toLocaleString("ko-KR")}원` : "입력";
+    const L = a.last;
+    $("#advRun").disabled = !!a.running;
+    $("#advRun").textContent = a.running ? "판단하는 중…" : "다시 판단";
+    if (!L) {
+      $("#advSum").textContent = a.error || "아직 판단이 없습니다. '다시 판단'을 누르면 바로 판단합니다 (Claude API 키 필요).";
+      return;
+    }
+    const t = new Date(L.at * 1000);
+    $("#advMeta").textContent = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")} 판단`
+      + (L.total ? ` · 총자산 ${wonK(L.total)}` : "") + ` · 다음 판단까지 ${Math.ceil((a.next_in || 0) / 60)}분 · 투자 자문이 아닙니다`;
+    $("#advSum").textContent = L.summary || "";
+    $("#advTg").innerHTML = (L.targets || []).map((x) => `<div class="adv-row" title="${escapeHtml(x.why || "")}"><span>${escapeHtml(x.bucket)}</span>`
+      + `<i class="adv-bar"><b style="width:${Math.min(100, x.pct)}%"></b></i><em>${x.pct.toFixed(0)}%</em><small>${escapeHtml(x.why || "")}</small></div>`).join("");
+    $("#advMv").innerHTML = (L.moves || []).length ? L.moves.map((m) => `<li><span class="adv-u ${m.urgency.startsWith("지금") ? "now" : ""}">${escapeHtml(m.urgency)}</span>`
+      + `<b>${escapeHtml(m.from)} → ${escapeHtml(m.to)}</b> ${Math.round(m.krw).toLocaleString("ko-KR")}원<small>${escapeHtml(m.why || "")}</small></li>`).join("")
+      : '<li class="empty">지금은 옮길 돈이 없습니다</li>';
+    $("#advWatch").innerHTML = (L.watch || []).map((w) => `<p>· ${escapeHtml(w)}</p>`).join("");
+  }
+  $("#advRun").addEventListener("click", async () => {
+    $("#advRun").disabled = true; $("#advRun").textContent = "판단하는 중…";
+    const r = await fetch(`/api/advice?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "run" }) })
+      .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    if (!r.ok) toast(r.msg || "판단하지 못했습니다", true);
+    pollAdvice(true);
+  });
+  $("#advCash").addEventListener("click", async () => {
+    const cur = (($("#advCash").textContent || "").replace(/[^0-9]/g, "")) || "";
+    const v = prompt("토스·업비트 밖에 있는 투자 가능한 현금 (원)", cur);
+    if (v == null) return;
+    const r = await fetch(`/api/advice?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cash: v }) })
+      .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    toast(r.msg || (r.ok ? "저장했습니다" : "실패"), !r.ok);
+    pollAdvice(true);
+  });
   // 자금 배분 제안: 옮길 곳·이유·바로 할 수 있는 동작
   const ALV = { move: "옮기기", warn: "주의", info: "참고" };
   // 새 자금 배분 제안(환전·운용 금액·장기 계획)이 생기면 오른쪽 아래에 한 번 알린다 (본 제안은 다시 띄우지 않음)
@@ -2399,12 +2494,49 @@
       + ` · 최고 ${pct(r.up_after)} · 60분 뒤 ${pct(r.close_after)}</span></li>`).join("");
   }
   // ------------------------------------------------------------ 봇에게 묻기 (Claude)
-  const ask = { busy: false };
+  const ask = { busy: false, qk: "" };
+  // 빠른 질문: 지금 보고 있는 화면과 상태에 맞게 바뀐다
+  function askPresets() {
+    const g = groupOf();
+    if (g === "dash") return ["자산 배분을 어떻게 하면 좋을까?", "오늘 전체 손익 요약해줘", "어느 전략이 제일 잘 되고 있어?", "옮겨야 할 돈이 있어?"];
+    if (g === "hold") return ["장기 모으기는 지금 어떻게 되고 있어?", "지금 모으기 계획이 괜찮아?", "모은 주식 손익은 어때?", "하루 금액을 바꾸면 어떻게 돼?"];
+    if (S.view === "coin") return ["김프가 지금 어때?", "김프 헤지는 언제 들어가?", "지금까지 김프 매매 결과는?", "김프가 왜 마이너스야?"];
+    if (S.view === "cspot" || S.view === "cfut") {
+      const sp = S.view === "cspot";
+      return [sp ? "코인 현물은 왜 지금 안 사?" : "코인 선물은 왜 지금 안 들어가?", "어떤 전략으로 매매해?", sp ? "실거래는 언제 시작돼?" : "선물 백테스트 결과는?", "최근 진단 결과는?"];
+    }
+    const st = (vk().endsWith("_P") ? S.pstates[S.market] : vk().endsWith("_C") ? S.cstates[S.market] : S.states[S.market]) || {};
+    const open = ["OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION"].includes(st.phase);
+    const pos = (st.positions || []).length, halted = st.risk && st.risk.manual_pause, locked = st.regime && st.regime.locked;
+    const nm = mkName(S.market);
+    const q = [];
+    if (S.market.endsWith("_N")) q.push("동전주는 언제 실거래로 바뀌어?");
+    if (vk().endsWith("_C")) q.push("후보 전략이 지금 전략보다 나아?");
+    if (halted && !st.shadow) q.push("자동매매가 왜 꺼져 있어?");
+    if (open) {
+      if (pos) q.push("지금 보유 종목은 언제 팔아?");
+      else q.push(`${nm} 지금 왜 안 사?`);
+      if (locked) q.push("시장 필터는 언제 풀려?");
+      q.push("감시 종목 중 제일 가까운 건 뭐야?");
+    } else {
+      q.push(`${nm} 오늘 어땠어?`, "다음 장엔 어떤 전략이야?");
+    }
+    q.push("거래가 적은 이유가 뭐야?", "최근 막힌 신호는 어땠어?");
+    return [...new Set(q)].slice(0, 4);
+  }
+  function askQuick() {
+    const qs = askPresets(), k = qs.join("|");
+    if (k === ask.qk) return;
+    ask.qk = k;
+    $("#askQuick").innerHTML = qs.map((x) => `<button type="button">${escapeHtml(x)}</button>`).join("");
+  }
+  const askView = () => ({ view: groupOf() === "stock" ? vk() : S.view, label: groupOf() === "stock" ? mkName(vk()) : S.view });
   function askOpen(open) {
     const p = $("#askPanel"), b = $("#btnAsk");
     if (open === !p.hidden) return;
     b.setAttribute("aria-expanded", String(open));
     if (open) {
+      askQuick();
       p.hidden = false; p.classList.add("opening"); void p.offsetWidth;
       requestAnimationFrame(() => p.classList.remove("opening"));
       setTimeout(() => $("#askIn").focus(), 60);
@@ -2426,13 +2558,13 @@
     askAdd("q", q);
     const w = askAdd("a wait", "상태를 읽고 생각하는 중");
     try {
-      const r = await fetch(`/api/ask?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q }) })
+      const r = await fetch(`/api/ask?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q, ...askView() }) })
         .then((x) => x.json()).catch(() => ({ ok: false, msg: "프로그램에 연결하지 못했습니다" }));
       w.classList.remove("wait");
       if (r.ok) {
         w.textContent = r.answer;
         const u = r.usage || {};
-        if (u.spent_usd != null) $("#askUse").textContent = `오늘 Claude 사용 $${Number(u.spent_usd).toFixed(3)}` + (u.limit_usd ? ` / $${Number(u.limit_usd).toFixed(2)}` : "");
+        if (u.spent_usd != null) $("#askUse").textContent = `오늘 Claude 사용 $${Number(u.spent_usd).toFixed(3)}` + (Number(u.limit_usd) > 0 ? ` / $${Number(u.limit_usd).toFixed(2)}` : "");
       } else { w.classList.add("err"); w.textContent = r.msg || "답을 받지 못했습니다"; }
     } finally {
       ask.busy = false; $("#askGo").disabled = false; $("#askLog").scrollTop = $("#askLog").scrollHeight;
@@ -2450,6 +2582,13 @@
     if (e.key === "Escape") askOpen(false);
   });
   $("#askQuick").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) askSend(b.textContent); });
+  setInterval(() => { if (!$("#askPanel").hidden && !ask.busy) askQuick(); }, 4000);
+  // 묻기 창 밖을 누르면 닫는다 (묻기 버튼·대화창 안은 그대로)
+  document.addEventListener("mousedown", (e) => {
+    const p = $("#askPanel");
+    if (p.hidden || p.contains(e.target) || $("#btnAsk").contains(e.target) || document.querySelector("dialog[open]")) return;
+    askOpen(false);
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && $("#lock").hidden
         && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "") && !document.querySelector("dialog[open]")) {
@@ -2936,13 +3075,19 @@
     setInterval(checkUpdate, 5 * 60 * 1000);
     initChart();
     S.markets = await fetch(`/api/markets?t=${T}`).then((r) => r.json());
-    // 동전주 탭은 토스 연결 뒤 조금 늦게 켜진다: 시장 목록을 30초마다 다시 받아 새 탭을 붙인다
-    setInterval(async () => {
+    // 시장 목록 다시 받기: 처음 2분과 켜지는 탭이 있을 때는 3초마다, 그 뒤로는 30초마다
+    const bootAt = Date.now();
+    const refreshMarkets = async () => {
       const m = await fetch(`/api/markets?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-      if (Array.isArray(m) && m.length && (m.length !== S.markets.length || m.some((x, i) => x.market !== S.markets[i].market))) {
-        S.markets = m; renderTabs();
-      } else if (Array.isArray(m) && m.length) S.markets = m;
-    }, 30000);
+      if (Array.isArray(m) && m.length) {
+        const changed = m.length !== S.markets.length || m.some((x, i) => x.market !== S.markets[i].market || !!x.starting !== !!S.markets[i].starting);
+        S.markets = m;
+        if (changed) renderTabs();
+      }
+      const fast = Date.now() - bootAt < 120000 || (S.markets || []).some((x) => x.starting);
+      setTimeout(refreshMarkets, fast ? 3000 : 30000);
+    };
+    setTimeout(refreshMarkets, 3000);
     // 장이 열려 있는 시장을 먼저 보여준다
     let saved = null;
     try { saved = localStorage.getItem("dtb.market"); } catch (e) { /* 저장소 없음 */ }

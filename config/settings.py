@@ -278,7 +278,7 @@ class IntelSettings:
     """재료(뉴스·공시) 판단과 Claude 전략 후보 제안. 키가 있어야 동작하고, 매매 판단에는 아직 쓰지 않는다."""
     materials: bool = True            # 감시 종목 재료를 모아 Claude 가 호재·악재 판단 (기록·표시)
     candidates: bool = True           # 장 마감 뒤 Claude 가 전략 후보를 제안 → 리플레이 검증을 통과할 때만 사용
-    budget_usd: float = 1.0           # 하루 Claude API 사용 상한 (달러, 국내·미국 합계)
+    budget_usd: float = 0.0           # 하루 Claude API 사용 상한 (달러, 국내·미국 합계). 0 = 제한 없음 (안전 한도 $20 은 따로)
     sec_email: str = ""               # 미국 공시(SEC EDGAR)용 연락처. 비우면 미국 재료는 받지 않음
 
 
@@ -478,6 +478,8 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
     s.intel.materials = _env("AI_MATERIALS", s.intel.materials, bool)
     s.intel.candidates = _env("AI_CANDIDATES", s.intel.candidates, bool)
     s.intel.budget_usd = _env("AI_BUDGET_USD", s.intel.budget_usd, float)
+    if s.intel.budget_usd == 1.0 and not _env("AI_BUDGET_SET", False, bool):
+        s.intel.budget_usd = 0.0       # 예전 기본값($1)은 사용자가 정한 게 아니라 '제한 없음'으로 (직접 정한 값은 그대로)
     s.intel.sec_email = _env("SEC_EMAIL", s.intel.sec_email)
     s.ui_port = _env("UI_PORT", s.ui_port, int)
     excl = _env("SCANNER_EXCLUDE_SYMBOLS" if s.market == "KR" else f"{s.market}_SCANNER_EXCLUDE_SYMBOLS", "")

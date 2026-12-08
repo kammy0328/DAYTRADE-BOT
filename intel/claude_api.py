@@ -79,8 +79,16 @@ class Claude:
         except OSError:
             pass
 
+    SAFETY_USD = 20.0
+
+    def _cap(self) -> float:
+        return self.daily_usd if self.daily_usd and self.daily_usd > 0 else self.SAFETY_USD
+      # 한도를 '제한 없음'으로 둬도 하루 이만큼은 넘지 않는다 (오류로 같은 질문을 계속 보내는 경우 막기)
+
     def over_budget(self) -> bool:
-        return self.usage()["usd"] >= self.daily_usd
+        used = self.usage()["usd"]
+        cap = self.daily_usd if self.daily_usd and self.daily_usd > 0 else self.SAFETY_USD
+        return used >= cap
 
     # ------------------------------------------------------------------ 호출
     async def ask_json(self, system: str, user: str, model: str = MODEL_FAST, max_tokens: int = 600,
@@ -90,7 +98,7 @@ class Claude:
             self.last_error = "Claude API 키 없음"
             return None
         if self.over_budget():
-            self.last_error = f"오늘 사용 한도 ${self.daily_usd:.2f} 도달"
+            self.last_error = f"오늘 사용 한도 ${self._cap():.2f} 도달"
             return None
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
@@ -131,7 +139,8 @@ class Claude:
             self.last_error = "Claude API 키가 없습니다 (설정 > AI·재료)"
             return None
         if self.over_budget():
-            self.last_error = f"오늘 Claude 사용 한도 ${self.daily_usd:.2f}에 닿았습니다 (설정 > AI·재료에서 바꿀 수 있음)"
+            self.last_error = (f"오늘 Claude 사용 한도 ${self._cap():.2f}에 닿았습니다 (설정 > AI·재료에서 바꿀 수 있음)" if self.daily_usd > 0
+                               else f"오늘 Claude 사용이 안전 한도 ${self._cap():.0f}에 닿았습니다 (오류로 같은 요청이 반복된 것일 수 있음)")
             return None
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))

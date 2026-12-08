@@ -67,7 +67,7 @@ class Materials:
         errs = [x.error for x in (self.dart, self.news, self.edgar) if x is not None and x.error]
         if self.claude.last_error:
             errs.append("Claude: " + self.claude.last_error)
-        return {"on": self.on, "claude": self.claude.ready, "sources": {
+        return {"on": self.on, "claude": self.claude.ready, "claude_error": self.claude.last_error or "", "sources": {
             "dart": bool(self.dart and self.dart.ready), "news": bool(self.news and self.news.ready),
             "sec": bool(self.edgar and self.edgar.ready)}, "errors": errs, "usage": self.claude.usage()}
 

@@ -569,7 +569,11 @@ class Engine:
         self._persist_state()
         for t in self._tasks:
             t.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        # 감시 종목 준비(분봉 받기) 작업도 멈춘다 (12-09: 모드 전환 뒤 닫힌 연결로 받으려다 AssertionError 가 쌓였다)
+        prep = [t for t in getattr(self.scanner, "_prep_tasks", {}).values() if not t.done()]
+        for t in prep:
+            t.cancel()
+        await asyncio.gather(*self._tasks, *prep, return_exceptions=True)
         clients = {id(self.md): self.md, id(self.trading): self.trading} if self._owns_clients else \
             ({id(self.trading): self.trading} if self.trading is not self.md else {})
         for c in clients.values():
@@ -2720,6 +2724,7 @@ class Engine:
             "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
             "next_open": self.schedule.next_open(now).isoformat(),
+            "close_at": datetime.combine(now.date(), self.schedule.close_t, tzinfo=now.tzinfo).isoformat(),
             "risk": self.risk.to_dict(), "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
             "save": self.saver.view() if self.saver is not None else None,
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],

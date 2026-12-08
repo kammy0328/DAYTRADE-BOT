@@ -376,9 +376,14 @@ class TossClient(MarketDataClient, TradingClient):
         out = []
         for it in (res or {}).get("rankings", []):
             p = it.get("price") or {}
-            out.append(RankingItem(rank=int(it.get("rank", 0)), symbol=it["symbol"], last_price=_f(p.get("lastPrice")),
+            last, vol, amt = _f(p.get("lastPrice")), _f(it.get("tradingVolume")), _f(it.get("tradingAmount"))
+            if market == "US" and last and vol:
+                # 12-09: 토스 순위의 미국 거래대금은 원화로 온다 (TROO $1.66 에 37억). 리플레이(가격×거래량, 달러)와
+                # 같은 기준이 되게 달러로 바꾼다 (설정의 미국 거래대금 기준도 달러)
+                amt = last * vol
+            out.append(RankingItem(rank=int(it.get("rank", 0)), symbol=it["symbol"], last_price=last,
                                    base_price=_f(p.get("basePrice")), change_rate=_f(p.get("changeRate")),
-                                   volume=_f(it.get("tradingVolume")), amount=_f(it.get("tradingAmount"))))
+                                   volume=vol, amount=amt))
         return out
 
     async def get_stocks(self, symbols: list[str]) -> dict[str, StockInfo]:

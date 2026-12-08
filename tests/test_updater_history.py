@@ -53,6 +53,34 @@ async def test_update_rejects_tampered_file(tmp_path, monkeypatch):
         await srv.close()
 
 
+async def test_update_uses_commit_pinned_files(tmp_path, monkeypatch):
+    """브랜치 주소(캐시로 예전 파일)가 아니라 지금 커밋 주소에서 version.json 과 설치 파일을 받는다."""
+    monkeypatch.setattr(up, "DATA_DIR", tmp_path)
+    sha = "a" * 40
+    new, old = b"MZ" + b"n" * 3000, b"MZ" + b"o" * 3000
+    app = web.Application()
+    app.router.add_get("/api/commits/builds", lambda r: web.Response(text=sha))
+    app.router.add_get(f"/raw/{sha}/version.json", lambda r: web.json_response(
+        {"version": "1.1.9", "setup": "DaytradeBot-Setup.exe", "sha256": hashlib.sha256(new).hexdigest(), "size": len(new)}))
+    app.router.add_get(f"/raw/{sha}/DaytradeBot-Setup.exe", lambda r: web.Response(body=new))
+    app.router.add_get("/stale/version.json", lambda r: web.json_response({"version": "1.1.3"}))
+    app.router.add_get("/stale/DaytradeBot-Setup.exe", lambda r: web.Response(body=old))
+    srv = TestServer(app)
+    await srv.start_server()
+    try:
+        root = str(srv.make_url("")).rstrip("/")
+        u = up.Updater(base=root + "/stale", api=root + "/api/commits/builds", raw=root + "/raw")
+        u.current = "1.1.3"
+        st = await u.check()
+        assert st["available"] and st["latest"] == "1.1.9" and u.commit == sha
+        assert (await u.download()).read_bytes() == new
+        u2 = up.Updater(base=root + "/stale", api=root + "/nope", raw=root + "/raw")   # API 실패 → 브랜치 주소로
+        u2.current = "1.1.3"
+        assert not (await u2.check())["available"]
+    finally:
+        await srv.close()
+
+
 def test_dev_build_never_offers_update():
     u = up.Updater()
     u.current, u.latest = "dev", {"version": "9.9.9"}

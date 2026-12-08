@@ -210,6 +210,8 @@ class UIServer:
         self.app.router.add_post("/api/lane", self.lane_api)
         self.app.router.add_get("/api/penny", self.penny_api)
         self.app.router.add_post("/api/penny", self.penny_api)
+        self.app.router.add_get("/api/advice", self.advice_api)
+        self.app.router.add_post("/api/advice", self.advice_api)
         self.app.router.add_get("/api/upbit", self.upbit_api)
         self.app.router.add_post("/api/upbit", self.upbit_api)
         self.app.router.add_get("/api/paper", self.paper_api)
@@ -387,6 +389,8 @@ class UIServer:
         if act == "retune":
             asyncio.ensure_future(hub.retune(force=True))
             return web.json_response({"ok": True, "msg": "다시 계산을 시작했습니다 (처음엔 기록을 받느라 몇 분)"})
+        if act == "reset":
+            return web.json_response(ln.reset_paper())
         if act == "share":
             try:
                 v = float(body.get("value"))
@@ -399,6 +403,19 @@ class UIServer:
             ln.save()
             return web.json_response({"ok": True})
         return web.json_response({"ok": False, "msg": "알 수 없는 요청"})
+
+    async def advice_api(self, req: web.Request) -> web.Response:
+        """대시보드 '자산 배분 판단': 보기(GET) · 보유 현금 넣기 · 다시 판단(POST)."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        fn = getattr(self, "on_advice", None)
+        if fn is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 쓸 수 없습니다"})
+        body = await req.json() if req.method == "POST" else {}
+        res = await fn(body)
+        if req.method == "GET":
+            res["alerts"], self.advice_alerts = getattr(self, "advice_alerts", []) or [], []
+        return web.Response(text=_dumps(res), content_type="application/json")
 
     async def penny_api(self, req: web.Request) -> web.Response:
         """동전주 탭: 상태 보기 (GET) · 총자산 중 쓸 몫 (POST {m, share})."""
@@ -493,10 +510,18 @@ class UIServer:
                 "mode": e.mode, "paper_on": m in (self.paper or {}), "cand_on": m in (self.cand or {}),
                 "cand_label": ((self.cand or {}).get(m).cand or {}).get("label") if m in (self.cand or {}) else None}
                for m, e in self.engines.items()]
-        for m, e in self._penny_engines().items():          # 동전주 탭: 국내·미국 뒤에
-            out.append({"market": f"{m}_N", "label": f"{e.prof.label} 동전주", "phase": e.phase.value,
-                        "open": e._is_market_hours(), "mode": e.mode, "paper_on": False, "cand_on": False,
-                        "penny": True, "base": m, "lane": e.lane_info() if e.lane_info is not None else None})
+        pl = getattr(self, "penny", None)
+        pens = self._penny_engines()
+        will = pl is not None and getattr(getattr(pl, "r", None), "_shared", None) is not None   # 토스 연결 실행이면 곧 켜진다
+        for m, me in self.engines.items():                  # 동전주 탭: 국내·미국 뒤에 (켜지는 중이어도 탭은 바로 보이게)
+            e = pens.get(m)
+            if e is None and not will:
+                continue
+            src = e or me
+            out.append({"market": f"{m}_N", "label": f"{me.prof.label} 동전주", "phase": src.phase.value,
+                        "open": src._is_market_hours(), "mode": e.mode if e is not None else "paper", "paper_on": False,
+                        "cand_on": False, "penny": True, "base": m, "starting": e is None,
+                        "lane": e.lane_info() if e is not None and e.lane_info is not None else None})
         return web.Response(text=_dumps(out), content_type="application/json")
 
     async def coin_view(self, req: web.Request) -> web.Response:

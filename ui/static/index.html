@@ -100,11 +100,11 @@
     <div class="pnl-sub"><span id="pnlPct">0.00%</span><span class="sep"></span>실현 <b id="realized">0</b><span class="sep"></span>평가 <b id="unrealized">0</b><span class="sep krw-sep" id="pnlKrwSep" hidden></span><span class="pnl-krw" id="pnlKrw" hidden></span></div>
     <div class="ctl">
       <button type="button" class="ctl-run" id="btnHalt" aria-pressed="true">
-        <span class="ctl-ico" aria-hidden="true"><svg viewBox="0 0 20 20"><path/></svg></span>
-        <span class="ctl-txt"><b id="runLabel">자동매매 시작</b><small id="runSub">정지됨</small></span>
+        <span class="ctl-txt"><b id="runLabel">자동매매</b><small id="runSub">꺼짐</small></span>
+        <span class="sw" aria-hidden="true"><i></i></span>
       </button>
       <button type="button" class="ctl-close" id="btnClose">
-        <span class="ctl-txt"><b>포지션 전부 종료</b><small id="closeSub">보유 0종목</small></span>
+        <span class="ctl-txt"><b>포지션 정리</b><small id="closeSub">보유 없음</small></span>
       </button>
       <button type="button" class="ctl-snd" id="btnSound" aria-pressed="true" title="체결 소리 켜기/끄기">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h3l4-3v10l-4-3H3z"/><path class="wave" d="M13 7.5a3.5 3.5 0 010 5M15.5 5.5a6.5 6.5 0 010 9"/></svg>
@@ -168,6 +168,7 @@
       <div class="cc-s" id="asSub">계좌를 읽는 중</div>
       <div class="cc-s as-tax" id="asTax" hidden></div>
       <div class="as-fx" id="asFx" hidden></div>
+      <div class="as-cash"><span>토스·업비트 밖 보유 현금</span><button type="button" class="cap" id="advCash" title="은행 등에 있는 투자 가능한 현금. 배분 판단에 함께 넣습니다">입력</button></div>
     </div>
     <div class="as-chart"><div class="chart" id="assetChart"></div>
       <div class="legend as-lg"><span class="lg c0">전체 자산</span><span class="lg as-pr">넣은 돈</span></div>
@@ -184,6 +185,13 @@
       <div class="dt-v sm" id="dHoldV">-</div><div class="cc-s" id="dHoldS">꺼져 있음</div></div>
     <div class="dt dt-info"><div class="cc-h"><b>보유</b></div><div class="dt-v sm" id="dPos">-</div><div class="cc-s" id="dFx"></div></div>
   </div>
+  <section class="adv" id="adv" aria-label="자산 배분 판단">
+    <div class="adv-head"><h2>자산 배분 판단</h2><span class="muted" id="advMeta">Claude 가 계좌 잔고·전략 성적·시장을 함께 보고 4시간마다 판단합니다 · 투자 자문이 아닙니다</span>
+      <button type="button" class="btn ghost" id="advRun">다시 판단</button></div>
+    <p class="adv-sum" id="advSum">아직 판단이 없습니다.</p>
+    <div class="adv-body"><div class="adv-tg" id="advTg"></div><div class="adv-mv"><b>옮기면 좋은 돈</b><ul id="advMv"><li class="empty">없음</li></ul>
+      <div class="adv-watch" id="advWatch"></div></div></div>
+  </section>
   <section class="alloc" id="alloc" hidden aria-label="자금 배분 제안">
     <div class="alloc-head"><h2>자금 배분 판단</h2><span class="muted">5분마다 단타 실력·규모·환율·시장을 보고 판단 · 투자 자문이 아닙니다 · 환전·입금은 토스 앱에서 직접</span>
       <button type="button" class="btn ghost al-auto" id="alAuto" title="장기 모으기 계획 제안을 묻지 않고 바로 적용합니다 (실거래만, 환전은 하지 않음)">장기 계획 제안: 직접 수락</button></div>
@@ -424,7 +432,7 @@
   <div><b id="utTitle">새 버전이 있습니다</b><small id="utNotes"></small></div>
   <button type="button" class="btn arm" id="utGo">업데이트</button><button type="button" class="btn ghost" id="utLater">나중에</button>
 </div>
-<footer class="foot"><span id="footStatus"></span><span class="foot-r"><span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span><span><button type="button" class="ver" id="keysBtn">단축키 ?</button> · 차트: TradingView Lightweight Charts</span></span></footer>
+<footer class="foot"><span id="footStatus"></span><span class="foot-r"><span class="conn" id="conn" title="토스 Open API 연결 상태"><i class="dot"></i><span id="connText">연결 중</span></span><span><button type="button" class="ver" id="keysBtn">단축키 ?</button></span></span></footer>
 
 <div class="kill" id="kill" hidden>
   <div class="kill-sweep"></div>
@@ -546,7 +554,7 @@
       <label class="set-row"><span>네이버 Client ID</span><input id="aiNid" type="password" autocomplete="off" spellcheck="false" placeholder="국내 뉴스"></label>
       <label class="set-row"><span>네이버 Secret</span><input id="aiNsec" type="password" autocomplete="off" spellcheck="false"></label>
       <label class="set-row"><span>SEC 연락처</span><input id="aiSec2" type="email" autocomplete="off" spellcheck="false" placeholder="미국 공시용 이메일 (선택)"></label>
-      <label class="set-row"><span>하루 사용 한도</span><span class="ai-budget">$ <input id="aiBudget" inputmode="decimal" autocomplete="off"> <small class="muted" id="aiUsage"></small></span></label>
+      <label class="set-row"><span>하루 사용 한도</span><span class="ai-budget">$ <input id="aiBudget" inputmode="decimal" autocomplete="off" placeholder="제한 없음"> <small class="muted" id="aiUsage"></small></span></label>
       <label class="set-row tg-switch"><span>재료 판단</span><input type="checkbox" id="aiMat"></label>
       <label class="set-row tg-switch"><span>AI 전략 후보 제안</span><input type="checkbox" id="aiCand"></label>
       <label class="set-row"><span>시작 암호</span><input id="aiPw" type="password" autocomplete="off" placeholder="키를 바꿀 때만"></label>
@@ -577,16 +585,9 @@
       <p class="muted set-hint" id="mmHint"></p>
     </section>
     <section class="set-sec" id="rstSec">
-      <h4>페이퍼 기록 초기화</h4>
-      <p>가상 매매를 처음부터 다시 시작합니다. 고른 항목의 가상 보유·매매 기록·오늘 손익·손실 한도 상태를 지우고, 주식은 지금 운용 금액으로 다시 시작합니다. 실거래 기록과 실제 계좌는 건드리지 않습니다.</p>
-      <div class="rst-opts">
-        <label><input type="checkbox" id="rstKR" checked><span>국내 주식</span></label>
-        <label><input type="checkbox" id="rstUS" checked><span>미국 주식</span></label>
-        <label><input type="checkbox" id="rstCoin"><span>코인 (김프 헤지 · 선물)</span></label>
-        <label><input type="checkbox" id="rstSave"><span>장기 모으기 (가상)</span></label>
-      </div>
-      <p class="muted set-hint" id="rstHint"></p>
-      <button type="button" class="btn danger wide" id="rstBtn">고른 항목 초기화</button>
+      <h4>가상 기록 초기화</h4>
+      <p>항목마다 가상 보유·매매 기록·오늘 손익을 지우고 처음부터 다시 시작합니다. 실거래 기록과 실제 계좌는 건드리지 않습니다. 버튼을 한 번 더 눌러야 지워집니다.</p>
+      <ul class="rst-list" id="rstList"></ul>
       <p class="tst-msg" id="rstMsg" role="status"></p>
     </section>
     <section class="set-sec">
@@ -599,6 +600,7 @@
       <ol class="tst-steps" id="tstSteps"></ol>
       <p class="tst-msg" id="tstMsg" role="status"></p>
     </section>
+    <p class="muted oss">차트: TradingView Lightweight Charts™ · Copyright © TradingView, Inc. (tradingview.com) · Apache License 2.0</p>
     <menu><button value="ok" class="btn arm">닫기</button></menu>
   </form>
 </dialog>

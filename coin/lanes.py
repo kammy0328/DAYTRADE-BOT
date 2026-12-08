@@ -82,6 +82,22 @@ class Lane:
                 if not cc["pos"]:
                     cc["equity"] = cc["peak"] = cap / len(COINS)
 
+    def reset_paper(self) -> dict:
+        """가상 매매 중인 코인만 처음부터 (실거래 코인의 기록·보유는 그대로)."""
+        n, names = 0, []
+        for c in COINS:
+            cc = self.st["coins"][c]
+            if cc["mode"] != "paper":
+                continue
+            n += len(cc["trades"])
+            cc.update(pos=None, trades=[], since=_now(), doctor=None, vb_day=0, last_hour=0)
+            cc["equity"] = cc["peak"] = (self.st["capital"] or 500_000.0) / len(COINS)
+            names.append(c)
+        if names:
+            self.note(f"가상 기록을 처음부터: {', '.join(names)}")
+            self.save()
+        return {"ok": True, "n": n, "msg": f"{', '.join(names)} {n}건" if names else "가상 매매 중인 코인이 없습니다"}
+
     # ------------------------------------------------------------------ 전략
     def plan(self, coin: str) -> tuple[str | None, dict | None, bool]:
         """(전략 종류, 설정, 매매 후보인지). 조정 계산 결과가 없으면 연구에서 고른 기본값으로 가상 매매만."""
@@ -373,12 +389,14 @@ class CryptoHub:
         self.tune_path = self.dir / "lane_tune.json"
         self.tune: dict = {}
         self.tune_at = 0.0
+        self.trend30: dict[str, float] = {}
         self.tune_status = "아직 계산 전 (연구에서 고른 기본값으로 가상 매매)"
         self.cost_bump: dict = {}
         try:
             body = json.loads(self.tune_path.read_text(encoding="utf-8"))
             self.tune, self.tune_at = body.get("tune", {}), float(body.get("at", 0))
             self.cost_bump = {tuple(k.split(":")): v for k, v in body.get("bump", {}).items()}
+            self.trend30 = {k: float(v) for k, v in (body.get("trend30") or {}).items()}
             self.tune_status = "지난 계산 결과 사용"
         except (OSError, ValueError):
             pass
@@ -420,6 +438,9 @@ class CryptoHub:
                 self.tune_status = f"기록 받기 실패 ({str(e)[:60]}), 지난 결과 유지"
                 return
             ser = h.series()
+            cl = ser[4]
+            if len(cl) > 24 * 30:
+                self.trend30[c] = cl[-1] / cl[-24 * 30 - 1] - 1 if cl[-24 * 30 - 1] else 0.0   # 배분 판단용 30일 흐름
             if len(ser[0]) < 24 * 400:
                 self.tune_status = f"{c} 기록이 아직 짧습니다 ({len(ser[0]) // 24}일)"
                 continue
@@ -443,7 +464,7 @@ class CryptoHub:
         self.tune_at = _now()
         self.tune_status = "계산 완료"
         try:
-            self.tune_path.write_text(json.dumps({"tune": res, "at": self.tune_at,
+            self.tune_path.write_text(json.dumps({"tune": res, "at": self.tune_at, "trend30": self.trend30,
                                                   "bump": {f"{a}:{b}": v for (a, b), v in self.cost_bump.items()}}), encoding="utf-8")
         except OSError:
             pass

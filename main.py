@@ -423,6 +423,9 @@ class Runner:
         self.cand_engines: dict[str, Engine] = {}     # 후보 전략 페이퍼 (자동 판단 표의 2등을 실시간으로)
         from execution.penny_lane import PennyLanes
         self.penny = self.ui.penny = PennyLanes(self, DATA_DIR)   # 동전주 탭 (국내·미국): 가상 매매 → 조건 통과 시 실거래
+        from execution.advisor import Advisor
+        self.advisor = Advisor(DATA_DIR, self)                    # 자산 배분 판단 (Claude)
+        self.ui.on_advice = self.handle_advice
         self._paper_lock = asyncio.Lock()
         self._shared = None
         from config.settings import _env as _cfg_env
@@ -534,6 +537,10 @@ class Runner:
                         await self._review_tick()
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("주간 AI 진단 실패", exc_info=True)
+                    try:                     # 자산 배분 판단 (Claude): 4시간마다 · 옮길 돈이 있으면 알림
+                        await self._advise()
+                    except Exception:  # noqa: BLE001
+                        logging.getLogger("main").warning("자산 배분 판단 실패", exc_info=True)
                     await self.alloc.refresh_market()
                     self.alloc.check(eng, self.coin, [self.coin_fut, self.coin_fut_eth])
                     applied = await self.alloc.auto_apply(eng)
@@ -726,6 +733,35 @@ class Runner:
     async def _tg_ask(self, q: str, clear: bool) -> dict:
         return await self.handle_ask({"q": q, "clear": clear, "src": "tg"})
 
+    def _claude(self):
+        return next((c for c in (getattr(getattr(e, "intel", None), "claude", None)
+                                 for e in (getattr(self, "engines", {}) or {}).values()) if c is not None and c.ready), None)
+
+    async def _advise(self, force: bool = False) -> dict:
+        adv = getattr(self, "advisor", None)
+        if adv is None or not (force or adv.due()):
+            return {"ok": False, "msg": "아직 다시 판단할 때가 아닙니다"}
+        res = await adv.run(self._claude(), force=True)
+        alerts = res.get("alerts") or []
+        if alerts:
+            self.ui.advice_alerts = alerts                 # 화면 알림 (다음 대시보드 요청 때)
+            await self._tg_send("ALLOC", ["[자산 배분] 옮기면 좋은 돈\n" + "\n\n".join(alerts)])
+        return res
+
+    async def handle_advice(self, body: dict) -> dict:
+        adv = self.advisor
+        if body.get("action") == "run":
+            return await self._advise(force=True)
+        if "cash" in body:
+            try:
+                cash = float(str(body.get("cash") or 0).replace(",", ""))
+            except ValueError:
+                return {"ok": False, "msg": "숫자를 넣어 주세요"}
+            r = adv.set_cash(cash, str(body.get("note") or ""))
+            asyncio.ensure_future(self._advise(force=True))
+            return r
+        return {"ok": True, **adv.view()}
+
     async def handle_ask(self, body: dict) -> dict:
         """화면 '봇에게 묻기': 지금 상태를 모아 Claude 에게 묻는다. 주문·설정은 건드리지 않는다."""
         from intel.ask import Asker, build_context
@@ -743,7 +779,7 @@ class Runner:
             return {"ok": False, "msg": "앞 질문에 답하는 중입니다"}
         self._asking = True
         try:
-            ctx = build_context(self, DATA_DIR)          # 엔진 상태를 읽으므로 같은 스레드에서 (가볍다)
+            ctx = build_context(self, DATA_DIR, str(body.get("view") or ""))   # 엔진 상태를 읽으므로 같은 스레드에서 (가볍다)
             return await asker.ask(claude, str(body.get("q") or ""), ctx)
         finally:
             self._asking = False
@@ -1104,7 +1140,7 @@ class Runner:
     async def _update_loop(self) -> None:
         last = 0.0
         while True:
-            if time.monotonic() - last >= 20 * 60:     # 20분마다 새 버전 확인 (화면에 안내만, 설치는 사용자가 누름)
+            if time.monotonic() - last >= 10 * 60:     # 10분마다 새 버전 확인 (화면에 안내만, 설치는 사용자가 누름)
                 last = time.monotonic()
                 await self.updater.check()
                 if self.updater.available:
@@ -1273,9 +1309,11 @@ class Runner:
         env = {"AI_MATERIALS": "true" if body.get("materials", it.materials) else "false",
                "AI_CANDIDATES": "true" if body.get("candidates", it.candidates) else "false"}
         try:
-            env["AI_BUDGET_USD"] = str(max(0.1, min(20.0, float(body.get("budget", it.budget_usd)))))
+            raw = str(body.get("budget", it.budget_usd) or "").strip()
+            env["AI_BUDGET_USD"] = str(max(0.0, min(100.0, float(raw)))) if raw else "0"     # 비우거나 0 = 제한 없음
+            env["AI_BUDGET_SET"] = "1"
         except (TypeError, ValueError):
-            return {"ok": False, "msg": "하루 사용 한도는 숫자(달러)로 넣으세요"}
+            return {"ok": False, "msg": "하루 사용 한도는 숫자(달러)로 넣거나 비워 두세요 (비우면 제한 없음)"}
         email = str(body.get("sec_email", it.sec_email) or "").strip()
         if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             return {"ok": False, "msg": "SEC 연락처는 이메일 형식이어야 합니다"}
@@ -1539,6 +1577,8 @@ class Runner:
         if self._shared is None:
             return
         from backtest.auto_tune import challenger
+        # 동전주 탭은 페이퍼·후보와 같이 켠다 (예전엔 둘이 다 켜진 뒤라 화면에 탭이 늦게 나왔다)
+        penny_task = asyncio.ensure_future(self.penny.ensure())
         async with self._paper_lock:
             for m, e in list(self.engines.items()):
                 if e.mode == "live" and m not in self.paper_engines:
@@ -1568,7 +1608,10 @@ class Runner:
                     logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켜지 못했습니다 (5분 뒤 다시)", m, exc_info=True)
             for m, e in self.engines.items():          # 자동 제외를 풀면 페이퍼들도 바로 따라가게
                 e._shadows = [x for x in (self.paper_engines.get(m), self.cand_engines.get(m)) if x is not None]
-        await self.penny.ensure()
+        try:
+            await penny_task
+        except Exception:  # noqa: BLE001
+            logging.getLogger("main").warning("동전주 탭 점검 실패", exc_info=True)
         for c in self._coins():
             if c.paused:                   # 예전 버전에서 꺼 둔 코인 페이퍼도 다시 켠다
                 c.set_paused(False)

@@ -337,3 +337,17 @@ async def test_reload_profile_keeps_shadow_capital(settings, data_dir):
     finally:
         await e.stop()
         e.db.close()
+
+
+async def test_us_ranking_amount_is_usd(settings):
+    """토스 순위의 미국 거래대금(원화)을 가격×거래량(달러)으로 바꿔 리플레이·설정 기준과 맞춘다."""
+    c = TossClient(settings, trading_enabled=False)
+
+    async def fake(method, path, group, params=None, **kw):
+        return {"rankings": [{"rank": 1, "symbol": "TROO", "tradingVolume": 1_530_000, "tradingAmount": 3_720_313_210,
+                              "price": {"lastPrice": 1.66, "basePrice": 1.25, "changeRate": 0.328}}]}
+    c._request = fake
+    us = await c.get_rankings("TOP_GAINERS", 100, True, market="US")
+    assert abs(us[0].amount - 1.66 * 1_530_000) < 1e-6
+    kr = await c.get_rankings("TOP_GAINERS", 100, True, market="KR")
+    assert kr[0].amount == 3_720_313_210                       # 국내는 그대로 (원화)
