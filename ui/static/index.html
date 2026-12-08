@@ -416,6 +416,21 @@
       <p class="muted set-hint" id="tgHint"></p>
       <div class="sv-btns"><button type="button" class="btn arm wide" id="tgSave">저장하고 연결 메시지 보내기</button><button type="button" class="btn ghost" id="tgTest">시험 발송</button></div>
     </section>
+    <section class="set-sec" id="aiSec">
+      <h4>AI · 재료 <span class="sv-badge" id="aiBadge">확인 중</span></h4>
+      <p>감시 종목의 뉴스·공시를 모아 Claude 가 호재·악재를 판단해 보여 주고 기록합니다 (아직 매매 판단에는 쓰지 않음). 장 마감 뒤에는 Claude 가 전략 후보를 제안하고, 리플레이 검증을 통과할 때만 쓰입니다. 손절·손실 한도·주문은 AI 가 바꿀 수 없습니다. 키는 시작 암호로 잠긴 금고에만 저장됩니다.</p>
+      <label class="set-row"><span>Claude API 키</span><input id="aiAnth" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..."></label>
+      <label class="set-row"><span>DART 인증키</span><input id="aiDart" type="password" autocomplete="off" spellcheck="false" placeholder="국내 공시 (40자)"></label>
+      <label class="set-row"><span>네이버 Client ID</span><input id="aiNid" type="password" autocomplete="off" spellcheck="false" placeholder="국내 뉴스"></label>
+      <label class="set-row"><span>네이버 Secret</span><input id="aiNsec" type="password" autocomplete="off" spellcheck="false"></label>
+      <label class="set-row"><span>SEC 연락처</span><input id="aiSec2" type="email" autocomplete="off" spellcheck="false" placeholder="미국 공시용 이메일 (선택)"></label>
+      <label class="set-row"><span>하루 사용 한도</span><span class="ai-budget">$ <input id="aiBudget" inputmode="decimal" autocomplete="off"> <small class="muted" id="aiUsage"></small></span></label>
+      <label class="set-row tg-switch"><span>재료 판단</span><input type="checkbox" id="aiMat"></label>
+      <label class="set-row tg-switch"><span>AI 전략 후보 제안</span><input type="checkbox" id="aiCand"></label>
+      <label class="set-row"><span>시작 암호</span><input id="aiPw" type="password" autocomplete="off" placeholder="키를 바꿀 때만"></label>
+      <p class="muted set-hint" id="aiHint"></p>
+      <div class="sv-btns"><button type="button" class="btn arm wide" id="aiSave">저장</button><button type="button" class="btn ghost" id="aiTest">연결 확인</button></div>
+    </section>
     <section class="set-sec" id="mmSec">
       <h4>시장별 모드</h4>
       <p>실거래 중에도 미국만 가상(페이퍼)으로 돌릴 수 있습니다. 미국 운용 금액이 작아 실제로 살 종목이 거의 없을 때, 미국 기록은 계속 쌓으면서 실제 주문은 내지 않습니다.</p>

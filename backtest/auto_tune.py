@@ -53,7 +53,15 @@ LABELS = {
 def label(name: str | None) -> str:
     if not name:
         return "관망"
-    return LABELS.get(name, name)
+    if name in LABELS:
+        return LABELS[name]
+    if name.startswith("ai_"):
+        from backtest import ai_candidates
+        for m in ("KR", "US"):
+            lb = ai_candidates.labels(m).get(name)
+            if lb:
+                return lb
+    return name
 
 
 class AutoTuner:

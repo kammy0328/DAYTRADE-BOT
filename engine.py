@@ -176,6 +176,14 @@ class Engine:
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
         self._snap_task: asyncio.Future | None = None
+        self._intel_task: asyncio.Future | None = None
+        self.intel = None                     # 재료(뉴스·공시) + Claude 판단: 화면에서 쓰는 실제 앱 엔진만
+        if self.interactive and self.mode != "demo":
+            try:
+                from intel.materials import Materials
+                self.intel = Materials(self)
+            except Exception as e:  # noqa: BLE001
+                log.warning("재료 기능을 켜지 못했습니다: %r", e)
         self.cap_plan: dict | None = None     # 자금 배분 판단이 정한 총액 기준 운용 금액 제안 (실거래)
         self.cap_target: float | None = None
         self._tune_wait = ""
@@ -334,7 +342,29 @@ class Engine:
             self._profile_dirty = True
             if not self.pf.positions and not self._is_market_hours():
                 self.reload_profile()
+            await self._guard_async("AI 전략 후보", lambda: self._ai_propose(res))
+
         self._tune_task = asyncio.create_task(go())
+
+    async def _ai_propose(self, res: dict) -> None:
+        """자동 판단이 끝난 뒤 하루 한 번 Claude 에 새 전략 후보를 받는다. 받은 후보는 다음 계산에서 똑같이 리플레이로 검증된다."""
+        if self.intel is None or not self.s.intel.candidates or not self.intel.claude.ready or self._stopping:
+            return
+        if res.get("anomaly"):
+            return                                   # 자료가 이상한 날은 제안받지 않는다
+        from backtest import ai_candidates
+        from backtest.walkforward import candidates
+        from execution.allocation import edge_of
+        body = self.tuner._read()
+        ed = edge_of(self)
+        extra = {"live_trades": {"n": ed["n"], "profit_factor_recent": ed["pf20"], "grade": ed["grade"]},
+                 "near_miss_today": dict(self._near) if self._near_day == self.day else {},
+                 "picked_recently": [self.s.wf_pick or "mom_base"], "auto_judge": res.get("why", "")}
+        new = await ai_candidates.propose(self.market, self.intel.claude, body.get("matrix", {}), body.get("detail", {}),
+                                          candidates(self.market), extra)
+        if new:
+            self.log("info", "AI 전략 후보 " + ", ".join(f"'{c['name']}'" for c in new) + ": 리플레이로 검증합니다 (통과해야만 사용)", "auto")
+            self._tune_wait = "AI 후보 검증"
 
     async def start(self) -> None:
         self.log("info", f"엔진 시작 · 모드 {self.mode} · 자동 판단 전략: {self.auto_label()}")
@@ -380,6 +410,13 @@ class Engine:
         self._cache_index_bars(force=True)       # 종료 직전까지의 지수 분봉도 남긴다
         if self._snap_task and not self._snap_task.done():
             self._snap_task.cancel()
+        if self._intel_task and not self._intel_task.done():
+            self._intel_task.cancel()
+        if self.intel is not None:
+            try:
+                await self.intel.close()
+            except Exception:  # noqa: BLE001
+                pass
         if self._tune_task and not self._tune_task.done():
             self._tune_task.cancel()            # 자동 판단 계산 중이면 중단 (닫힌 연결·DB 를 건드리지 않게)
         self.log("info", "종료 중: 진입 주문 취소, 상태 저장")
@@ -847,6 +884,9 @@ class Engine:
             tt += " 조건 하나가 모자라 사지 않은 봉 " + ", ".join(f"{self.MISS_KO.get(k, k)} {v}" for k, v in
                                                      sorted(self._near.items(), key=lambda kv: -kv[1])) + "."
         lines.append({"k": "오늘", "t": tt})
+        # 재료
+        if self.intel is not None:
+            lines.append({"k": "재료", "t": self.intel.story()})
         # 운용 금액
         tier = r.get("tier") or {}
         cap = f"운용 금액 {money(self.risk.capital)}" + (f" · {tier.get('name', '')} 구간, 종목당 최대 {tier.get('weight', 0) * 100:.0f}%" if tier else "")
@@ -1410,6 +1450,9 @@ class Engine:
                 await self._regime_step()
             if self.saver is not None:
                 await self._guard_async("장기 모으기", self._saver_tick)
+            if self.intel is not None and self.intel.on and self.phase != Phase.CLOSED \
+                    and (self._intel_task is None or self._intel_task.done()):
+                self._intel_task = asyncio.ensure_future(self._guard_async("재료 확인", self.intel.tick))
             if self.interactive and (self._snap_task is None or self._snap_task.done()):
                 # 따로 돌린다: 감시 종목 20개 조회가 몇 초 걸려도 시장 필터·청산 감시가 기다리지 않게
                 self._snap_task = asyncio.ensure_future(self._guard_async("수급·호가 기록", self._flow_refresh))
@@ -2037,6 +2080,9 @@ class Engine:
             fv = self._flow_view(w.symbol)
             if fv:
                 d["flow"] = fv
+            mv = self.intel.view(w.symbol) if self.intel is not None else None
+            if mv:
+                d["mat"] = mv
             if not d["block"] and ser is not None and ser.seeded and not w.held:
                 try:
                     d["wait"] = self.strategy.waiting_for(w.symbol, ser)

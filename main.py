@@ -25,6 +25,8 @@ import signal
 import sys
 import threading
 import time
+
+INTEL_KEYS = ("anthropic_api_key", "dart_api_key", "naver_client_id", "naver_client_secret")
 import webbrowser
 from pathlib import Path
 
@@ -383,7 +385,7 @@ class Runner:
         stopper.cancel()
         REDACT.add(list(secrets.values()))
         for s in self.settings_by_market.values():
-            for k in ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id"):
+            for k in ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id", *INTEL_KEYS):
                 if secrets.get(k):
                     setattr(s.secrets, k, secrets[k])
         self._secrets = secrets
@@ -392,6 +394,7 @@ class Runner:
         self.updater = Updater()
         self.ui.on_update = self.handle_update
         self.ui.on_telegram = self.handle_telegram
+        self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
         from config.settings import _env as _cfg_env
         self.us_paper = bool(_cfg_env("US_PAPER_ONLY", False, bool))       # 실거래 모드에서도 미국은 페이퍼로
@@ -537,7 +540,7 @@ class Runner:
         self.settings_by_market = {m: load_settings(new, market=m) for m in self.settings_by_market}
         self.settings = next(iter(self.settings_by_market.values()))
         for s in self.settings_by_market.values():
-            for k in ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id"):
+            for k in ("client_id", "client_secret", "account_seq", "telegram_bot_token", "telegram_chat_id", *INTEL_KEYS):
                 if secrets.get(k):
                     setattr(s.secrets, k, secrets[k])
         logging.getLogger("main").warning("모드 전환: %s → %s", mode, new)
@@ -680,6 +683,90 @@ class Runner:
                 win.destroy()
             except Exception:  # noqa: BLE001
                 pass
+
+    async def handle_intel(self, body: dict) -> dict:
+        """설정 > AI·재료: status / save (키는 금고에, 켜기·예산·SEC 이메일은 설정 파일에) / test."""
+        from notify.telegram_setup import mask
+        act = str(body.get("action", "status"))
+        sec, it = self.settings.secrets, self.settings.intel
+        engines = getattr(self, "engines", {}) or {}
+        if act == "status":
+            per = {m: e.intel.status() for m, e in engines.items() if getattr(e, "intel", None) is not None}
+            usage = next(iter(per.values()))["usage"] if per else {"calls": 0, "usd": 0.0}
+            return {"ok": True, "keys": {"anthropic": mask(sec.anthropic_api_key), "dart": mask(sec.dart_api_key),
+                                         "naver_id": mask(sec.naver_client_id), "naver_secret": mask(sec.naver_client_secret)},
+                    "materials": it.materials, "candidates": it.candidates, "budget": it.budget_usd, "sec_email": it.sec_email,
+                    "usage": usage, "markets": per, "mode": self.settings.mode}
+        if act == "test":
+            out = {}
+            for m, e in engines.items():
+                mt = getattr(e, "intel", None)
+                if mt is not None and mt.claude.ready:
+                    out["claude"] = await mt.claude.test()
+                    break
+            for m, e in engines.items():
+                mt = getattr(e, "intel", None)
+                if mt is not None and mt.on:
+                    try:
+                        await mt.tick()
+                        out[m] = {"ok": not mt.status()["errors"], "msg": "; ".join(mt.status()["errors"]) or "자료 받기 정상"}
+                    except Exception as ex:  # noqa: BLE001
+                        out[m] = {"ok": False, "msg": repr(ex)[:120]}
+            return {"ok": all(v.get("ok") for v in out.values()) if out else False, "results": out,
+                    "msg": " · ".join(f"{k}: {v['msg']}" for k, v in out.items()) or "저장된 키가 없습니다"}
+        if act != "save":
+            return {"ok": False, "msg": "지원하지 않는 요청"}
+        # 켜기·예산·이메일 (비밀이 아니므로 설정 파일)
+        env = {"AI_MATERIALS": "true" if body.get("materials", it.materials) else "false",
+               "AI_CANDIDATES": "true" if body.get("candidates", it.candidates) else "false"}
+        try:
+            env["AI_BUDGET_USD"] = str(max(0.1, min(20.0, float(body.get("budget", it.budget_usd)))))
+        except (TypeError, ValueError):
+            return {"ok": False, "msg": "하루 사용 한도는 숫자(달러)로 넣으세요"}
+        email = str(body.get("sec_email", it.sec_email) or "").strip()
+        if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return {"ok": False, "msg": "SEC 연락처는 이메일 형식이어야 합니다"}
+        env["SEC_EMAIL"] = email
+        for k, v in env.items():
+            set_env_value(ENV_PATH, k, v)
+        for st in [self.settings, *self.settings_by_market.values()]:
+            st.intel.materials, st.intel.candidates = env["AI_MATERIALS"] == "true", env["AI_CANDIDATES"] == "true"
+            st.intel.budget_usd, st.intel.sec_email = float(env["AI_BUDGET_USD"]), email
+        # 키 (입력한 것만 바꾼다, 시작 암호 필요)
+        keys = {k: str(body.get(k) or "").strip() for k in INTEL_KEYS}
+        keys = {k: v for k, v in keys.items() if v}
+        if keys:
+            if any(len(v) < 8 or len(v) > 300 or re.search(r"\s", v) for v in keys.values()):
+                return {"ok": False, "msg": "키 형식이 이상합니다 (공백 없이 그대로 붙여 넣으세요)"}
+            gate = getattr(self, "_gate", None)
+            if gate is None or gate.vault is None or not gate.vault.exists():
+                return {"ok": False, "msg": "금고가 없어 저장할 수 없습니다 (처음 설정을 먼저 마치세요)"}
+            from core.vault import VaultError
+            pw = str(body.get("password") or "")
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(None, gate.vault.unlock, pw)
+                await loop.run_in_executor(None, gate.vault.change, pw, pw, keys)
+            except VaultError as ex:
+                return {"ok": False, "msg": f"시작 암호 확인 실패: {ex}"}
+            REDACT.add(list(keys.values()))
+            self._secrets.update(keys)
+            for st in [self.settings, *self.settings_by_market.values()]:
+                for k, v in keys.items():
+                    setattr(st.secrets, k, v)
+        for e in engines.values():
+            mt = getattr(e, "intel", None)
+            if mt is None:
+                continue
+            sc = e.s.secrets
+            mt.claude.key, mt.claude.daily_usd = sc.anthropic_api_key, e.s.intel.budget_usd
+            if mt.dart is not None:
+                mt.dart.key = sc.dart_api_key
+            if mt.news is not None:
+                mt.news.cid, mt.news.secret, mt.news.mode = sc.naver_client_id, sc.naver_client_secret, ""
+            if mt.edgar is not None:
+                mt.edgar.email = e.s.intel.sec_email
+        return {"ok": True, "msg": "저장했습니다" + (" (키는 금고에 암호화)" if keys else "")}
 
     async def handle_telegram(self, body: dict) -> dict:
         """설정 > 텔레그램: status / find (chat id 찾기) / save (금고에 저장 + 시험 발송) / test."""

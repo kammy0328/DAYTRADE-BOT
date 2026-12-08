@@ -63,8 +63,10 @@ def candidates(market: str) -> dict[str, dict]:
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
                    "mom_morning": {"strategy.entry_window_end": "11:30"}})
+    from backtest import ai_candidates
     return {**_BASE_CANDIDATES, **extra,
-            "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning}}
+            "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning},
+            **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
 
 
 def make_settings(market: str, overrides: dict, base: Settings | None = None) -> Settings:

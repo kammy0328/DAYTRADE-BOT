@@ -266,3 +266,18 @@ GitHub 에서 릴리스를 발행하면 같은 파일들이 릴리스에도 첨�
 - [ ] 텔레그램 알림 수신 확인 (킬 스위치, WS 장기 단절, 장 마감 청산 완료, IP 차단, 일일 리포트)
 
 차트: [TradingView Lightweight Charts](https://www.tradingview.com/lightweight-charts/) (Apache-2.0) · 폰트: Pretendard (OFL)
+
+## AI · 재료 (Claude API, 뉴스·공시)
+
+설정 > AI · 재료 에서 키를 넣는다. 키는 시작 암호로 잠긴 금고(vault.bin)에만 암호화 저장된다.
+
+| 키 | 받는 곳 | 쓰는 곳 | 비용 |
+|---|---|---|---|
+| Claude API 키 | console.anthropic.com → API Keys | 재료 호재·악재 판단(Haiku), 장 마감 뒤 전략 후보 제안(Sonnet) | 사용량 과금, 하루 한도 설정 (기본 $1) |
+| DART 인증키 | opendart.fss.or.kr → 인증키 신청 | 국내 공시 (2분마다, 하루 2만 회 한도) | 무료 |
+| 네이버 Client ID·Secret | developers.naver.com 애플리케이션 등록(검색) 또는 NAVER API HUB(ncloud) | 국내 뉴스 (하루 2만5천 회 한도) | 무료 |
+| SEC 연락처 이메일 | 키 없음 | 미국 공시 (SEC EDGAR 가 연락처를 요구) | 무료 |
+
+- 재료 판단은 감시 종목 옆 '호재·악재·주의' 표시와 '지금 하는 일'에 보이고 일지(journal)에 기록된다. 매매 판단에는 아직 쓰지 않는다.
+- Claude 전략 후보는 허용된 설정(진입 고르기·청산 관리)만 바꿀 수 있고, 다른 후보와 똑같이 리플레이로 검증해
+  기존 교체 규칙(기본보다 1%p 넘게, 앞·뒤 절반 모두 우세)을 통과할 때만 쓰인다. 손절·손실 한도·종목 수·주문은 바꿀 수 없다.

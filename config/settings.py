@@ -64,6 +64,10 @@ class Secrets:
     account_seq: str = ""  # X-Tossinvest-Account (accountSeq). 비우면 첫 번째 BROKERAGE 계좌 자동 선택
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    anthropic_api_key: str = ""     # Claude API: 재료 판단·전략 후보 제안
+    dart_api_key: str = ""          # 금융감독원 DART Open API (국내 공시)
+    naver_client_id: str = ""       # 네이버 검색 API (뉴스)
+    naver_client_secret: str = ""
 
     def masked(self) -> dict:
         def m(s: str) -> str:
@@ -260,6 +264,15 @@ class NotifySettings:
 
 
 @dataclass
+class IntelSettings:
+    """재료(뉴스·공시) 판단과 Claude 전략 후보 제안. 키가 있어야 동작하고, 매매 판단에는 아직 쓰지 않는다."""
+    materials: bool = True            # 감시 종목 재료를 모아 Claude 가 호재·악재 판단 (기록·표시)
+    candidates: bool = True           # 장 마감 뒤 Claude 가 전략 후보를 제안 → 리플레이 검증을 통과할 때만 사용
+    budget_usd: float = 1.0           # 하루 Claude API 사용 상한 (달러, 국내·미국 합계)
+    sec_email: str = ""               # 미국 공시(SEC EDGAR)용 연락처. 비우면 미국 재료는 받지 않음
+
+
+@dataclass
 class Settings:
     mode: str = "demo"               # demo | paper | live
     market: str = "KR"               # KR | US
@@ -272,6 +285,7 @@ class Settings:
     risk: RiskSettings = field(default_factory=RiskSettings)
     execution: ExecutionSettings = field(default_factory=ExecutionSettings)
     notify: NotifySettings = field(default_factory=NotifySettings)
+    intel: IntelSettings = field(default_factory=IntelSettings)
     ui_port: int = 8765
     wf_pick: str = ""                # 워크포워드가 고른 오늘 설정 이름 (data/active_params_*.json)
     wf_trade: bool = True            # False 면 워크포워드 판단상 오늘은 관망
@@ -439,6 +453,10 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
                 _apply_env_section(getattr(s, sec), sec)
             _apply_env_section(getattr(s, sec), f"{s.market}_{sec}")
     s.mode = mode or _env("BOT_MODE", s.mode)
+    s.intel.materials = _env("AI_MATERIALS", s.intel.materials, bool)
+    s.intel.candidates = _env("AI_CANDIDATES", s.intel.candidates, bool)
+    s.intel.budget_usd = _env("AI_BUDGET_USD", s.intel.budget_usd, float)
+    s.intel.sec_email = _env("SEC_EMAIL", s.intel.sec_email)
     s.ui_port = _env("UI_PORT", s.ui_port, int)
     excl = _env("SCANNER_EXCLUDE_SYMBOLS" if s.market == "KR" else f"{s.market}_SCANNER_EXCLUDE_SYMBOLS", "")
     if excl:

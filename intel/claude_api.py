@@ -1,0 +1,136 @@
+"""Claude API (Messages) 최소 클라이언트: JSON 으로 답을 받고, 하루 사용 금액을 기록·제한한다.
+
+모델·가격·버전 (platform.claude.com/docs, 2026-12 확인)
+- claude-haiku-5-5: 입력 $0.10 · 출력 $0.50 / 100만 토큰부터 → 재료 판단 (자주, 짧게)
+- claude-sonnet-5-5: 입력 $2 · 출력 $10 / 100만 토큰 → 전략 후보 제안 (하루 한 번)
+- anthropic-version: 2026-10-21 (temperature 같은 샘플링 인자는 보내지 않는다)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from datetime import date
+from pathlib import Path
+
+import aiohttp
+
+log = logging.getLogger("claude")
+
+API_URL = "https://api.anthropic.com/v1/messages"
+API_VERSION = "2026-10-21"
+MODEL_FAST = "claude-haiku-5-5"
+MODEL_SMART = "claude-sonnet-5-5"
+PRICES = {MODEL_FAST: (0.10, 0.50), MODEL_SMART: (2.0, 10.0)}   # 달러 / 100만 토큰 (입력, 출력)
+
+
+def parse_json(text: str):
+    """답에서 JSON 하나를 꺼낸다 (```json 블록이나 앞뒤 설명이 붙어 와도)."""
+    text = (text or "").strip()
+    m = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)
+    if m:
+        text = m.group(1).strip()
+    for opener, closer in (("{", "}"), ("[", "]")):
+        i, j = text.find(opener), text.rfind(closer)
+        if 0 <= i < j:
+            try:
+                return json.loads(text[i:j + 1])
+            except ValueError:
+                continue
+    return None
+
+
+class Claude:
+    def __init__(self, api_key: str, usage_path: Path, daily_usd: float = 1.0):
+        self.key = api_key or ""
+        self.usage_path = usage_path
+        self.daily_usd = daily_usd
+        self._session: aiohttp.ClientSession | None = None
+        self.last_error = ""
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.key)
+
+    # ------------------------------------------------------------------ 사용량 (하루 단위, 파일에 남겨 재시작해도 이어감)
+    def usage(self) -> dict:
+        try:
+            u = json.loads(self.usage_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            u = {}
+        if u.get("day") != date.today().isoformat():
+            u = {"day": date.today().isoformat(), "calls": 0, "usd": 0.0, "by": {}}
+        return u
+
+    def _add_usage(self, model: str, tin: int, tout: int, purpose: str) -> None:
+        u = self.usage()
+        pin, pout = PRICES.get(model, (2.0, 10.0))
+        cost = tin / 1e6 * pin + tout / 1e6 * pout
+        u["calls"] += 1
+        u["usd"] = round(u["usd"] + cost, 6)
+        b = u["by"].setdefault(purpose, {"calls": 0, "usd": 0.0})
+        b["calls"] += 1
+        b["usd"] = round(b["usd"] + cost, 6)
+        try:
+            self.usage_path.parent.mkdir(parents=True, exist_ok=True)
+            self.usage_path.write_text(json.dumps(u), encoding="utf-8")
+        except OSError:
+            pass
+
+    def over_budget(self) -> bool:
+        return self.usage()["usd"] >= self.daily_usd
+
+    # ------------------------------------------------------------------ 호출
+    async def ask_json(self, system: str, user: str, model: str = MODEL_FAST, max_tokens: int = 600,
+                       purpose: str = "") -> object | None:
+        """JSON 답을 기대하는 질문. 키 없음·예산 초과·오류면 None (매매는 영향 없음)."""
+        if not self.ready:
+            self.last_error = "Claude API 키 없음"
+            return None
+        if self.over_budget():
+            self.last_error = f"오늘 사용 한도 ${self.daily_usd:.2f} 도달"
+            return None
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
+        body = {"model": model, "max_tokens": max_tokens, "system": system,
+                "messages": [{"role": "user", "content": user}]}
+        headers = {"x-api-key": self.key, "anthropic-version": API_VERSION, "content-type": "application/json"}
+        for attempt in range(3):
+            try:
+                async with self._session.post(API_URL, json=body, headers=headers) as r:
+                    data = await r.json(content_type=None)
+                    if r.status == 200:
+                        usage = data.get("usage") or {}
+                        self._add_usage(model, int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), purpose)
+                        text = "".join(c.get("text", "") for c in data.get("content") or [] if c.get("type") == "text")
+                        self.last_error = ""
+                        out = parse_json(text)
+                        if out is None:
+                            self.last_error = "답을 JSON 으로 읽지 못함"
+                        return out
+                    err = (data.get("error") or {}).get("message") if isinstance(data, dict) else ""
+                    self.last_error = f"HTTP {r.status}: {err or ''}"[:160]
+                    if r.status in (429, 500, 502, 503, 529) and attempt < 2:
+                        await asyncio.sleep(2 * (attempt + 1))
+                        continue
+                    return None
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+                self.last_error = f"연결 실패 ({type(e).__name__})"
+                if attempt < 2:
+                    await asyncio.sleep(2)
+                    continue
+                return None
+        return None
+
+    async def test(self) -> dict:
+        t0 = time.monotonic()
+        out = await self.ask_json("JSON 으로만 답한다.", '{"ok": true} 를 그대로 돌려줘.', MODEL_FAST, 20, "test")
+        if isinstance(out, dict) and out.get("ok"):
+            return {"ok": True, "msg": f"연결됨 ({(time.monotonic() - t0):.1f}초)"}
+        return {"ok": False, "msg": self.last_error or "응답 확인 실패"}
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()

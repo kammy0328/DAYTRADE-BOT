@@ -115,6 +115,7 @@ class UIServer:
         self.on_mode = None          # async (mode, password) -> {"ok", "msg"} (Runner 가 설정)
         self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
         self.on_telegram = None      # async (body: dict) -> dict (Runner 가 설정)
+        self.on_intel = None         # async (body: dict) -> dict : 설정 > AI·재료
         self.alloc = None            # execution.allocation.Allocator
         self.on_market_mode = None   # async (market, paper) -> dict (Runner 가 설정)
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
@@ -146,6 +147,8 @@ class UIServer:
         self.app.router.add_post("/api/market_mode", self.market_mode)
         self.app.router.add_get("/api/telegram", self.telegram)
         self.app.router.add_post("/api/telegram", self.telegram)
+        self.app.router.add_get("/api/intel", self.intel)
+        self.app.router.add_post("/api/intel", self.intel)
         self.app.router.add_get("/ws", self.ws)
         self.app.router.add_static("/static", STATIC, show_index=False)
         self.runner: web.AppRunner | None = None
@@ -223,6 +226,14 @@ class UIServer:
             return web.json_response({"ok": False, "msg": "이 실행에서는 텔레그램을 설정할 수 없습니다"})
         body = await req.json() if req.method == "POST" else {"action": "status"}
         return web.json_response(await self.on_telegram(body))
+
+    async def intel(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_intel is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 설정할 수 없습니다"})
+        body = await req.json() if req.method == "POST" else {"action": "status"}
+        return web.json_response(await self.on_intel(body))
 
     async def set_mode(self, req: web.Request) -> web.Response:
         if self.on_mode is None:

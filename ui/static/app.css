@@ -1076,3 +1076,13 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .story dd { margin: 0; color: var(--ink-2); line-height: 1.55; }
 .story > div:first-child dd { color: var(--ink); }
 .story > div.warn dt, .story > div.warn dd { color: #f2b33d; }
+
+/* 설정 > AI · 재료 */
+.ai-budget { display: inline-flex; align-items: center; gap: 6px; }
+.ai-budget input { width: 70px; }
+/* 감시 종목: 재료 표시 (Claude 판단) */
+.mat { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--ink-3); white-space: nowrap; }
+.mat.good { color: #ff8a8a; border-color: rgba(255, 138, 138, .4); }
+.mat.bad { color: #7fa9ff; border-color: rgba(127, 169, 255, .4); }
+.mat.risk { color: #f2b33d; border-color: rgba(242, 179, 61, .5); }
+#aiSec input[type="checkbox"] { justify-self: start; width: 15px; height: 15px; margin: 0; accent-color: #d8d8dc; }

@@ -450,7 +450,7 @@
         row.addEventListener("animationend", (e) => { if (e.animationName === "rowIn") { row.classList.remove("enter"); row.style.animationDelay = ""; } });
         // 처음 그릴 때가 아니라 장중에 새로 들어온 종목이면 잠깐 강조했다가 서서히 사라지게
         if (S.watchSeeded && !at) { row.classList.add("fresh"); setTimeout(() => row.classList.remove("fresh"), 6000); }
-        row.innerHTML = `<span class="nm"><b><span class="t"></span><span class="held-tag" hidden>보유</span><i class="en"></i></b><small></small></span><span class="px"></span><span class="chg"></span><span class="rv"></span>`;
+        row.innerHTML = `<span class="nm"><b><span class="t"></span><span class="held-tag" hidden>보유</span><span class="mat" hidden></span><i class="en"></i></b><small></small></span><span class="px"></span><span class="chg"></span><span class="rv"></span>`;
         row.addEventListener("click", () => select(w.symbol));
         row.addEventListener("keydown", (e) => { if (e.key === "Enter") select(w.symbol); });
         S.rows.set(w.symbol, row);
@@ -467,7 +467,17 @@
       if (sm.textContent !== smt) sm.textContent = smt;
       sm.className = w.block ? "" : w.wait && !w.wait.startsWith("돌파 대기") ? "soft" : "ready";
       const ft = flowTxt(w.flow);
-      row.title = ft ? `오늘 수급 (장중 잠정): ${ft}` : "";
+      // 재료 (Claude 판단): 호재·악재·주의만 작게, 자세한 건 마우스를 올리면
+      const mt = row.querySelector(".mat"), m = w.mat;
+      const show = !!(m && (m.risk || m.label === "호재" || m.label === "악재"));
+      mt.hidden = !show;
+      if (show) {
+        mt.textContent = m.risk ? "주의" : m.label;
+        mt.className = "mat " + (m.risk ? "risk" : m.label === "호재" ? "good" : "bad");
+      }
+      const mtt = m ? `재료 ${m.label || "판단 전"}${m.risk ? " · 주의" : ""}${m.summary ? ": " + m.summary : ""}${m.why ? "\n" + m.why : ""}\n`
+        + (m.items || []).map((x) => `· [${x.src}] ${x.title}`).join("\n") : "";
+      row.title = [ft ? `오늘 수급 (장중 잠정): ${ft}` : "", mtt].filter(Boolean).join("\n\n");
       sm.title = !w.wait ? "" : w.wait.startsWith("변동폭") ? "1분 평균 변동폭이 사고팔 때 드는 비용(수수료·세금)의 2배보다 작아 돌파가 나와도 사지 않습니다"
         : w.wait.startsWith("VWAP 과열") ? "가격이 VWAP(오늘 평균 체결가)보다 너무 높아 추격 매수하지 않습니다. 눌렸다가 다시 오를 때를 기다립니다"
         : "직전 5개 1분봉 고점을 거래량이 크게 늘면서 넘는 양봉이 나오면 삽니다";
@@ -1039,7 +1049,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); mmRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); mmRefresh(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -1094,6 +1104,39 @@
     tgSay(r.msg, !r.ok); tgRefresh();
   });
   $("#tgTest").addEventListener("click", async () => { const r = await tgPost({ action: "test" }); tgSay(r.ok ? "시험 메시지를 보냈습니다" : r.msg, !r.ok); });
+
+  // ------------------------------------------------------------ 설정 → AI · 재료 (Claude API, DART, 네이버, SEC)
+  const aiPost = (body) => fetch(`/api/intel?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+  function aiSay(msg, bad) { $("#aiHint").textContent = msg || ""; $("#aiHint").className = "muted set-hint" + (bad ? " warn" : msg ? " good" : ""); }
+  async function aiRefresh() {
+    const r = await fetch(`/api/intel?t=${T}`).then((x) => x.json()).catch(() => null);
+    if (!r || !r.keys) return;
+    const k = r.keys, on = !!(k.anthropic && (k.dart || k.naver_id || r.sec_email));
+    $("#aiBadge").textContent = on ? "사용 중" : k.anthropic || k.dart || k.naver_id ? "일부 설정" : "미설정";
+    $("#aiBadge").className = "sv-badge" + (on ? " on" : "");
+    const ph = (el, v, d) => { $(el).placeholder = v ? `저장됨 ${v} (바꿀 때만 입력)` : d; };
+    ph("#aiAnth", k.anthropic, "sk-ant-..."); ph("#aiDart", k.dart, "국내 공시 (40자)"); ph("#aiNid", k.naver_id, "국내 뉴스"); ph("#aiNsec", k.naver_secret, "");
+    $("#aiSec2").value = r.sec_email || ""; $("#aiBudget").value = r.budget;
+    $("#aiMat").checked = !!r.materials; $("#aiCand").checked = !!r.candidates;
+    const u = r.usage || {};
+    $("#aiUsage").textContent = `오늘 ${u.calls || 0}번 · $${(u.usd || 0).toFixed(3)}`;
+    const errs = Object.values(r.markets || {}).flatMap((m) => m.errors || []);
+    if (!$("#aiHint").textContent && errs.length) aiSay(errs.join(" · "), true);
+  }
+  $("#aiSave").addEventListener("click", async () => {
+    const b = $("#aiSave"); b.disabled = true; aiSay("저장하는 중…");
+    const r = await aiPost({ action: "save", anthropic_api_key: $("#aiAnth").value.trim(), dart_api_key: $("#aiDart").value.trim(),
+      naver_client_id: $("#aiNid").value.trim(), naver_client_secret: $("#aiNsec").value.trim(), sec_email: $("#aiSec2").value.trim(),
+      budget: $("#aiBudget").value, materials: $("#aiMat").checked, candidates: $("#aiCand").checked, password: $("#aiPw").value });
+    b.disabled = false; $("#aiPw").value = "";
+    if (r.ok) ["#aiAnth", "#aiDart", "#aiNid", "#aiNsec"].forEach((x) => { $(x).value = ""; });
+    aiSay(r.msg, !r.ok); aiRefresh();
+  });
+  $("#aiTest").addEventListener("click", async () => {
+    const b = $("#aiTest"); b.disabled = true; aiSay("확인하는 중… (Claude·공시·뉴스를 한 번씩 불러 봅니다)");
+    const r = await aiPost({ action: "test" }); b.disabled = false; aiSay(r.msg, !r.ok); aiRefresh();
+  });
 
   // ------------------------------------------------------------ 설정 → 시장별 모드 (미국만 페이퍼)
   function mmRefresh() {
