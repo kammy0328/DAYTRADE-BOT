@@ -144,11 +144,15 @@ def test_auto_judge_reruns_after_matrix_version_change(tmp_path, monkeypatch):
     from backtest.auto_tune import MATRIX_VERSION
     monkeypatch.setattr(cs, "DATA_DIR", tmp_path)
     e, _ = fake_engine("US")
-    (tmp_path / "active_params_us.json").write_text(_j.dumps({"generated_at": datetime.now().isoformat()}))
+    act = tmp_path / "active_params_us.json"
+    act.write_text(_j.dumps({"generated_at": datetime.now().isoformat(), "matrix_v": MATRIX_VERSION}))
     (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": MATRIX_VERSION - 5}))
     assert e._active_stale()                       # 예전 방식으로 만든 표 → 다음 장 전에 다시 계산
     (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": MATRIX_VERSION}))
     assert not e._active_stale()
+    # 12-08 실제: 계산 도중 표만 새 버전으로 저장되고 결정은 예전 것 → 다시 계산해야 한다
+    act.write_text(_j.dumps({"generated_at": datetime.now().isoformat()}))
+    assert e._active_stale()
 
 
 def test_after_close_tune_not_repeated_on_restart(tmp_path, monkeypatch):
@@ -161,7 +165,15 @@ def test_after_close_tune_not_repeated_on_restart(tmp_path, monkeypatch):
     e.clock.now = lambda: datetime(2026, 12, 8, 19, 42, tzinfo=KST)
     (tmp_path / "wf_matrix_kr.json").write_text(_j.dumps({"v": MATRIX_VERSION}))
     p = tmp_path / "active_params_kr.json"
-    p.write_text(_j.dumps({"generated_at": datetime(2026, 12, 8, 17, 8, tzinfo=KST).isoformat()}))
+    p.write_text(_j.dumps({"generated_at": datetime(2026, 12, 8, 17, 8, tzinfo=KST).isoformat(), "matrix_v": MATRIX_VERSION}))
     assert e._tuned_after_close()                 # 17:08 에 계산 → 19:42 재시작 때 다시 안 함
-    p.write_text(_j.dumps({"generated_at": datetime(2026, 12, 8, 6, 31, tzinfo=KST).isoformat()}))
+    p.write_text(_j.dumps({"generated_at": datetime(2026, 12, 8, 6, 31, tzinfo=KST).isoformat(), "matrix_v": MATRIX_VERSION}))
     assert not e._tuned_after_close()             # 장 마감 전 결과면 다시 계산
+
+
+
+def test_refresh_account_command_wakes_balance_loop():
+    e, _ = fake_engine("US")
+    e._acct_wake = asyncio.Event()
+    out = asyncio.run(eng_mod.Engine.command(e, "refresh_account"))
+    assert out["ok"] and e._acct_wake.is_set() and e._hold_at < 0

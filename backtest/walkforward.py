@@ -169,7 +169,9 @@ async def build_matrix(ds, market: str, days: list[date], candidates: dict[str, 
 def write_active(market: str, pick: str | None, score: float, lookback: int, for_day: str) -> Path:
     path = DATA_DIR / f"active_params_{market.lower()}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    from backtest.auto_tune import MATRIX_VERSION
     body = {"market": market, "for_day": for_day, "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "matrix_v": MATRIX_VERSION,           # 어떤 비교 방식으로 정했는지 (방식이 바뀌면 다시 계산)
             "lookback_days": lookback, "pick": pick, "score": score,
             "trade": pick is not None, "params": candidates(market).get(pick, {}) if pick else {}}
     path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")

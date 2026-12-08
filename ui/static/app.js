@@ -784,6 +784,14 @@
     sub.className = notes.some((n) => n.includes("큽니다")) ? "warn" : "";
   }
 
+  // 토스 주문가능: 누르면 바로 다시 읽기 (입금·환전 직후). 평소엔 1분마다 자동
+  $("#bpNum").title = "누르면 토스 잔고를 바로 다시 읽습니다 (평소엔 1분마다)";
+  $("#bpNum").style.cursor = "pointer";
+  $("#bpNum").addEventListener("click", async () => {
+    $("#bpSub").textContent = "다시 읽는 중…"; $("#bpSub").className = "";
+    try { await apiAll("refresh_account"); } catch (e) { /* 다음 갱신에 반영 */ }
+  });
+
   // 운용 금액 바꾸기
   $("#capBtn").addEventListener("click", () => {
     const usd = isUSD();

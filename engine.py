@@ -421,11 +421,14 @@ class Engine:
         import json as _json
         p = DATA_DIR / f"active_params_{self.market.lower()}.json"
         try:
-            gen = datetime.fromisoformat(_json.loads(p.read_text(encoding="utf-8"))["generated_at"])
+            act = _json.loads(p.read_text(encoding="utf-8"))
+            gen = datetime.fromisoformat(act["generated_at"])
         except (OSError, ValueError, KeyError):
             return True
         try:
             from backtest.auto_tune import MATRIX_VERSION
+            if act.get("matrix_v") != MATRIX_VERSION:
+                return True        # 결정이 예전 비교 방식으로 나온 것 (계산 도중 저장된 표만 새 방식이어도 다시 계산)
             v = _json.loads((DATA_DIR / f"wf_matrix_{self.market.lower()}.json").read_text(encoding="utf-8")).get("v")
             if v != MATRIX_VERSION:
                 return True        # 예: 1.1.43 의 국내 지수 수정처럼 비교 방식이 바뀐 뒤에는 다음 장 전에 다시 계산
@@ -1881,6 +1884,12 @@ class Engine:
             return await self.reset_paper(keep_saver=not (isinstance(arg, dict) and arg.get("saver")))
         if cmd == "save_config":
             return await self.save_config(arg)
+        if cmd == "refresh_account":
+            ev = self.__dict__.get("_acct_wake")
+            if ev is not None:
+                ev.set()
+            self._hold_at = -1e9                     # 보유 평가액도 같이
+            return {"ok": True, "msg": "토스 잔고를 다시 읽는 중"}
         if cmd in ("halt", "pause"):
             self.risk.manual_pause = True
             self.db.kv_set("user_halt", True, shared=True)
@@ -1958,6 +1967,9 @@ class Engine:
         while True:
             try:
                 bp = await self.md.get_buying_power(market=self.market)
+                old_bp = self.account.get("buying_power")
+                if old_bp is not None and bp is not None and abs(bp - old_bp) > max(1.0, abs(old_bp) * 0.01):
+                    self.log("info", f"토스 주문가능 변경: {fmt_money(self.market, old_bp)} → {fmt_money(self.market, bp)}", "account")
                 keep = {k: v for k, v in self.account.items() if k.startswith("stock_")}   # 5분마다 받는 보유 평가액은 유지
                 self.account = {**keep, "buying_power": bp, "currency": self.prof.currency,
                                 "at": self.clock.now().isoformat(), "error": ""}
@@ -1977,7 +1989,13 @@ class Engine:
                     self.account = {**self.account, **self._holdings_value(await self.md.get_holdings(market=self.market))}
                 except Exception as e:  # noqa: BLE001
                     log.debug("보유 종목 평가 조회 실패: %r", e)
-            await asyncio.sleep(60 if self._is_market_hours() else 300)
+            # 1분마다 (입금·환전이 장 밖에서도 바로 보이게). '토스 주문가능'을 누르면 바로 다시 읽는다
+            self._acct_wake = self.__dict__.get("_acct_wake") or asyncio.Event()
+            try:
+                await asyncio.wait_for(self._acct_wake.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+            self._acct_wake.clear()
 
     def _holdings_value(self, holds) -> dict:
         """계좌의 보유 종목 평가액 (봇이 산 것 · 장기 모으기 · 그 밖에 직접 산 것). 운용 금액 제안의 '내 자산'에 쓴다."""
