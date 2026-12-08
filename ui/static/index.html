@@ -45,6 +45,9 @@
 <header class="bar drag-region">
   <div class="bar-left drag-region">
     <button class="mode" id="mode" type="button" title="실행 모드 바꾸기">데모</button>
+    <div class="mseg" id="mseg" role="group" aria-label="실거래와 페이퍼 중 보기" hidden>
+      <button type="button" data-v="live" id="msegL">실거래</button><button type="button" data-v="paper" id="msegP">페이퍼</button>
+    </div>
     <div class="mkt" id="mkt" role="tablist" aria-label="시장 선택"></div>
     <time class="clock" id="clock">--:--:--</time>
     <span class="phase" id="phase">연결 중</span>
@@ -230,7 +233,7 @@
     <section class="panel"><div class="panel-head"><h2>김프 7일</h2>
       <div class="legend"><span class="lg kin">매수 기준</span><span class="lg kmean">7일 평균</span><span class="lg kout">정리 기준</span></div></div>
       <div class="chart" id="coinChart"></div></section>
-    <section class="panel coin-pos"><div class="panel-head"><h2>김프 헤지 · 페이퍼</h2><span class="tag">가상 매매</span></div>
+    <section class="panel coin-pos"><div class="panel-head"><h2>김프 헤지 · 페이퍼</h2><button type="button" class="tag cn-paper" id="cnPaper" title="코인 페이퍼 켜기·끄기 (끄면 새 가상 진입만 멈춤)">가상 매매 켜짐</button></div>
       <div class="cp-state" id="cpState">대기 중</div>
       <p class="muted cp-why" id="cpWhy"></p>
       <dl class="cp-break" id="cpBreak" hidden>
@@ -308,6 +311,7 @@
   </section>
 </section>
 
+<div class="mini-toast" id="miniToast" hidden role="status"></div>
 <div class="upd-toast al-toast" id="alToast" hidden role="status">
   <div><b id="atTitle">자금 배분 제안</b><small id="atNotes"></small></div>
   <button type="button" class="btn arm" id="atGo">보기</button><button type="button" class="btn ghost" id="atLater">닫기</button>
@@ -435,6 +439,14 @@
       <label class="set-row"><span>시작 암호</span><input id="aiPw" type="password" autocomplete="off" placeholder="키를 바꿀 때만"></label>
       <p class="muted set-hint" id="aiHint"></p>
       <div class="sv-btns"><button type="button" class="btn arm wide" id="aiSave">저장</button><button type="button" class="btn ghost" id="aiTest">연결 확인</button></div>
+    </section>
+    <section class="set-sec" id="pvSec">
+      <h4>페이퍼 (실거래와 따로)</h4>
+      <p>실거래는 그대로 두고, 같은 시세로 가상 매매를 따로 돌립니다. 다시 시작하지 않고 시장마다 켜고 끌 수 있고, 위쪽 '실거래 | 페이퍼'로 오가며 봅니다. 자동 매매 시작·정지도 서로 따로입니다. 페이퍼는 실제 주문·자동 판단·장기 모으기·알림에 영향을 주지 않습니다.</p>
+      <label class="set-row"><span>국내 페이퍼</span><input type="checkbox" id="pvKR"></label>
+      <label class="set-row"><span>미국 페이퍼</span><input type="checkbox" id="pvUS"></label>
+      <label class="set-row"><span>코인 페이퍼 (김프 헤지 · 선물)</span><input type="checkbox" id="pvCOIN"></label>
+      <p class="muted set-hint" id="pvHint"></p>
     </section>
     <section class="set-sec" id="mmSec">
       <h4>시장별 모드</h4>

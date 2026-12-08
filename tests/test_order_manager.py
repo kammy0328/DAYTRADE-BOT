@@ -199,5 +199,5 @@ async def test_us_exit_market_switch_cancels_then_sends_new_market_order(setting
     if o.state != OrderState.FILLED:
         r.tick("RBLX", 62.4, 100)
         await drain()
+    assert o.state == OrderState.FILLED and "RBLX" not in r.pf.positions, (o.state, o.reprice_count, o.broker_ids_history)
     assert o.market_converted and o.order_type == OrderType.MARKET
-    assert o.state == OrderState.FILLED and "RBLX" not in r.pf.positions

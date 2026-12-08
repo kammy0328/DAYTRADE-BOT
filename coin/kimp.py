@@ -77,7 +77,7 @@ class KimpMonitor:
     def _load(self) -> None:
         try:
             st = json.loads(self.path.read_text(encoding="utf-8"))
-            self.state.update({k: st[k] for k in ("notional", "pos", "trades", "funding_seen") if k in st})
+            self.state.update({k: st[k] for k in ("notional", "pos", "trades", "funding_seen", "paused") if k in st})
         except (OSError, ValueError):
             pass
 
@@ -230,7 +230,7 @@ class KimpMonitor:
             return
         pos = self.state["pos"]
         if pos is None:
-            if z <= Z_IN and len(self.recent) >= 12:        # 실시간 표본이 2분 이상 쌓인 뒤에만
+            if z <= Z_IN and len(self.recent) >= 12 and not self.paused:   # 실시간 표본이 2분 이상 쌓인 뒤에만
                 self.state["pos"] = {"t": q.ts, "kr": q.kr, "us": q.us, "fx": q.fx, "k": q.k, "z": z, "fund": 0.0,
                                      "notional": self.state["notional"], "qty": self.state["notional"] / q.kr}
                 self._save()
@@ -250,7 +250,7 @@ class KimpMonitor:
     def snapshot(self) -> dict:
         q, st, z = self.q, self.stats(), self.z()
         tr = self.state["trades"]
-        out = {"status": self.status, "error": self.error, "notional": self.state["notional"],
+        out = {"status": self.status, "error": self.error, "notional": self.state["notional"], "paused": self.paused,
                "rule": {"z_in": Z_IN, "z_out": Z_OUT, "win_days": WIN_S // 86400, "cost_pct": COST},
                "funding": self.funding, "trades": tr[-30:][::-1],
                "total": {"n": len(tr), "net_krw": sum(t["net_krw"] for t in tr), "wins": sum(1 for t in tr if t["net_krw"] > 0)},
@@ -269,6 +269,15 @@ class KimpMonitor:
         self.state["trades"] = []
         self._save()
         return {"ok": True, "n": n}
+
+    def set_paused(self, paused: bool) -> None:
+        """페이퍼 끄기: 새 가상 진입만 멈춘다 (들고 있는 가상 보유는 규칙대로 정리, 시세·기록은 계속)."""
+        self.state["paused"] = bool(paused)
+        self._save()
+
+    @property
+    def paused(self) -> bool:
+        return bool(self.state.get("paused"))
 
     def set_notional(self, v: float) -> dict:
         if not (10_000 <= v <= 10_000_000_000):

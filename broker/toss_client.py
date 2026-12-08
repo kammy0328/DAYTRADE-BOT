@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import random
@@ -33,6 +34,9 @@ from core.models import BrokerOrderUpdate, OrderType, Side, Tick
 from core.ticks import fmt_price
 
 log = logging.getLogger("toss")
+
+# 실거래 옆에서 도는 페이퍼 엔진의 조회는 이 값만큼 우선순위를 낮춘다 (실거래 조회·주문이 항상 먼저)
+REQ_PRIO = contextvars.ContextVar("toss_req_prio", default=0)
 
 
 def _f(v, default: float = 0.0) -> float:
@@ -96,6 +100,7 @@ class TossClient(MarketDataClient, TradingClient):
         self.on_reconnected = None
         self.on_alert: Callable[[str, str], None] | None = None
         self._handlers: dict[str, dict] = {}   # 시장별 콜백 (국내·미국 엔진이 클라이언트 하나를 공유)
+        self._followers: dict[str, dict] = {}  # 실거래 옆 페이퍼 엔진: 같은 연결로 시세만 받는다 (주문·잔고 이벤트 없음)
         self._market_hours_fns: list[Callable[[], bool]] = []
 
     def register(self, market: str, *, on_tick=None, on_order_update=None, on_conditional_update=None,
@@ -124,7 +129,36 @@ class TossClient(MarketDataClient, TradingClient):
 
     @property
     def _desired_ticks(self) -> list[str]:
-        return self._desired["KR"] + self._desired["US"]
+        return self._codes("KR") + self._codes("US")
+
+    # ------------------------------------------------------------------ 페이퍼 엔진 (실거래와 따로, 시세만 공유)
+    def add_follower(self, key: str, market: str, on_tick=None, on_reconnected=None) -> None:
+        self._followers[key] = {"market": market, "tick": on_tick, "reconn": on_reconnected, "list": [], "subs": set()}
+
+    def remove_follower(self, key: str) -> None:
+        if self._followers.pop(key, None) is not None:
+            self._declare_evt.set()
+
+    def set_follower_subs(self, key: str, symbols: list[str]) -> None:
+        f = self._followers.get(key)
+        if f is None:
+            return
+        uniq = list(dict.fromkeys(symbols))
+        if uniq != f["list"]:
+            f["list"], f["subs"] = uniq, set(uniq)
+            self._declare_evt.set()
+
+    def _codes(self, market: str) -> list[str]:
+        """구독할 종목: 실거래 엔진 것을 먼저 (한도 100개를 넘으면 페이퍼 쪽이 잘린다)."""
+        out = list(self._desired.get(market, []))
+        seen = set(out)
+        for f in self._followers.values():
+            if f["market"] == market:
+                for c in f["list"]:
+                    if c not in seen:
+                        seen.add(c)
+                        out.append(c)
+        return out
 
     @property
     def is_live(self) -> bool:
@@ -222,7 +256,7 @@ class TossClient(MarketDataClient, TradingClient):
         while True:
             attempt += 1
             token = await self.ensure_token()
-            await self.limiter.acquire(group, priority)
+            await self.limiter.acquire(group, priority + REQ_PRIO.get())
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             if account:
                 if not self.account_seq:
@@ -514,8 +548,8 @@ class TossClient(MarketDataClient, TradingClient):
         if self.trading_enabled and self.account_seq:
             acct = [self.account_seq]
             budget -= 2
-        kr = self._desired["KR"][:budget]
-        us = self._desired["US"][:max(0, budget - len(kr))]
+        kr = self._codes("KR")[:budget]
+        us = self._codes("US")[:max(0, budget - len(kr))]
         if kr:
             decl.append({"type": "trade:kr", "codes": kr})
         if us:
@@ -571,6 +605,7 @@ class TossClient(MarketDataClient, TradingClient):
             if not first:
                 cbs = [h["reconn"] for h in self._handlers.values() if h.get("reconn")] or \
                     ([self.on_reconnected] if self.on_reconnected else [])
+                cbs += [f["reconn"] for f in self._followers.values() if f.get("reconn")]
                 for cb in cbs:
                     asyncio.create_task(cb())
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -653,9 +688,21 @@ class TossClient(MarketDataClient, TradingClient):
             if topic.startswith("trade:kr:") or topic.startswith("trade:us:"):
                 mk = "KR" if topic.startswith("trade:kr:") else "US"
                 cb = self._h(mk, "tick", self.on_tick)
-                if cb:
+                sym = topic[9:]
+                fol = [f["tick"] for f in self._followers.values()
+                       if f["market"] == mk and f.get("tick") and sym in f["subs"]]
+                if cb or fol:
                     ts = (_ts(data.get("timestamp")) or kst_now()).astimezone(MARKETS[mk].tz)
-                    cb(Tick(topic[9:], _f(data.get("price")), _f(data.get("volume")), ts))
+                    t = Tick(sym, _f(data.get("price")), _f(data.get("volume")), ts)
+                    if cb and sym in self._desired.get(mk, ()):
+                        cb(t)
+                    elif cb and not fol:
+                        cb(t)              # 예전처럼: 페이퍼가 없으면 구독 목록 밖 체결도 넘긴다
+                    for f in fol:          # 페이퍼 엔진 오류가 실거래 처리를 막지 않게
+                        try:
+                            f(t)
+                        except Exception:  # noqa: BLE001
+                            log.exception("페이퍼 엔진 체결 처리 오류")
             elif topic.startswith("orderbook:"):
                 if self.on_orderbook:
                     self.on_orderbook(topic.split(":", 2)[2], data)
@@ -679,6 +726,9 @@ class TossClient(MarketDataClient, TradingClient):
             if bad:
                 for mk in self._desired:
                     self._desired[mk] = [s for s in self._desired[mk] if s not in bad]
+                for f in self._followers.values():
+                    f["list"] = [s for s in f["list"] if s not in bad]
+                    f["subs"] = set(f["list"])
         elif ftype == "error":
             code = (frame.get("error") or {}).get("code")
             self.conn.last_error = code or "error"

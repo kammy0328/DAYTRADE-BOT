@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import re
 import asyncio
+import contextvars
 import logging
 import logging.handlers
 import signal
@@ -33,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from broker.toss_client import TossClient  # noqa: E402
+from broker.toss_client import REQ_PRIO, TossClient  # noqa: E402
 from config.settings import APP_DIR, DATA_DIR, ENV_PATH, USER_DIR, load_settings, set_env_value  # noqa: E402,F401
 from core.vault import Vault  # noqa: E402
 from engine import Engine  # noqa: E402
@@ -396,6 +397,10 @@ class Runner:
         self.ui.on_telegram = self.handle_telegram
         self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
+        self.ui.on_paper = self.set_paper
+        self.paper_engines: dict[str, Engine] = {}
+        self._paper_lock = asyncio.Lock()
+        self._shared = None
         from config.settings import _env as _cfg_env
         self.us_paper = bool(_cfg_env("US_PAPER_ONLY", False, bool))       # 실거래 모드에서도 미국은 페이퍼로
         self._tg = None
@@ -498,6 +503,7 @@ class Runner:
                 self.engines[m] = Engine(s)
             else:
                 self.engines[m] = Engine(s, md=shared, trading=shared if s.mode == "live" else None)
+        self._shared = shared
         if shared is not None:
             kr = self.engines.get("KR")
             shared.limiter._is_peak = kr._is_peak if kr else (lambda: False)
@@ -515,6 +521,13 @@ class Runner:
             await e.start()
             if ip_note:
                 e.status_msg = ip_note
+        # 실거래 옆에서 따로 돌던 페이퍼는 켜 둔 그대로 다시 켠다
+        for m, e in self.engines.items():
+            if shared is not None and e.mode == "live" and e.db.kv_get(f"paper_on:{m}", False, shared=True):
+                try:
+                    await self._start_paper(m)
+                except Exception:  # noqa: BLE001
+                    logging.getLogger("main").warning("%s 페이퍼를 다시 켜지 못했습니다", m, exc_info=True)
         from notify.telegram_control import TelegramControl
         sec = next(iter(self.settings_by_market.values())).secrets
         tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
@@ -535,10 +548,13 @@ class Runner:
         await (self._tg or tg).stop()
         self._tg = None
         self.ui.attach({})
+        for m in list(self.paper_engines):
+            await self._stop_paper(m)
         for e in self.engines.values():
             await e.stop()
         if shared is not None:
             await shared.close()
+        self._shared = None
         if self._stop_evt.is_set() or not self._switch_to:
             return None
         new = self._switch_to
@@ -626,8 +642,8 @@ class Runner:
 
     # ------------------------------------------------------------------ 닫기 확인
     def _busy_for_close(self) -> bool:
-        engines = getattr(self, "engines", {}) or {}
-        return any(e.pf.positions or not e.risk.manual_pause for e in engines.values())
+        engines = [*(getattr(self, "engines", {}) or {}).values(), *(getattr(self, "paper_engines", {}) or {}).values()]
+        return any(e.pf.positions or not e.risk.manual_pause for e in engines)
 
     def _on_closing(self):
         """창 닫기(✕, Alt+F4, 작업 표시줄) → 자동 매매 중이거나 보유 종목이 있으면 확인창을 띄우고 닫기를 취소."""
@@ -861,6 +877,74 @@ class Runner:
         live = self.settings.mode == "live"
         msg = "미국은 페이퍼로 매매합니다" if paper else ("미국도 실거래로 매매합니다" if live else "미국은 전체 모드를 따릅니다 (지금은 페이퍼)")
         return {"ok": True, "msg": msg, "us_paper": paper}
+
+    # ------------------------------------------------------------------ 실거래 옆 페이퍼 (시장별, 다시 시작 없이)
+    async def _start_paper(self, m: str) -> Engine:
+        live = self.engines[m]
+        s = load_settings("paper", market=m)
+        s.ui_port = self.settings.ui_port
+        s.secrets = live.s.secrets
+        e = Engine(s, md=self._shared, shadow=True)
+        e.peer = live
+        e.others_busy = live.others_busy
+        # 페이퍼 엔진의 토스 조회는 실거래보다 뒤에 선다 (엔진이 만드는 작업 모두 이 우선순위를 물려받음)
+        ctx = contextvars.copy_context()
+        ctx.run(REQ_PRIO.set, 4)
+        await asyncio.get_running_loop().create_task(e.start(), context=ctx)
+        self.paper_engines[m] = e
+        self.ui.paper = self.paper_engines
+        logging.getLogger("main").warning("%s 페이퍼를 켰습니다 (실거래와 따로, 자동 매매 %s)", m,
+                                          "켜짐" if not e.risk.manual_pause else "꺼짐")
+        return e
+
+    async def _stop_paper(self, m: str) -> None:
+        e = self.paper_engines.pop(m, None)
+        self.ui.paper = self.paper_engines
+        if e is not None:
+            await e.stop()
+
+    async def set_paper(self, market: str, on: bool | None = None) -> dict:
+        """페이퍼 켜기·끄기 (국내·미국·코인 따로). 실거래는 다시 시작하지 않고 그대로 돈다.
+        on=None 이면 상태만 돌려준다."""
+        market = (market or "").upper()
+        if market == "COIN":
+            coins = [c for c in (getattr(self, "coin", None), getattr(self, "coin_fut", None),
+                                 getattr(self, "coin_fut_eth", None)) if c is not None]
+            if on is not None:
+                for c in coins:
+                    c.set_paused(not on)
+                logging.getLogger("main").warning("코인 페이퍼 %s", "켜짐" if on else "꺼짐 (새 가상 진입 멈춤)")
+            cur = bool(coins) and not all(c.paused for c in coins)
+            return {"ok": True, "on": cur, "msg": "코인 페이퍼를 켰습니다" if cur else "코인 페이퍼를 껐습니다. 들고 있는 가상 보유는 규칙대로 정리합니다"}
+        live = (self.engines or {}).get(market)
+        if live is None:
+            return {"ok": False, "msg": "엔진을 준비하는 중입니다. 잠시 뒤 다시 눌러 주세요"}
+        if live.mode != "live" or self._shared is None:
+            return {"ok": True, "on": True, "whole": True,
+                    "msg": "이 시장은 지금 전체가 페이퍼로 돌고 있습니다 (실거래로 바꾸면 따로 켤 수 있음)"}
+        async with self._paper_lock:
+            cur = self.paper_engines.get(market)
+            if on is True and cur is None:
+                try:
+                    await self._start_paper(market)
+                except Exception as ex:  # noqa: BLE001
+                    logging.getLogger("main").warning("%s 페이퍼 켜기 실패", market, exc_info=True)
+                    return {"ok": False, "msg": f"페이퍼를 켜지 못했습니다: {ex!r}"[:200]}
+            elif on is False and cur is not None:
+                if cur.pf.positions:          # 가상 보유는 가상으로 정리해 기록을 마무리
+                    await cur.command("close_all")
+                    for _ in range(40):
+                        if not cur.pf.positions:
+                            break
+                        await asyncio.sleep(0.25)
+                await self._stop_paper(market)
+            if on is not None:
+                live.db.kv_set(f"paper_on:{market}", bool(on), shared=True)
+            now_on = market in self.paper_engines
+        label = live.prof.label
+        return {"ok": True, "on": now_on,
+                "msg": (f"{label} 페이퍼를 켰습니다. 실거래와 따로 가상으로 매매합니다" if now_on
+                        else f"{label} 페이퍼를 껐습니다. 실거래는 그대로입니다")}
 
     async def request_mode(self, new: str, password: str = "") -> dict:
         """UI 의 모드 버튼. 페이퍼 → 실거래: 페이퍼(가상) 포지션은 가상으로 정리하고 바로 전환.

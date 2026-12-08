@@ -19,7 +19,7 @@ from typing import Callable
 from broker.base_client import BrokerError, TradingClient
 from core.models import (BROKER_STATUS_MAP, BrokerOrderUpdate, EntrySignal, ExitReason, Order, OrderState,
                          OrderType, Purpose, Side, new_client_id)
-from core.market import fmt_money, fmt_px, market_of, sec_of
+from core.market import fmt_money, fmt_px, market_of
 from core.ticks import add_ticks, tick_size
 from execution.portfolio import Portfolio
 from execution.risk_manager import RiskManager

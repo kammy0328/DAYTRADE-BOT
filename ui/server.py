@@ -119,6 +119,8 @@ class UIServer:
         self.on_intel = None         # async (body: dict) -> dict : 설정 > AI·재료
         self.alloc = None            # execution.allocation.Allocator
         self.on_market_mode = None   # async (market, paper) -> dict (Runner 가 설정)
+        self.on_paper = None         # async (market, on|None) -> dict: 실거래 옆 페이퍼 켜기·끄기 (Runner 가 설정)
+        self.paper: dict = {}        # 시장 → 실거래 옆에서 따로 도는 페이퍼 엔진 (화면 키는 "KR_P" 처럼)
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
         self.coin_fut = None         # coin.positioning.PositioningPaper (BTC)
@@ -146,6 +148,8 @@ class UIServer:
         self.app.router.add_get("/api/overview", self.overview)
         self.app.router.add_post("/api/alloc", self.alloc_post)
         self.app.router.add_post("/api/market_mode", self.market_mode)
+        self.app.router.add_get("/api/paper", self.paper_api)
+        self.app.router.add_post("/api/paper", self.paper_api)
         self.app.router.add_get("/api/telegram", self.telegram)
         self.app.router.add_post("/api/telegram", self.telegram)
         self.app.router.add_get("/api/intel", self.intel)
@@ -265,10 +269,40 @@ class UIServer:
     def _auth(self, req: web.Request) -> bool:
         return req.query.get("t") == self.token or req.headers.get("X-UI-Token") == self.token
 
-    def _engine(self, m: str | None):
-        if m and m.upper() in self.engines:
-            return self.engines[m.upper()]
+    def _resolve(self, m: str | None):
+        """화면의 시장 키 → 엔진. "KR_P" 는 실거래 옆 국내 페이퍼 (꺼져 있으면 None)."""
+        k = (m or "").upper()
+        if k.endswith("_P"):
+            return (self.paper or {}).get(k[:-2])
+        if k in self.engines:
+            return self.engines[k]
         return next(iter(self.engines.values()))
+
+    def _engine(self, m: str | None):
+        e = self._resolve(m)
+        if e is None:
+            raise web.HTTPConflict(text=_dumps({"ok": False, "off": True, "msg": "페이퍼가 꺼져 있습니다"}),
+                                   content_type="application/json")
+        return e
+
+    def _all_engines(self) -> dict:
+        out = dict(self.engines)
+        out.update({f"{m}_P": e for m, e in (self.paper or {}).items()})
+        return out
+
+    async def paper_api(self, req: web.Request) -> web.Response:
+        """실거래 옆 페이퍼: GET 상태 / POST {market: KR|US|COIN, on: true|false}."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_paper is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+        if req.method == "POST":
+            body = await req.json()
+            return web.json_response(await self.on_paper(str(body.get("market", "")), bool(body.get("on"))))
+        out = {}
+        for m in (*self.engines.keys(), "COIN"):
+            out[m] = await self.on_paper(m, None)
+        return web.json_response(out)
 
     async def index(self, req: web.Request) -> web.StreamResponse:
         if not self._auth(req):
@@ -282,7 +316,8 @@ class UIServer:
     async def markets(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
-        out = [{"market": m, "label": e.prof.label, "phase": e.phase.value, "open": e._is_market_hours()}
+        out = [{"market": m, "label": e.prof.label, "phase": e.phase.value, "open": e._is_market_hours(),
+                "mode": e.mode, "paper_on": m in (self.paper or {})}
                for m, e in self.engines.items()]
         return web.Response(text=_dumps(out), content_type="application/json")
 
@@ -370,7 +405,7 @@ class UIServer:
             return web.Response(status=403)
         ws = web.WebSocketResponse(heartbeat=20)
         await ws.prepare(req)
-        subs = {m: e.events.subscribe() for m, e in self.engines.items()}
+        pumps: dict[str, tuple] = {}         # 화면 키 → (엔진, 구독 큐, 전달 작업)
 
         async def pump(m, q):
             while True:
@@ -378,23 +413,43 @@ class UIServer:
                 msg["m"] = m
                 await ws.send_str(_dumps(msg))
 
-        tasks = [asyncio.create_task(pump(m, q)) for m, q in subs.items()]
+        def sync() -> None:
+            """페이퍼를 켜고 끄거나 모드가 바뀌어 엔진이 달라지면 구독도 맞춘다 (연결을 다시 맺지 않아도 되게)."""
+            cur = self._all_engines()
+            for k in list(pumps):
+                e, q, t = pumps[k]
+                if cur.get(k) is not e:
+                    t.cancel()
+                    e.events.unsubscribe(q)
+                    del pumps[k]
+            for k, e in cur.items():
+                if k not in pumps:
+                    q = e.events.subscribe()
+                    pumps[k] = (e, q, asyncio.create_task(pump(k, q)))
+
+        async def watch() -> None:
+            while True:
+                sync()
+                await asyncio.sleep(1.0)
+
+        sync()
+        watcher = asyncio.create_task(watch())
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
                     try:
                         body = json.loads(msg.data)
-                        res = await self._engine(body.get("market")).command(body.get("cmd", ""), body.get("arg"))
+                        e = self._resolve(body.get("market"))
+                        res = await e.command(body.get("cmd", ""), body.get("arg")) if e is not None else \
+                            {"ok": False, "msg": "페이퍼가 꺼져 있습니다"}
                         await ws.send_str(_dumps({"kind": "cmd_result", "data": res, "id": body.get("id")}))
                     except (ValueError, KeyError):
                         pass
                 elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                     break
         finally:
-            for t in tasks:
+            watcher.cancel()
+            for e, q, t in pumps.values():
                 t.cancel()
-            for m, q in subs.items():
-                e = self.engines.get(m)          # 모드 전환·종료 중이면 엔진이 이미 없을 수 있음
-                if e is not None:
-                    e.events.unsubscribe(q)
+                e.events.unsubscribe(q)
         return ws

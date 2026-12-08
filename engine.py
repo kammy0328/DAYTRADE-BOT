@@ -51,8 +51,13 @@ def _reason_kind(reason: str) -> str:
     return f"{sym} {'급락' if '급락' in reason else '이평'}"
 
 class Engine:
-    def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None):
+    def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None, shadow: bool = False):
         self.s = settings
+        # shadow: 실거래 엔진 옆에서 따로 도는 페이퍼 엔진. 시세 연결만 같이 쓰고 주문·자동 판단·알림·장기 모으기는 하지 않는다
+        self.shadow = bool(shadow)
+        if self.shadow:
+            settings.mode = "paper"
+        self.peer = None                      # shadow 일 때 같은 시장의 실거래 엔진 (환율·주문가능 표시만 빌려 씀)
         self.mode = settings.mode
         self.market = settings.market
         self.prof = settings.profile
@@ -111,7 +116,10 @@ class Engine:
                               name_of=self.scanner.name)
 
         # 배선 (토스 클라이언트를 국내·미국 엔진이 공유하면 시장별로 등록)
-        if isinstance(self.md, TossClient):
+        if self.shadow:
+            self._tap = f"paper:{self.market}"
+            self.md.add_follower(self._tap, self.market, on_tick=self._on_tick, on_reconnected=self._on_ws_reconnected)
+        elif isinstance(self.md, TossClient):
             self.md.register(self.market, on_tick=self._on_tick, on_reconnected=self._on_ws_reconnected,
                              on_alert=self._alert, is_market_hours=self._is_market_hours,
                              **({"on_order_update": self.om.on_broker_update,
@@ -162,30 +170,38 @@ class Engine:
         # 예외: 매매 중에 업데이트로 재시작한 경우에는 이전 상태(실행 중)를 이어간다.
         # (리플레이·백테스트 엔진은 해당 없음: 화면에서 쓰는 실제 앱 엔진만 정지 상태로 시작)
         self.interactive = isinstance(self.md, TossClient) or self.mode == "demo"
-        if not self.interactive:
+        if not self.interactive or self.shadow:
             # 리플레이(자동 판단·실제 vs 리플레이 비교) 엔진은 알림·리포트를 보내지 않는다 (휴대폰에 가짜 리포트가 가지 않게)
+            # 실거래 옆 페이퍼도 알림은 보내지 않는다 (실거래 알림과 섞이지 않게, 화면에서만 확인)
             self.notifier.enabled = False
             self.notifier.quiet = True
-            self.om.quiet = True
-        if self.interactive:
+            self.om.quiet = not self.interactive
+        if self.shadow:
+            # 실거래와 따로: 켜 둔 상태를 그대로 이어간다 (가상 매매라 재시작 후에도 계속)
+            self.risk.manual_pause = not bool(self.db.kv_get("shadow_running", False))
+            cap = self.db.kv_get("shadow_capital", None)
+            if cap:
+                settings.risk.capital = float(cap)
+                settings.risk.capital_max = False
+        elif self.interactive:
             resume = self.db.kv_get(f"resume_running:{self.market}", False, shared=True)
             self.risk.manual_pause = not bool(resume)
             if resume:
                 self.db.kv_set(f"resume_running:{self.market}", False, shared=True)
         self.saver = None
         self._saver_px_at = 0.0
-        if self.interactive and self.market == "KR":
+        if self.interactive and self.market == "KR" and not self.shadow:
             from execution.saver import Saver
             self.saver = Saver(self.db)
         self.tuner = None
-        if self.mode in ("paper", "live") and isinstance(self.md, TossClient):
+        if self.mode in ("paper", "live") and isinstance(self.md, TossClient) and not self.shadow:
             from backtest.auto_tune import AutoTuner
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
         self._snap_task: asyncio.Future | None = None
         self._intel_task: asyncio.Future | None = None
         self.intel = None                     # 재료(뉴스·공시) + Claude 판단: 화면에서 쓰는 실제 앱 엔진만
-        if self.interactive and self.mode != "demo":
+        if self.interactive and self.mode != "demo" and not self.shadow:
             try:
                 from intel.materials import Materials
                 self.intel = Materials(self)
@@ -233,7 +249,7 @@ class Engine:
     def log(self, level: str, msg: str, cat: str = "engine") -> None:
         now = self.clock.now()
         if getattr(self, "interactive", True):
-            getattr(log, {"warn": "warning"}.get(level, level), log.info)(msg)
+            getattr(log, {"warn": "warning"}.get(level, level), log.info)(("[페이퍼] " + msg) if getattr(self, "shadow", False) else msg)
         else:                       # 자동 판단용 리플레이 엔진: 과거 날짜를 돌리는 기록이라 실행 로그(bot.log)를 어지럽히지 않게
             log.debug("[리플레이] %s", msg)
         self.db.log_event(now, level, cat, msg)
@@ -443,6 +459,8 @@ class Engine:
         if self._stopping:
             return
         self._stopping = True
+        if self.shadow:
+            self.md.remove_follower(self._tap)
         self._cache_index_bars(force=True)       # 종료 직전까지의 지수 분봉도 남긴다
         if self._snap_task and not self._snap_task.done():
             self._snap_task.cancel()
@@ -526,7 +544,7 @@ class Engine:
     # ------------------------------------------------------------------ 장전 준비
     async def _preopen_tasks(self, initial: bool = False) -> None:
         # 토큰: 장중(약 7시간)에 만료되지 않도록 장 시작 전에 미리 갱신
-        if isinstance(self.md, TossClient) and self.md.token_expires_in() < 8 * 3600:
+        if isinstance(self.md, TossClient) and not self.shadow and self.md.token_expires_in() < 8 * 3600:
             try:
                 await self.md.ensure_token(force=True)
                 self.log("info", "장 시작 전 접근 토큰 갱신 완료")
@@ -1234,7 +1252,13 @@ class Engine:
         await self.rec.run()
 
     async def _on_watch_changed(self, subs: list[str]) -> None:
-        await self.md.set_tick_subscriptions(subs, market=self.market)
+        await self._set_subs(subs)
+
+    async def _set_subs(self, subs: list[str]) -> None:
+        if self.shadow:
+            self.md.set_follower_subs(self._tap, subs)
+        else:
+            await self.md.set_tick_subscriptions(subs, market=self.market)
 
     def _on_position_closed(self, symbol: str) -> None:
         self._schedule_cat_sync(symbol)
@@ -1432,13 +1456,13 @@ class Engine:
                 self._save_watch()
             elif self.pf.positions:
                 self.scanner.held = set(self.pf.positions)
-                await self.md.set_tick_subscriptions(self.scanner.subscriptions(), market=self.market)
+                await self._set_subs(self.scanner.subscriptions())
             await asyncio.sleep(self._real(self.s.scanner.interval_s))
 
     def _cache_index_bars(self, force: bool = False) -> None:
         """국내 지수 1분봉을 10분마다 분봉 캐시에 쌓는다. 토스는 지수 분봉을 최근분만 주므로,
         이렇게 모아 두면 자동 판단 리플레이가 ETF 대용 대신 실제 지수 흐름을 쓴다."""
-        if self.market != "KR" or not self.interactive or self.regime.proxy:
+        if self.market != "KR" or not self.interactive or self.regime.proxy or self.shadow:
             return
         now = time.monotonic()
         if not force and now - getattr(self, "_idx_cached_at", 0.0) < 600:
@@ -1509,7 +1533,7 @@ class Engine:
             if self.intel is not None and self.intel.on and self.phase != Phase.CLOSED \
                     and (self._intel_task is None or self._intel_task.done()):
                 self._intel_task = asyncio.ensure_future(self._guard_async("재료 확인", self.intel.tick))
-            if self.interactive and (self._snap_task is None or self._snap_task.done()):
+            if self.interactive and not self.shadow and (self._snap_task is None or self._snap_task.done()):
                 # 따로 돌린다: 감시 종목 20개 조회가 몇 초 걸려도 시장 필터·청산 감시가 기다리지 않게
                 self._snap_task = asyncio.ensure_future(self._guard_async("수급·호가 기록", self._flow_refresh))
             # 지수 카드: 장 밖(개장 전·마감 후·휴장)에도 마지막 거래일 지수와 등락을 보여준다
@@ -1876,7 +1900,7 @@ class Engine:
         self.risk.paused_until, self.risk.pause_reason = None, ""
         self._kill_handled = False
         self._cat_ids.clear(); self._entry_meta.clear()
-        res = self.db.reset_mode(keep_kv=("saver",) if keep_saver else ())
+        res = self.db.reset_mode(keep_kv=(("saver",) if keep_saver else ()) + ("shadow_running", "shadow_capital"))
         if self.saver is not None and not keep_saver:
             self.saver.reset()
             self.saver.configure(on=False)
@@ -1905,7 +1929,10 @@ class Engine:
             return {"ok": True, "msg": "토스 잔고를 다시 읽는 중"}
         if cmd in ("halt", "pause"):
             self.risk.manual_pause = True
-            self.db.kv_set("user_halt", True, shared=True)
+            if self.shadow:
+                self.db.kv_set("shadow_running", False)
+            else:
+                self.db.kv_set("user_halt", True, shared=True)
             await self.om.cancel_all(Purpose.ENTRY, "킬스위치")
             self.log("warn", "자동 매매 정지: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
             self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 정지했습니다", 0)
@@ -1916,8 +1943,11 @@ class Engine:
                 return {"ok": False, "msg": "숫자를 입력하세요"}
         elif cmd in ("unhalt", "resume"):
             self.risk.manual_pause = False
-            self.db.kv_set("user_halt", False, shared=True)
-            self.log("info", "자동 매매 시작")
+            if self.shadow:
+                self.db.kv_set("shadow_running", True)
+            else:
+                self.db.kv_set("user_halt", False, shared=True)
+            self.log("info", "페이퍼 자동 매매 시작 (실거래와 따로)" if self.shadow else "자동 매매 시작")
             self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 시작했습니다", 0)
         elif cmd == "close_all":
             await self.om.cancel_all(Purpose.ENTRY, "포지션 종료")
@@ -1977,6 +2007,16 @@ class Engine:
         """실제 토스 계좌 주문가능금액과 환율을 주기적으로 조회 (화면 표시·운용 금액 확인용)."""
         if not isinstance(self.md, TossClient):
             return
+        while self.shadow:
+            # 실거래 옆 페이퍼: 계좌는 조회하지 않고 실거래 엔진이 받은 값을 보여 주기만 한다 (가상 자금은 따로)
+            peer = self.peer
+            if peer is not None:
+                self.fx_krw = peer.fx_krw or self.fx_krw
+                self.account = dict(peer.account)
+                bp = self.account.get("buying_power")
+                if bp is not None and self.s.risk.capital_max:
+                    self._apply_capital_cap(bp)
+            await asyncio.sleep(15)
         while True:
             try:
                 bp = await self.md.get_buying_power(market=self.market)
@@ -2048,6 +2088,8 @@ class Engine:
         self.risk.capital_override = avail if 0 < avail < cap else None
 
     def set_capital(self, amount) -> dict:
+        if self.shadow:
+            return self._set_shadow_capital(amount)
         from config.settings import ENV_PATH, set_env_value
         mkey = "RISK_CAPITAL_MAX" if self.market == "KR" else "US_RISK_CAPITAL_MAX"
         bp = self.account.get("buying_power")
@@ -2080,6 +2122,25 @@ class Engine:
         if self.paper is not None and not self.pf.positions and not self.om.active_orders():
             self.paper.cash = float(amount)
         self.log("info", f"운용 금액을 {fmt_money(self.market, amount)}(으)로 바꿨습니다")
+        return {"ok": True}
+
+    def _set_shadow_capital(self, amount) -> dict:
+        """실거래 옆 페이퍼의 가상 운용 금액: 설정 파일(.env)이 아니라 페이퍼 기록에만 저장 (실거래 금액은 그대로)."""
+        if amount == "max":
+            bp = self.account.get("buying_power")
+            if bp is None:
+                return {"ok": False, "msg": "토스 주문가능금액을 아직 못 받았습니다. 잠시 뒤 다시 눌러 주세요"}
+            amount = self._avail_capital(bp)
+        amount = float(amount)
+        if not amount or amount <= 0:
+            return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}
+        self.s.risk.capital_max = False
+        self.s.risk.capital = amount
+        self.risk.capital_override = None
+        self.db.kv_set("shadow_capital", amount)
+        if self.paper is not None and not self.pf.positions and not self.om.active_orders():
+            self.paper.cash = amount
+        self.log("info", f"페이퍼 운용 금액을 {fmt_money(self.market, amount)}(으)로 바꿨습니다 (실거래 금액은 그대로)")
         return {"ok": True}
 
     def chart(self, sym: str) -> dict:
@@ -2179,7 +2240,7 @@ class Engine:
             watch = [{**d, "block": "", "stale": True} for d in self._last_watch.get("items", [])]
         conn = self.md.conn
         snap = {
-            "mode": self.mode, "market": self.market, "market_label": self.prof.label,
+            "mode": self.mode, "market": self.market, "market_label": self.prof.label, "shadow": self.shadow,
             "currency": self.prof.currency, "decimals": self.prof.decimals,
             "utc_offset": int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400,
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,

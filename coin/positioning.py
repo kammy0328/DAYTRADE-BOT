@@ -77,7 +77,7 @@ class PositioningPaper:
     def _load(self) -> None:
         try:
             st = json.loads(self.path.read_text(encoding="utf-8"))
-            self.state.update({k: st[k] for k in ("notional", "pos", "trades", "last_hour") if k in st})
+            self.state.update({k: st[k] for k in ("notional", "pos", "trades", "last_hour", "paused") if k in st})
         except (OSError, ValueError):
             pass
         try:
@@ -198,7 +198,7 @@ class PositioningPaper:
         self.cur = self.hours[hour]
         side, hi, lo = decide(hist, self.cur)
         self.levels = (hi, lo)
-        if side and self.state["pos"] is None:
+        if side and self.state["pos"] is None and not self.paused:
             self.state["pos"] = {"t": ts, "side": side, "px": px, "ratio": self.cur, "notional": self.state["notional"],
                                  "qty": self.state["notional"] / px}
             log.info("코인 선물 %s 페이퍼 진입: %s · 롱숏 비율 %.2f (기준 %.2f / %.2f)", self.coin, "매수" if side > 0 else "매도", self.cur, lo, hi)
@@ -214,6 +214,7 @@ class PositioningPaper:
         hi, lo = self.levels
         ks = sorted(self.hours)[-24 * 14:]
         out = {"coin": self.coin, "status": self.status, "error": self.error, "notional": self.state["notional"], "price": self.price,
+               "paused": self.paused,
                "ratio": None if self.cur != self.cur else self.cur, "hi": None if hi != hi else hi, "lo": None if lo != lo else lo,
                "last_snap": self.last_snap, "rule": {"hold_h": HOLD_S // 3600, "stop": STOP, "q": Q, "win_days": WIN_H // 24},
                "trades": tr[-30:][::-1], "series": [[k, round(self.hours[k], 4)] for k in ks],
@@ -232,6 +233,15 @@ class PositioningPaper:
         self.state["trades"] = []
         self._save()
         return {"ok": True, "n": n}
+
+    def set_paused(self, paused: bool) -> None:
+        """페이퍼 끄기: 새 가상 진입만 멈춘다 (들고 있는 가상 보유는 규칙대로 정리, 시세·기록은 계속)."""
+        self.state["paused"] = bool(paused)
+        self._save()
+
+    @property
+    def paused(self) -> bool:
+        return bool(self.state.get("paused"))
 
     def set_notional(self, v: float) -> dict:
         if not (10_000 <= v <= 10_000_000_000):
