@@ -41,6 +41,7 @@ GROW_SHARE = 0.5          # 바닥을 채우고 남는 돈 중 단타로 키우�
 KR_SHARE = 2 / 3          # 그 몫 중 국내 비중 (같은 기간 리플레이 국내 +8.1% · 미국 +2.0%)
 CAP_CHANGE = 0.15         # 지금 운용 금액과 15% 넘게 다를 때만 제안
 CAP_COOLDOWN_S = 3 * 86400
+PLAN_STABLE_S = 30 * 60   # 장기 계획 변경 제안은 같은 금액이 30분 넘게 유지될 때만
 KR_SMALL_MIN = 1_500_000  # 미국 최소를 먼저 맞출 때도 국내에 남겨 둘 최소 (소액 구간, 두 종목)
 DT_MAX_SHARE = 0.6        # 단타 운용 금액 합계는 자산의 60% 까지 (나머지는 비상금·장기)
 FX_URL = "https://query1.finance.yahoo.com/v8/finance/chart/KRW=X?interval=1d&range=2y"
@@ -417,14 +418,32 @@ class Allocator:
         if amount < 1000:
             if not v["on"]:
                 return None
-            # 쉬는 돈이 없는데 모으기가 켜져 있으면: 단타 자금을 깎지 않도록 줄이기·끄기를 제안
+            # 쉬는 돈이 없는데 모으기가 켜져 있으면: 단타 자금을 깎지 않도록 줄이기·끄기를 제안 (30분 넘게 그럴 때만)
+            pend = self.state.get("plan_pending") or {}
+            if pend.get("amount") != 0:
+                self.state["plan_pending"] = {"amount": 0, "since": time.time()}
+                return None
+            if time.time() - pend.get("since", time.time()) < PLAN_STABLE_S:
+                return None
             title, arg = "장기 모으기 끄기 (쉬는 돈 없음)", {"on": False, "plan": "plan:off"}
             detail = (f"주문가능 {_man(kr_bp)}에서 단타 운용 {_man(cap)}과 비상금 {_man(buffer)}을 빼면 남는 돈이 없습니다. "
                       f"계속 사면 단타에 쓸 돈이 줄어듭니다.")
             why = [f"주문가능 {_man(kr_bp)} − 단타 {_man(cap)} − 비상금 {_man(buffer)} = {_man(idle)}"]
         else:
             if v["on"] and same_mix and abs(amount - cur_amt) <= max(cur_amt * PLAN_CHANGE, 2000):
+                self.state.pop("plan_pending", None)
                 return None                                          # 지금 계획과 거의 같음 → 제안 없음
+            if v["on"]:
+                # 이미 수락한 계획을 바꾸는 제안은 신중하게: 오늘 수락했으면 내일까지 기다리고,
+                # 같은 금액이 30분 넘게 유지돼야 띄운다 (입금·환전 도중의 잔고로 9,000→6,000→9,000 처럼 오가지 않게)
+                if str(v.get("plan_from", "")).endswith(time.strftime("%Y-%m-%d")):
+                    return None
+                pend = self.state.get("plan_pending") or {}
+                if not pend or abs(amount - pend.get("amount", 0)) > max(pend.get("amount", 0) * 0.15, 1000):
+                    self.state["plan_pending"] = {"amount": amount, "since": time.time()}
+                    return None
+                if time.time() - pend.get("since", time.time()) < PLAN_STABLE_S:
+                    return None
             dec = self.state.get("declined_plan") or {}
             if dec.get("until", 0) > time.time() and abs(amount - dec.get("amount", 0)) <= dec.get("amount", 0) * 0.5:
                 return None                                          # 거절한 계획과 비슷하면 30일 동안 다시 묻지 않음

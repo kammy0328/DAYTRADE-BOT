@@ -1,3 +1,4 @@
+import asyncio
 """대기 자금 모으기: 하루 한 번, 1주가 될 때까지 이월, 산 주식은 봇이 건드리지 않음."""
 from datetime import datetime, timedelta, timezone
 
@@ -33,6 +34,7 @@ def eng(settings, data_dir):  # noqa: F811
     e.risk.manual_pause = False
     e.risk.armed = True
     e.clock = Clk(datetime(2026, 12, 9, 10, 5, tzinfo=KST))
+    e.s.risk.capital = 20_000                # 주문가능 10만원 중 단타 몫 2만원은 남겨 두고 나머지로 모으기
     yield e
     e.db.close()
 
@@ -153,3 +155,13 @@ def test_legacy_single_symbol_migrates(settings):
     v = sv.view()
     assert v["shares"] == 3 and v["basket"][0]["symbol"] == "069500" and v["basket"][0]["weight"] == 1.0
     assert v["buys"][0][3] == "069500" and "symbol" not in sv.st
+
+
+
+async def test_keeps_day_trade_capital_untouched(eng):
+    eng.save_config({"on": True, "amount": 10_000, "symbol": "069500"}) if not asyncio.iscoroutinefunction(eng.save_config) \
+        else await eng.save_config({"on": True, "amount": 10_000, "symbol": "069500"})
+    eng.s.risk.capital = 100_000               # 단타 운용 금액 = 주문가능 전부 → 모으기는 기다린다 (이월)
+    await eng._saver_tick()
+    assert eng.trading.placed == []
+    assert "단타 운용 금액을 남겨 두려고" in eng.saver.view()["note"]

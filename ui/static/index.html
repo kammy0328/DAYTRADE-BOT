@@ -65,6 +65,7 @@
   <div class="pnl">
     <span class="pnl-label">오늘 순손익</span>
     <div class="pnl-num" id="pnlNum" aria-live="polite"></div>
+    <div class="pnl-krw-big" id="pnlKrwBig" hidden></div>
     <div class="pnl-sub"><span id="pnlPct">0.00%</span><span class="sep"></span>실현 <b id="realized">0</b><span class="sep"></span>평가 <b id="unrealized">0</b><span class="sep krw-sep" id="pnlKrwSep" hidden></span><span class="pnl-krw" id="pnlKrw" hidden></span></div>
     <div class="ctl">
       <button type="button" class="ctl-run" id="btnHalt" aria-pressed="true">
@@ -79,9 +80,9 @@
       </button>
     </div>
     <dl class="money">
-      <div><dt>누적 손익</dt><dd id="cumNet">-</dd><small id="cumSub"></small></div>
-      <div><dt>운용 금액</dt><dd><button type="button" class="cap" id="capBtn" title="봇이 굴릴 금액 바꾸기">-</button></dd><small id="capSub"></small></div>
-      <div><dt>토스 주문가능</dt><dd id="bpNum">-</dd><small id="bpSub"></small></div>
+      <div><dt>누적 손익</dt><dd id="cumNet">-</dd><span class="krw-line" id="cumKrw" hidden></span><small id="cumSub"></small></div>
+      <div><dt>운용 금액</dt><dd><button type="button" class="cap" id="capBtn" title="봇이 굴릴 금액 바꾸기">-</button></dd><span class="krw-line" id="capKrw" hidden></span><small id="capSub"></small></div>
+      <div><dt>토스 주문가능</dt><dd id="bpNum">-</dd><span class="krw-line" id="bpKrw" hidden></span><small id="bpSub"></small></div>
     </dl>
     <div class="cap-tip" id="capTip" hidden role="status">
       <i class="ct-ico" aria-hidden="true"></i>

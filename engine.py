@@ -148,6 +148,8 @@ class Engine:
         self._watch_saved = 0.0
         self.account: dict = {}       # 실제 토스 계좌 주문가능금액 (페이퍼에서도 조회만)
         self.fx_krw: float | None = None   # 미국장: 1달러 = ?원
+        if self.mode == "demo" and self.market == "US":
+            self.fx_krw = 1350.0               # 데모: 원화 환산 표시를 볼 수 있게 고정 환율
         if isinstance(self.md, TossClient):
             self.om.get_book = self.md.get_orderbook
         self._slip: dict[str, list[float]] = {}
@@ -1301,6 +1303,14 @@ class Engine:
             prev, self.phase = self.phase, ph
             self.log("info", f"장 상태: {ph.label}", "schedule")
             self.events.publish("phase", {"phase": ph.value, "label": ph.label})
+            if ph == Phase.PREOPEN and self._tune_task is not None and not self._tune_task.done():
+                # 장 직전까지 전략 비교가 안 끝났으면 멈춘다: 결과는 개장 전 준비 때만 적용되고,
+                # 계속 돌리면 장중 실시간 매매와 토스 API 를 나눠 쓰게 된다. 중간 결과는 남아 장 마감 뒤 이어서 계산
+                self._tune_task.cancel()
+                self._tune_wait = "장 마감 뒤 이어서"
+                if self.tuner is not None:
+                    self.tuner.status = "장이 열려 전략 비교를 멈췄습니다 (장 마감 뒤 이어서 계산, 오늘은 기존 전략)"
+                self.log("info", "개장이 가까워 전략 비교를 멈춥니다. 오늘은 기존 전략으로 매매하고 장 마감 뒤 이어서 계산합니다", "auto")
             if ph == Phase.PREOPEN and prev == Phase.CLOSED:
                 await self._preopen_tasks()
             if ph in (Phase.LIQUIDATION, Phase.CLOSING_AUCTION) and not self._liq_started:
@@ -1740,9 +1750,12 @@ class Engine:
                     self.log("info", f"모으기(가상): {it['name']} {qty}주 · {fmt_px(sym, ask)}", "save")
                     self.journal.write(now, "save_buy", s=sym, qty=qty, px=ask, paper=True)
                     continue
-                qty = min(qty, int(bp // (ask * 1.01)))
+                # 단타 운용 금액 몫(아직 사지 않은 부분)은 남겨 두고 그 위의 돈으로만 산다. 못 산 몫은 다음에 이월
+                reserve = 0.0 if self.s.risk.capital_max else max(
+                    0.0, self.risk.capital - sum(p.qty * p.avg_price for p in self.pf.positions.values()))
+                qty = min(qty, int(max(0.0, bp - reserve) // (ask * 1.01)))
                 if qty <= 0:
-                    notes.append(f"{it['name']} 주문가능금액 부족")
+                    notes.append(f"{it['name']} 단타 운용 금액을 남겨 두려고 기다림 (주문가능 {fmt_money(self.market, bp)})")
                     continue
                 got, px, fees, why = await self._saver_buy(sym, qty, ask)
                 if got > 0:

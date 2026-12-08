@@ -1091,3 +1091,10 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 
 /* 자금 배분 제안 알림: 업데이트 알림 위에 쌓인다 */
 .al-toast { bottom: 108px; }
+
+/* 미국 탭: 달러 옆 원화 환산을 크게 */
+.pnl-krw-big { margin-top: 2px; font-size: 22px; font-weight: 600; letter-spacing: -.01em; color: var(--ink-2);
+  font-variant-numeric: tabular-nums; }
+.pnl-krw-big.up { color: var(--up); } .pnl-krw-big.down { color: var(--down); }
+.money .krw-line { display: block; font-size: 14px; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; margin-top: 1px; }
+.money .krw-line.up { color: var(--up); } .money .krw-line.down { color: var(--down); }

@@ -195,9 +195,14 @@ def test_plan_adds_profit_share(tmp_path):
     assert it["action"]["arg"]["amount"] == 2_000 and any("25%" in w for w in it["why"]) and it["action"]["sweep"] == 200_000
 
 
-def test_plan_turn_off_when_no_idle(tmp_path):
+def test_plan_turn_off_when_no_idle(tmp_path, monkeypatch):
     kr = Eng("KR", "live", 2_000_000, 2_100_000, saver=Saver(on=True, amount=20_000))
-    it = next(i for i in Allocator(tmp_path).check({"KR": kr}) if i["key"] == "hold_plan")
+    a = Allocator(tmp_path)
+    assert not any(i["key"] == "hold_plan" for i in a.check({"KR": kr}))        # 잠깐 그런 건지 30분 지켜봄
+    import execution.allocation as al_mod
+    t0 = al_mod.time.time()
+    monkeypatch.setattr(al_mod.time, "time", lambda: t0 + 31 * 60)
+    it = next(i for i in a.check({"KR": kr}) if i["key"] == "hold_plan")
     assert it["action"]["arg"]["on"] is False and "끄기" in it["title"]
 
 
@@ -244,3 +249,23 @@ def test_fx_suggested_before_us_open_and_with_max_capital(tmp_path):
     fx_item = next(i for i in items if i["key"] == "us_short")
     assert "82만원" in fx_item["title"] and "목표 $700" in fx_item["why"][0]
     assert us.cap_plan and us.cap_plan["to"] is None and "미국 계좌에 약 82만원 채우기" in us.cap_plan["title"]
+
+
+
+def test_plan_change_needs_stable_amount_and_not_same_day(tmp_path, monkeypatch):
+    import execution.allocation as al_mod
+    # 12-08 실제: 수락 후 잔고가 바뀌는 중에 9,000 → 6,000 → 9,000 으로 계속 바뀌던 문제
+    sv = Saver(on=True, amount=9_000, basket=THREE)
+    kr = Eng("KR", "live", 3_000_000, 5_000_000, saver=sv)
+    a = Allocator(tmp_path)
+    t0 = al_mod.time.time()
+    assert not any(i["key"] == "hold_plan" for i in a.check({"KR": kr}))       # 처음 보면 기다림
+    monkeypatch.setattr(al_mod.time, "time", lambda: t0 + 10 * 60)
+    assert not any(i["key"] == "hold_plan" for i in a.check({"KR": kr}))       # 10분은 아직
+    monkeypatch.setattr(al_mod.time, "time", lambda: t0 + 31 * 60)
+    it = next(i for i in a.check({"KR": kr}) if i["key"] == "hold_plan")
+    assert "9,000원 →" in it["title"]
+    sv.view_plan_from = True
+    orig = sv.view
+    sv.view = lambda: {**orig(), "plan_from": "plan:" + al_mod.time.strftime("%Y-%m-%d")}
+    assert not any(i["key"] == "hold_plan" for i in a.check({"KR": kr}))       # 오늘 수락한 계획은 오늘 다시 안 바꿈

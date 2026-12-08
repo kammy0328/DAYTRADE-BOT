@@ -19,6 +19,14 @@
     const w = Math.round(v * fx);
     return "≈ " + (sign ? (w > 0 ? "+" : w < 0 ? "−" : "") : "") + Math.abs(w).toLocaleString("ko-KR") + "원";
   };
+  // 미국 탭: 달러 금액 아래에 원화 환산을 크게 (≈ 원)
+  function krwLine(el, v, sign = false, cls = "") {
+    if (!el) return;
+    const t = krw(v, sign);
+    el.hidden = !t;
+    if (t && el.textContent !== t) el.textContent = t;
+    el.className = el.className.split(" ").filter((c) => !["up", "down", "flat"].includes(c)).join(" ") + (cls ? " " + cls : "");
+  }
   const REASON = {
     STOP_LOSS: "손절", TRAILING_STOP: "트레일링 청산", TAKE_PROFIT: "부분 익절", TIME_CUT: "타임컷",
     MARKET_CLOSE: "장 마감 청산", KILL_SWITCH: "손실 한도 청산", MANUAL: "수동 청산", CATASTROPHE: "비상 손절",
@@ -389,14 +397,15 @@
     $("#pnlPct").className = cls(r.pnl_pct);
     $("#realized").textContent = signed(r.realized);
     $("#unrealized").textContent = signed(r.unrealized);
-    const pk = $("#pnlKrw"); const kt = krw(pnl, true);
-    pk.hidden = !kt; $("#pnlKrwSep").hidden = !kt; pk.textContent = kt;
+    $("#pnlKrw").hidden = true; $("#pnlKrwSep").hidden = true;            // 작은 글씨 대신 큰 줄로
+    krwLine($("#pnlKrwBig"), pnl, true, cls(Math.round(pnl * (S.fx || 1))));
     S.capital = r.capital;
     const set = r.capital_set != null ? r.capital_set : r.capital;
     bumpText($("#capBtn"), (r.capital_max ? "최대 · " : "") + money(set));
     const capped = r.capital < set - 1e-6;
     const tr = r.tier, trTxt = tr ? `${tr.max_positions}종목 · 종목당 ${Math.round(tr.weight * 100)}%` : "";
-    $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : [trTxt, krw(r.capital)].filter(Boolean).join(" · ");
+    $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용` : trTxt;
+    krwLine($("#capKrw"), set);
     $("#capSub").title = tr ? `운용 금액에 맞춰 자동으로 정합니다: 최대 ${tr.max_positions}종목, 한 종목에 최대 ${Math.round(tr.weight * 100)}%, 한 번 손절 시 손실 한도 ${(tr.risk * 100).toFixed(1)}%` : "";
     $("#capSub").className = capped ? "warn" : "";
     const left = lim, right = Math.max(-lim, pnl * 1.12);
@@ -768,16 +777,16 @@
       bumpText(el, cu.trades ? signed(cu.net) : "-");
       el.classList.toggle("up", cu.net > 0); el.classList.toggle("down", cu.net < 0);
       const pctTxt = cu.trades && S.capital ? ` · ${pct(cu.net / S.capital)}` : "";
-      const kw = krw(cu.net, true);
-      $("#cumSub").textContent = cu.trades ? `${cu.days}거래일 ${cu.trades}회${pctTxt}${kw ? " · " + kw : ""}` : "아직 거래 없음";
+      krwLine($("#cumKrw"), cu.trades ? cu.net : null, true, cls(cu.net));
+      $("#cumSub").textContent = cu.trades ? `${cu.days}거래일 ${cu.trades}회${pctTxt}` : "아직 거래 없음";
     }
     const a = s.account || {};
     const bp = $("#bpNum"), sub = $("#bpSub");
     if (s.toss && s.toss.state === "demo") { bp.textContent = "-"; sub.textContent = "데모 모드"; sub.className = ""; return; }
     if (a.buying_power == null) { bp.textContent = "조회 중"; sub.textContent = a.error ? `조회 실패 (${a.error})` : ""; return; }
     bumpText(bp, money(a.buying_power));
+    krwLine($("#bpKrw"), a.buying_power);
     const notes = [];
-    if (krw(a.buying_power)) notes.push(krw(a.buying_power));
     if (s.mode === "live" && S.capital > a.buying_power * 1.001 && !(s.positions || []).length) notes.push("운용 금액이 주문가능보다 큽니다");
     if (s.mode === "paper") notes.push("페이퍼는 가상 자금으로 매매");
     sub.textContent = notes.join(" · ");
