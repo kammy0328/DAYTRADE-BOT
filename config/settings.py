@@ -269,6 +269,7 @@ class ExecutionSettings:
 class NotifySettings:
     telegram_enabled: bool = True
     daily_report: bool = True
+    missed_alerts: bool = True        # 실거래 매수 신호가 조건에 막히면 텔레그램 한 줄 (하루 최대 6통)
 
 
 @dataclass

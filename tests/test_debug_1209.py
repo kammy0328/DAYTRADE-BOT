@@ -1,0 +1,87 @@
+"""12-09 디버깅: 페이퍼 가상 현금 섞임, 막힌 신호 알림, 실거래·페이퍼 체결 실시간 비교, 리플레이 로그, 주간 진단 입력."""
+import logging
+
+
+def test_shadow_paper_does_not_inherit_old_paper_mode_cash(settings, clock):
+    from engine import Engine
+    settings.mode = "paper"
+    e = Engine(settings, clock=clock)                               # 예전 '페이퍼 모드' 엔진이 남긴 가상 현금
+    d = e.day.isoformat()
+    e.db.kv_set(f"{d}:paper", {"cash": 500_000.0, "holdings": {}, "conditionals": []})
+    e.db.close()
+    sh = Engine(settings, clock=clock, shadow=True)
+    try:
+        sh._restore_state()
+        assert sh.paper.cash == sh.s.risk.capital and sh.paper.cash > 500_000     # 'sh:' 키라 섞이지 않음
+        sh._persist_state()
+        assert sh.db.kv_get(f"sh:{d}:paper")["cash"] == sh.paper.cash
+        assert sh.db.kv_get(f"{d}:paper")["cash"] == 500_000.0
+    finally:
+        sh.db.close()
+
+
+def test_missed_alert_caps(settings, clock):
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        sent = []
+        e.notifier.fire = lambda k, m, throttle_s=0: sent.append((k, m))
+        e.mode, e.interactive = "live", True
+        e.risk.manual_pause = False
+        for i in range(10):
+            e._missed_alert(f"S{i}", f"종목{i}", 1000, "RVOL 부족", {"rvol": 0.6})
+        e._missed_alert("S0", "종목0", 1000, "RVOL 부족", {"rvol": 0.6})
+        assert len(sent) == 6 and "0.6배" in sent[0][1] and "여기까지" in sent[-1][1]
+        e.risk.manual_pause = True
+        e._missed_st = None
+        e._missed_alert("X", "x", 1, "RVOL 부족", None)
+        assert len(sent) == 6                                           # 정지 중엔 안 보냄
+    finally:
+        e.db.close()
+
+
+def test_fill_pair_alerts_when_live_much_worse():
+    import main
+    from types import SimpleNamespace
+    alerts = []
+    live = SimpleNamespace(om=SimpleNamespace(sec_type=lambda s: "STOCK"), scanner=SimpleNamespace(name=lambda s: "에이"),
+                           _alert=lambda k, m: alerts.append((k, m)))
+    r = main.Runner.__new__(main.Runner)
+    r.engines = {"KR": live}
+    r._fill_pair("KR", "paper", "A", "ENTRY", 10_000)
+    r._fill_pair("KR", "live", "A", "ENTRY", 10_050)                  # 5틱 · 0.5% 불리
+    assert alerts and alerts[0][0] == "FILL_GAP" and "5틱" in alerts[0][1]
+    r._fill_pair("KR", "live", "B", "ENTRY", 10_010)
+    r._fill_pair("KR", "paper", "B", "ENTRY", 10_000)                 # 1틱이면 알리지 않음
+    assert len(alerts) == 1
+
+
+def test_replay_thread_logs_are_filtered():
+    import threading
+    import main
+    f = main._QuietReplay()
+    rec = logging.LogRecord("orders", logging.INFO, "", 0, "x", None, None)
+    rec.threadName = "replay-KR"
+    assert not f.filter(rec)
+    rec.levelno = logging.WARNING
+    assert f.filter(rec)
+    rec2 = logging.LogRecord("orders", logging.INFO, "", 0, "x", None, None)
+    rec2.threadName = threading.current_thread().name
+    assert f.filter(rec2)
+
+
+def test_review_input_has_blocked_signals():
+    from intel.review import build_input
+    ex = {"missed": {"US": {"sum": {"rows": [{"block": "RVOL 부족", "n": 9, "target_first": 6, "stop_first": 2}]}}}}
+    d = build_input("US", [], ex, [], "x", {}, [])
+    assert d["blocked_signals_30d"][0]["n"] == 9
+
+
+def test_cost_estimate_when_broker_reports_zero():
+    from execution.order_manager import OrderManager
+    d, est = OrderManager._est(0.0, 0.0, 144.0)
+    assert (d, est) == (144.0, 144.0)                       # 0 으로 오면 요율로 추정
+    d, est = OrderManager._est(150.0, est, 0.0)
+    assert (d, est) == (6.0, 0.0)                           # 나중에 실제 값이 오면 추정분만큼 빼고 차이만
+    assert OrderManager._est(30.0, 0.0, 99.0) == (30.0, 0.0)

@@ -63,6 +63,14 @@ class _Redact(logging.Filter):
 REDACT = _Redact([])
 
 
+class _QuietReplay(logging.Filter):
+    """자동 판단 리플레이(별도 스레드)가 내는 가상 주문·체결 기록은 로그에 남기지 않는다 (경고 이상만).
+    12-08: 리플레이 매매 수천 줄이 bot.log 에 섞여 실제 매매처럼 보이고 파일이 1.6MB 로 커졌다."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.WARNING or not str(record.threadName).startswith("replay")
+
+
 def setup_logging(settings) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
@@ -76,6 +84,7 @@ def setup_logging(settings) -> None:
     red = REDACT
     red.add([settings.secrets.client_id, settings.secrets.client_secret, settings.secrets.telegram_bot_token])
     for h in (fh, sh):
+        h.addFilter(_QuietReplay())
         h.addFilter(red)
         root.addHandler(h)
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
@@ -1331,10 +1340,51 @@ class Runner:
         ctx.run(REQ_PRIO.set, 4)
         await asyncio.get_running_loop().create_task(e.start(), context=ctx)
         self.paper_engines[m] = e
+        self._link_fills(m)                                  # 실거래·페이퍼 체결 실시간 비교
         self.ui.paper = self.paper_engines
         logging.getLogger("main").warning("%s 페이퍼를 켰습니다 (실거래와 따로, 자동 매매 %s)", m,
                                           "켜짐" if not e.risk.manual_pause else "꺼짐")
         return e
+
+    FILL_GAP_S, FILL_GAP_BPS, FILL_GAP_TICKS = 300, 30.0, 2
+
+    def _link_fills(self, m: str) -> None:
+        """실거래와 지금 전략 페이퍼의 같은 종목·같은 방향 체결을 5분 안에서 짝지어, 실거래가 0.3% 이상 · 2틱 이상
+        불리하면 장중에 바로 알린다 (예전엔 장 마감 뒤에만 비교)."""
+        live, pa = self.engines.get(m), self.paper_engines.get(m)
+        if live is None or pa is None or live.mode != "live":
+            return
+        live.om.on_fill = lambda s, p, px, q: self._fill_pair(m, "live", s, p, px)
+        pa.om.on_fill = lambda s, p, px, q: self._fill_pair(m, "paper", s, p, px)
+
+    def _fill_pair(self, m: str, side: str, sym: str, purpose: str, px: float) -> None:
+        import time as _t
+        from core.ticks import tick_size
+        book = self.__dict__.setdefault("_fill_book", {})
+        now = _t.monotonic()
+        key = (m, sym, purpose)
+        rec = book.setdefault(key, {})
+        rec[side] = (now, px)
+        for k in [k for k, v in book.items() if all(now - t > self.FILL_GAP_S for t, _ in v.values())]:
+            book.pop(k, None)                                  # 오래된 것은 버린다
+        if "live" not in rec or "paper" not in rec or rec.get("sent"):
+            return
+        (tl, pl), (tp, pp) = rec["live"], rec["paper"]
+        if abs(tl - tp) > self.FILL_GAP_S or not pp:
+            return
+        live = self.engines.get(m)
+        if live is None:
+            return
+        worse = (pl - pp) if purpose == "ENTRY" else (pp - pl)        # + 면 실거래가 불리
+        tk = tick_size(pp, live.om.sec_type(sym)) or 1
+        bps = worse / pp * 1e4
+        rec["sent"] = True
+        if bps >= self.FILL_GAP_BPS and worse / tk >= self.FILL_GAP_TICKS:
+            from core.market import fmt_money as _fm
+            nm = live.scanner.name(sym)
+            live._alert("FILL_GAP", f"실거래 체결이 페이퍼보다 불리: {nm} {'매수' if purpose == 'ENTRY' else '매도'} "
+                                    f"실거래 {_fm(m, pl)} vs 페이퍼 {_fm(m, pp)} ({worse / tk:.0f}틱, {bps / 100:.2f}%). "
+                                    "호가가 얇거나 주문이 늦었을 수 있습니다")
 
     async def _stop_paper(self, m: str) -> None:
         e = self.paper_engines.pop(m, None)

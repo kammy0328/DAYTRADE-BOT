@@ -144,6 +144,7 @@ class Engine:
         self.om.on_exit_filled = lambda sym: (self._schedule_cat_sync(sym), self._refresh_chart_marks(sym))
         self.om.on_position_closed = self._on_position_closed
         self.om.on_alert = self._alert
+        self.om.estimate_costs = self.mode == "live" and not self.shadow   # 토스 체결 알림의 수수료·세금 0 → 요율로 추정
         self.om.on_slippage = self._on_slippage
         from storage.journal import Journal
         self.journal = Journal(self._journal_dir(), self.market, self.mode, self.tz,
@@ -521,17 +522,23 @@ class Engine:
         self.db.close()
 
     # ------------------------------------------------------------------ 상태 저장/복원
+    def _kv_day(self) -> str:
+        """하루 상태(포지션·가상 현금 등) 저장 키. 실거래 옆 페이퍼는 'sh:' 를 붙여 예전 '페이퍼 모드' 기록과 섞이지 않게
+        (12-09: 예전 페이퍼 모드의 가상 현금 50만원을 실거래 옆 페이퍼가 이어받아 1,000만원 대신 50만원으로 돌았음)."""
+        return ("sh:" if self.shadow else "") + self.day.isoformat()
+
     def _restore_state(self) -> None:
         d = self.day.isoformat()
-        self.risk.load_state(self.db.kv_get(f"{d}:risk"))
+        k = self._kv_day()
+        self.risk.load_state(self.db.kv_get(f"{k}:risk"))
         db_entries = self.db.entries_for_day(d)
         for s, n in db_entries.items():
             self.risk.entries_today[s] = max(self.risk.entries_today.get(s, 0), n)
         self.pf.realized_today = self.db.realized_for_day(d)
-        base = self.db.kv_get(f"{d}:baseline")
+        base = self.db.kv_get(f"{k}:baseline")
         if base is not None:
             self.pf.baseline = {k: int(v) for k, v in base.items()}
-        for p in self.db.kv_get(f"{d}:positions", []) or []:
+        for p in self.db.kv_get(f"{k}:positions", []) or []:
             pos = Position(p["symbol"], p.get("name", p["symbol"]), int(p["qty"]), float(p["avg_price"]),
                            datetime.fromisoformat(p["entry_time"]), initial_qty=int(p["qty"]),
                            peak_price=float(p.get("peak_price", p["avg_price"])),
@@ -545,7 +552,7 @@ class Engine:
             if pos.catastrophe_id:
                 self._cat_ids[pos.symbol] = (pos.catastrophe_id, pos.qty, 0.0)
         if self.paper is not None:
-            self.paper.restore_state(self.db.kv_get(f"{d}:paper"))
+            self.paper.restore_state(self.db.kv_get(f"{k}:paper"))
         if self.risk.kill.active:
             self._kill_handled = False
             self.log("warn", f"오늘 일일 손실 한도에 이미 닿은 상태입니다: {self.risk.kill.reason}")
@@ -553,10 +560,10 @@ class Engine:
             self.log("info", f"이전 실행의 포지션 {len(self.pf.positions)}건 복원")
 
     def _persist_state(self) -> None:
-        d = self.day.isoformat()
-        self.db.kv_set(f"{d}:risk", self.risk.to_state())
-        self.db.kv_set(f"{d}:baseline", self.pf.baseline)
-        self.db.kv_set(f"{d}:positions", [{
+        k = self._kv_day()
+        self.db.kv_set(f"{k}:risk", self.risk.to_state())
+        self.db.kv_set(f"{k}:baseline", self.pf.baseline)
+        self.db.kv_set(f"{k}:positions", [{
             "symbol": p.symbol, "name": p.name, "qty": p.qty, "avg_price": p.avg_price,
             "entry_time": p.entry_time.isoformat(), "peak_price": p.peak_price, "stop_price": p.stop_price,
             "initial_stop": p.initial_stop, "trail_active": p.trail_active, "partial_taken": p.partial_taken,
@@ -564,7 +571,7 @@ class Engine:
             "stage": p.stage,
         } for p in self.pf.positions.values()])
         if self.paper is not None:
-            self.db.kv_set(f"{d}:paper", self.paper.export_state())
+            self.db.kv_set(f"{k}:paper", self.paper.export_state())
 
     # ------------------------------------------------------------------ 장전 준비
     # ------------------------------------------------------------------ 경제 일정 · 자주 진 종목
@@ -1300,6 +1307,32 @@ class Engine:
         out += sorted(bull) if (bull and self.regime.strong()) else [s for s in bull if s in self.pf.positions]
         return out
 
+    MISSED_MAX_PER_DAY = 6
+
+    def _missed_alert(self, sym: str, name: str, px: float, block: str, feats: dict | None) -> None:
+        """실거래에서 매수 신호가 조건에 막히면 텔레그램 한 줄 (하루 최대 6통, 같은 종목 30분에 한 번).
+        왜 안 샀는지 그때그때 보이게. 사용자가 정지한 동안·페이퍼는 보내지 않는다."""
+        if self.shadow or self.mode != "live" or not self.interactive or not self.s.notify.missed_alerts:
+            return
+        if block.startswith("정지됨") or self.risk.manual_pause:
+            return
+        st = getattr(self, "_missed_st", None)
+        if st is None or st["day"] != self.day:
+            st = self._missed_st = {"day": self.day, "n": 0, "last": {}}
+        now = self.clock.monotonic()
+        if st["n"] >= self.MISSED_MAX_PER_DAY or now - st["last"].get(sym, -1e9) < 1800:
+            return
+        st["n"] += 1
+        st["last"][sym] = now
+        why = block
+        rv = (feats or {}).get("rvol")
+        if block.startswith("RVOL") and rv is not None:
+            why = f"거래량 부족 (평소 같은 시각의 {rv:.1f}배, 기준 {self.s.scanner.min_rvol:g}배)"
+        elif block.startswith("시장 필터"):
+            why = block.replace("시장 필터:", "시장 잠금:")
+        tail = f" · 오늘 {st['n']}/{self.MISSED_MAX_PER_DAY}번째" + (" (오늘은 여기까지 알림)" if st["n"] == self.MISSED_MAX_PER_DAY else "")
+        self.notifier.fire("MISSED", f"[{self.prof.label}] 매수 신호 보류: {name} {fmt_px(sym, px)}\n이유: {why}{tail}", throttle_s=0)
+
     def _past_entry_window(self) -> bool:
         wend = self.s.strategy.entry_window_end
         if not wend:
@@ -1342,6 +1375,7 @@ class Engine:
         self.db.log_signal(now, sym, "ENTRY_SIGNAL", sig.price, payload)
         if block:
             self.log("info", f"{name} 진입 신호 보류 — {block}", "signal")
+            self._missed_alert(sym, name, sig.price, block, feats)
             return
         try:
             bp = await self.trading.get_buying_power(market=self.market)
@@ -1625,6 +1659,8 @@ class Engine:
         self._persist_state()
         self.day = now.date()
         self.om.protect_until = None
+        if self.shadow and self.paper is not None and not self.pf.positions and not self.om.active_orders():
+            self.paper.cash = float(self.s.risk.capital)     # 실거래 옆 페이퍼는 매일 같은 가상 금액에서 시작 (날마다 비교되게)
         self.pf.realized_today = 0.0
         self.pf.trades.clear()
         self.risk.entries_today.clear()

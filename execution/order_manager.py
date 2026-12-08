@@ -28,13 +28,15 @@ log = logging.getLogger("orders")
 
 
 class _Fills:
-    __slots__ = ("qty", "amount", "commission", "tax")
+    __slots__ = ("qty", "amount", "commission", "tax", "est_comm", "est_tax")
 
     def __init__(self):
         self.qty = 0.0
         self.amount = 0.0
         self.commission = 0.0
         self.tax = 0.0
+        self.est_comm = 0.0                       # 증권사가 수수료를 0 으로 보내 와서 우리가 추정해 넣은 몫
+        self.est_tax = 0.0
 
 
 ODD_TICKS = 3        # 판단 가격보다 이만큼(틱) 이상 불리하고
@@ -73,6 +75,7 @@ class OrderManager:
         self.spread_skips = 0
         # 체결 품질: 체결이 나쁜 시간대(현지 30분 단위)는 진입 조건을 좁힌다 (엔진이 실거래 기록으로 정함)
         self.strict_buckets: set[str] = set()
+        self.estimate_costs = False        # 실거래(토스): 체결 알림의 수수료·세금이 0 이면 요율로 추정
         self.protect_until = None          # 개장 직후 체결 보호가 끝나는 시각 (엔진이 개장 때 정함)
         self.odd_alert = False            # 실거래만: 이상 체결·부분 체결 정체 알림
         self._last_fill_at: dict[str, object] = {}
@@ -81,6 +84,7 @@ class OrderManager:
         self.on_entry_filled = None                 # callback(symbol, position)
         self.on_exit_filled = None                  # callback(symbol)
         self.on_alert = None                        # callback(kind, msg)
+        self.on_fill = None                         # callback(symbol, purpose, price, qty): 실거래·페이퍼 체결 실시간 비교용
 
     # ------------------------------------------------------------------ 조회
     def active_order(self, symbol: str) -> Order | None:
@@ -307,6 +311,16 @@ class OrderManager:
         except BrokerError:
             pass
 
+    @staticmethod
+    def _est(real: float, est: float, guess: float) -> tuple[float, float]:
+        """(이번에 반영할 비용, 남은 추정분). 실제 값이 왔으면 추정해 둔 만큼 먼저 상쇄."""
+        if real > 0:
+            off = min(real, est)
+            return real - off, est - off
+        if guess > 0:
+            return guess, est + guess
+        return 0.0, est
+
     # ------------------------------------------------------------------ 브로커 이벤트
     def on_broker_update(self, u: BrokerOrderUpdate) -> None:
         cid = self.by_broker.get(u.broker_id)
@@ -329,6 +343,12 @@ class OrderManager:
             dprice = (amt_total - f.amount) / dq if dq else (u.avg_fill_price or 0)
             dcomm = max(0.0, u.commission - f.commission)
             dtax = max(0.0, u.tax - f.tax)
+            if self.estimate_costs:
+                # 12-08 실거래: 토스 체결 알림의 수수료·세금이 늘 0 이라 실거래 손익이 비용 없이 기록됐다 (페이퍼는 비용 포함).
+                # 0 으로 오면 수수료율·거래세율로 추정해 넣고, 나중에 실제 값이 오면 추정한 만큼 빼서 두 번 세지 않는다
+                dcomm, f.est_comm = self._est(dcomm, f.est_comm, dq * dprice * self.s.risk.commission_rate)
+                if o.side == Side.SELL:
+                    dtax, f.est_tax = self._est(dtax, f.est_tax, dq * dprice * self.s.risk.tax_rate(o.symbol))
             f.qty, f.amount, f.commission, f.tax = new_qty, amt_total, max(f.commission, u.commission), max(f.tax, u.tax)
             self._apply_fill(o, int(round(dq)), dprice, dcomm, dtax)
         # 2) 상태 (현재 broker_id 만 상태 결정, 이전 broker_id 의 REPLACED 등은 무시)
@@ -480,6 +500,11 @@ class OrderManager:
 
     def _measure_slippage(self, o: Order, dq: int, price: float) -> None:
         """체결가가 판단 순간 가격보다 얼마나 불리했는지 (틱, bp). 양수 = 불리."""
+        if self.on_fill is not None:
+            try:
+                self.on_fill(o.symbol, o.purpose.value, float(price), dq)
+            except Exception:  # noqa: BLE001
+                pass
         if not self.on_slippage and self.journal is None:
             return
         ref = self._signal_px.get(o.client_id) if o.purpose == Purpose.ENTRY else self._exit_ref.get(o.client_id)

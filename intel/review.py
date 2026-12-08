@@ -16,7 +16,9 @@ KST = timezone(timedelta(hours=9))
 SYSTEM = (
     "너는 자동 단타 프로그램의 전략 연구원이다. 아래는 지난 한 주 기록이다: 모드별 거래 요약(live=실거래, paper=같은 전략 가상 매매, "
     "cand=후보 전략 가상 매매), 실거래와 페이퍼의 같은 거래 체결 차이, 손절 뒤 60분 가격(recovered=매수가 회복), "
-    "진입 시각·요일별 성적, 자동 제외 종목, 리플레이 성적표 상위.\n"
+    "진입 시각·요일별 성적, 자동 제외 종목, 리플레이 성적표 상위, 조건에 막혀 안 산 신호의 60분 뒤(blocked_signals: 막힌 이유별 "
+    "횟수·60분 뒤 평균·목표 먼저(target_first)·손절 먼저(stop_first)).\n"
+    "막힌 신호 자료로 어떤 조건이 기회를 많이 막았는지, 또는 손실을 잘 막았는지도 짚는다.\n"
     "할 일: 1) 이번 주 성적을 숫자로 짧게 요약 2) 이유가 될 만한 발견을 최대 5개 (숫자 근거 필수, 표본이 적으면 적다고 말함) "
     "3) 다음에 시험할 설정 후보 최대 2개 (allowed 목록의 키 1~3개, 범위 지킴, tried 와 같거나 거의 같은 것 금지) "
     "4) 다음 주에 지켜볼 것 최대 3개. 투자 권유나 수익 약속은 하지 않는다. 좋은 후보가 없으면 빈 목록.\n"
@@ -57,6 +59,7 @@ def build_input(market: str, rows: list[dict], extras: dict, matrix_top: list, a
         "by_entry_time_60d": [{"t": h["k"], **{m: h.get(m) for m in ("live", "paper")}} for h in times.get("hours", [])],
         "by_weekday_60d": times.get("weekdays", []),
         "auto_excluded": [b["name"] for b in (extras.get("autoblock") or {}).get(market, [])],
+        "blocked_signals_30d": (((extras.get("missed") or {}).get(market) or {}).get("sum") or {}).get("rows"),
         "replay_top": matrix_top, "allowed": allowed, "tried": tried[-20:],
     }
 

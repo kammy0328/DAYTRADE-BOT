@@ -51,6 +51,7 @@ LABELS = {
     "pb_morning": "눌림 재돌파 (오전만)",
     "mom_morning": "모멘텀 돌파 (오전만)",
     "rvol2": "모멘텀 돌파 (거래량 2배부터)",
+    "inv_cool15": "모멘텀 돌파 (인버스 판 뒤 15분 쉼)",
     "rvol2_pb": "눌림 재돌파 (거래량 2배부터)",
     "mom_wide": "모멘텀 돌파 (급등주 등락 20%까지)",
     "inv_strict": "모멘텀 돌파 (인버스는 지수 -1% 이상일 때만)",
@@ -440,9 +441,15 @@ def _hold(busy, on_wait=None, step: float = 15.0) -> None:
 
 def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_wait=None) -> dict[str, float]:
     """별도 스레드의 별도 이벤트 루프에서 리플레이 (실시간 엔진·화면이 멈추지 않게). 하루 끝날 때마다 busy 를 확인."""
+    import threading
     from backtest.market_replay import run_replay
+    th = threading.current_thread()
+    old_name, th.name = th.name, f"replay-{market}"       # 로그 필터가 이 스레드의 가상 매매 기록을 거른다
 
     async def go():
         r = await run_replay(lambda: make_settings(market, ov), ds, days, progress=lambda *_: _hold(busy, on_wait))
         return {x["day"]: {"ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip")} for x in r["per_day"]}
-    return asyncio.run(go())
+    try:
+        return asyncio.run(go())
+    finally:
+        th.name = old_name
