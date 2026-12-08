@@ -858,7 +858,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -882,6 +882,59 @@
     $("#tstMsg").textContent = r.msg || (r.ok ? "정상" : "실패");
     $("#tstMsg").className = "tst-msg " + (r.ok ? "ok" : "bad");
     tstRefresh();
+  });
+
+  // ------------------------------------------------------------ 설정 → 페이퍼 기록 초기화 (두 번 눌러야 실행)
+  let rstArm = null;
+  const isPaper = (m) => ["paper", "demo"].includes(((S.states || {})[m] || {}).mode);
+  function rstRefresh() {
+    const paperAny = ["KR", "US"].some(isPaper);
+    [["#rstKR", "KR"], ["#rstUS", "US"]].forEach(([id, m]) => {
+      const el = $(id), has = !!(S.states || {})[m];
+      el.disabled = !has || !isPaper(m);
+      if (el.disabled) el.checked = false;
+      el.closest("label").classList.toggle("off", el.disabled);
+    });
+    $("#rstSave").disabled = !isPaper("KR"); if ($("#rstSave").disabled) $("#rstSave").checked = false;
+    $("#rstSave").closest("label").classList.toggle("off", $("#rstSave").disabled);
+    const any = ["#rstKR", "#rstUS", "#rstCoin", "#rstSave"].some((id) => $(id).checked);
+    $("#rstHint").textContent = !paperAny ? "지금은 실거래 모드라 주식은 초기화할 수 없습니다 (실거래 기록은 지우지 않음). 코인 페이퍼만 고를 수 있습니다."
+      : "보유 중인 가상 종목도 함께 지워집니다 (팔지 않고 없앰).";
+    $("#rstHint").className = "muted set-hint" + (!paperAny ? " warn" : "");
+    $("#rstBtn").disabled = !any;
+  }
+  function rstDisarm() { clearTimeout(rstArm); rstArm = null; $("#rstBtn").classList.remove("armed"); $("#rstBtn").textContent = "고른 항목 초기화"; }
+  ["#rstKR", "#rstUS", "#rstCoin", "#rstSave"].forEach((id) => $(id).addEventListener("change", () => { rstDisarm(); rstRefresh(); }));
+  $("#rstBtn").addEventListener("click", async () => {
+    const b = $("#rstBtn");
+    if (!rstArm) {
+      b.classList.add("armed"); b.textContent = "한 번 더 누르면 지웁니다 (되돌릴 수 없음)";
+      rstArm = setTimeout(rstDisarm, 5000);
+      return;
+    }
+    rstDisarm(); b.disabled = true;
+    const done = [], fail = [];
+    const post = (body) => fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    for (const [id, m, label] of [["#rstKR", "KR", "국내"], ["#rstUS", "US", "미국"]]) {
+      if (!$(id).checked) continue;
+      const r = await post({ cmd: "reset_paper", market: m, arg: { saver: m === "KR" && $("#rstSave").checked } });
+      (r.ok ? done : fail).push(r.ok ? `${label} ${r.trades}건` : `${label}: ${r.msg}`);
+    }
+    if ($("#rstSave").checked && !$("#rstKR").checked) {
+      const r = await post({ cmd: "save_config", market: "KR", arg: { reset: true } });
+      (r.ok ? done : fail).push(r.ok ? "장기 모으기" : `장기 모으기: ${r.msg}`);
+    }
+    if ($("#rstCoin").checked) {
+      const r = await fetch(`/api/coin?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reset: true }) })
+        .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+      (r.ok ? done : fail).push(r.ok ? `코인 ${r.n}건` : `코인: ${r.msg}`);
+      if (S.view === "coin") pollCoin();
+    }
+    D.key = ""; pollDash();
+    $("#rstMsg").textContent = (done.length ? `초기화했습니다: ${done.join(", ")}` : "") + (fail.length ? ` 실패: ${fail.join(" / ")}` : "");
+    $("#rstMsg").className = "tst-msg " + (fail.length ? "bad" : "ok");
+    rstRefresh();
   });
 
   // ------------------------------------------------------------ 설정 → 대기 자금 모으기 (국내, 기본 꺼짐)

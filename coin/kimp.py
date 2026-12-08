@@ -262,6 +262,14 @@ class KimpMonitor:
             out["stats"] = {**st, "z": z, "in_at": st["mean"] + Z_IN * st["sd"], "out_at": st["mean"] + Z_OUT * st["sd"]}
         return out
 
+    def reset(self) -> dict:
+        """가상 보유와 거래 기록을 지운다 (1회 금액은 그대로)."""
+        n = len(self.state["trades"]) + (1 if self.state["pos"] else 0)
+        self.state["pos"] = None
+        self.state["trades"] = []
+        self._save()
+        return {"ok": True, "n": n}
+
     def set_notional(self, v: float) -> dict:
         if not (10_000 <= v <= 10_000_000_000):
             return {"ok": False, "msg": "1만원 이상으로 입력하세요"}

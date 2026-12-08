@@ -125,6 +125,21 @@ class LoggerDB:
     def trades_for_day(self, day: str) -> list[dict]:
         return self._query("SELECT * FROM trades WHERE day=? AND mode=? ORDER BY exit_time", (day, self.mode))
 
+    def reset_mode(self, keep_kv: tuple[str, ...] = ()) -> dict:
+        """이 DB 의 현재 모드(페이퍼) 매매 기록을 모두 지운다. 실거래(live) 기록은 건드리지 않는다."""
+        assert self.mode != "live", "실거래 기록은 지우지 않습니다"
+        m = self.mode
+        n_tr = self._query("SELECT COUNT(*) AS n FROM trades WHERE mode=?", (m,))[0]["n"]
+        with self._lock:
+            self._conn.execute("DELETE FROM order_events WHERE client_id IN (SELECT client_id FROM orders WHERE mode=?)", (m,))
+            for t in ("trades", "orders", "signals"):
+                self._conn.execute(f"DELETE FROM {t} WHERE mode=?", (m,))
+            keep = [f"{m}:{k}" for k in keep_kv]
+            q = "DELETE FROM kv WHERE key LIKE ?" + "".join(" AND key<>?" for _ in keep)
+            self._conn.execute(q, (f"{m}:%", *keep))
+            self._conn.commit()
+        return {"trades": n_tr}
+
     def realized_for_day(self, day: str) -> float:
         rows = self._query("SELECT COALESCE(SUM(net),0) AS s FROM trades WHERE day=? AND mode=?", (day, self.mode))
         return float(rows[0]["s"]) if rows else 0.0

@@ -27,7 +27,7 @@ def _dumps(o) -> str:
 
 
 # 사용자가 할 수 있는 것: 킬스위치 켜기/끄기, 포지션 종료(전체/종목), 차트 종목 선택
-ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital", "test_order", "save_config"}
+ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital", "test_order", "save_config", "reset_paper"}
 
 
 def _asset_ver() -> str:
@@ -258,6 +258,10 @@ class UIServer:
         if req.method == "POST":
             body = await req.json()
             futs = [f for f in (self.coin_fut, self.coin_fut_eth) if f]
+            if body.get("reset"):                      # 코인 페이퍼 기록 초기화 (김프 헤지 + 선물)
+                n = sum(x.reset()["n"] for x in [self.coin, *futs])
+                logging.getLogger("coin").warning("코인 페이퍼 기록을 초기화했습니다 (%d건)", n)
+                return web.json_response({"ok": True, "n": n})
             try:
                 v = float(body.get("notional"))
             except (TypeError, ValueError):

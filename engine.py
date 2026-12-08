@@ -194,7 +194,10 @@ class Engine:
 
     def log(self, level: str, msg: str, cat: str = "engine") -> None:
         now = self.clock.now()
-        getattr(log, {"warn": "warning"}.get(level, level), log.info)(msg)
+        if getattr(self, "interactive", True):
+            getattr(log, {"warn": "warning"}.get(level, level), log.info)(msg)
+        else:                       # 자동 판단용 리플레이 엔진: 과거 날짜를 돌리는 기록이라 실행 로그(bot.log)를 어지럽히지 않게
+            log.debug("[리플레이] %s", msg)
         self.db.log_event(now, level, cat, msg)
         self.events.publish("log", {"ts": now.isoformat(), "level": level, "cat": cat, "msg": msg})
 
@@ -1236,9 +1239,49 @@ class Engine:
             res["save"] = v
         return res
 
+    async def reset_paper(self, keep_saver: bool = True) -> dict:
+        """페이퍼(가상) 매매를 처음부터: 가상 보유·주문·매매 기록·오늘 손익·손실 한도 상태를 지우고 운용 금액으로 다시 시작.
+        실거래 기록은 지우지 않는다 (실거래 모드에서는 거부)."""
+        if self.mode not in ("paper", "demo") or self.paper is None:
+            return {"ok": False, "msg": "페이퍼 모드에서만 초기화할 수 있습니다. 실거래 기록은 지우지 않습니다"}
+        if any(p.exiting for p in self.pf.positions.values()):
+            return {"ok": False, "msg": "가상 보유 종목을 정리하는 중입니다. 잠시 뒤 다시 눌러 주세요"}
+        n_pos = len(self.pf.positions)
+        # 주문·보유 (모두 가상이라 그대로 지운다)
+        for d in (self.om.orders, self.om.by_broker, self.om.active_by_symbol, self.om._fills, self.om._stop_for):
+            d.clear()
+        p = self.paper
+        p.orders.clear(); p.holdings.clear(); p.conditionals.clear(); p.halted.clear()
+        p.cash = float(self.s.risk.capital)
+        self.pf.positions.clear(); self.pf.trades.clear(); self.pf._exit_acc.clear()
+        self.pf.realized_today = 0.0
+        self.pf.baseline = {}
+        # 손실 한도·진입 횟수·성적 감속
+        from execution.risk_manager import KillState
+        self.risk.kill = KillState()
+        self.risk.entries_today = {}
+        self.risk.paused_until, self.risk.pause_reason = None, ""
+        self._kill_handled = False
+        self._cat_ids.clear(); self._entry_meta.clear()
+        res = self.db.reset_mode(keep_kv=("saver",) if keep_saver else ())
+        if self.saver is not None and not keep_saver:
+            self.saver.reset()
+            self.saver.configure(on=False)
+        try:
+            self._update_governor()
+        except Exception as e:  # noqa: BLE001
+            log.debug("governor after reset: %r", e)
+        self._persist_state()
+        self.log("warn", f"페이퍼 기록을 초기화했습니다: 매매 기록 {res['trades']}건, 가상 보유 {n_pos}종목 삭제 · "
+                         f"운용 금액 {fmt_money(self.market, p.cash)}(으)로 다시 시작", "engine")
+        self.events.publish("state", self.snapshot(light=True))
+        return {"ok": True, "trades": res["trades"], "positions": n_pos, "cash": p.cash}
+
     async def command(self, cmd: str, arg=None) -> dict:
         if cmd == "test_order":
             return await self.test_order(arg)
+        if cmd == "reset_paper":
+            return await self.reset_paper(keep_saver=not (isinstance(arg, dict) and arg.get("saver")))
         if cmd == "save_config":
             return await self.save_config(arg)
         if cmd in ("halt", "pause"):
