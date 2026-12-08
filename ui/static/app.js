@@ -83,8 +83,12 @@
   // ------------------------------------------------------------ 상단
   function renderTop(s) {
     const m = $("#mode");
-    m.textContent = MODE[s.mode];
-    m.className = "mode " + (s.mode === "live" ? "live" : "");
+    // 위쪽 모드 표시는 프로그램 전체 모드 (미국만 페이퍼여도 국내가 실거래면 '실거래')
+    const gmode = Object.values(S.states || {}).some((st) => st && st.mode === "live") ? "live" : s.mode;
+    m.textContent = MODE[gmode];
+    m.className = "mode " + (gmode === "live" ? "live" : "");
+    const mixed = gmode === "live" && Object.values(S.states || {}).some((st) => st && st.mode !== "live");
+    m.title = mixed ? "실거래 · 미국은 페이퍼 (설정 > 시장별 모드)" : "실행 모드 바꾸기";
     $("#clock").textContent = (s.now || "").slice(11, 19);
     const ph = $("#phase");
     const waiting = ["CLOSED", "AFTER", "PREOPEN"].includes(s.phase) && s.next_open && s.now;
@@ -99,7 +103,7 @@
     } else {
       ph.textContent = s.phase_label;
     }
-    S.mode = s.mode;
+    S.mode = gmode;
     const live = ["PREOPEN", "OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION", "CLOSING_AUCTION"].includes(s.phase);
     const rg = $("#regime");
     let rgText, rgCls;
@@ -988,7 +992,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); mmRefresh(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -1043,6 +1047,23 @@
     tgSay(r.msg, !r.ok); tgRefresh();
   });
   $("#tgTest").addEventListener("click", async () => { const r = await tgPost({ action: "test" }); tgSay(r.ok ? "시험 메시지를 보냈습니다" : r.msg, !r.ok); });
+
+  // ------------------------------------------------------------ 설정 → 시장별 모드 (미국만 페이퍼)
+  function mmRefresh() {
+    const us = (S.states || {}).US, kr = (S.states || {}).KR;
+    const usPaper = !!(us && kr && kr.mode === "live" && us.mode === "paper");
+    document.querySelectorAll(".mm-opts button").forEach((b) => b.classList.toggle("sel", (b.dataset.us === "paper") === usPaper));
+    $("#mmHint").textContent = !kr ? "" : kr.mode !== "live" ? "지금은 전체가 페이퍼입니다. 실거래로 바꾸면 여기서 고른 대로 미국이 움직입니다."
+      : usPaper ? "국내는 실거래, 미국은 가상으로 매매 중입니다." : "국내·미국 모두 실거래입니다.";
+  }
+  document.querySelectorAll(".mm-opts button").forEach((b) => b.addEventListener("click", async () => {
+    const paper = b.dataset.us === "paper";
+    $("#mmHint").textContent = "바꾸는 중… (실거래 중이면 엔진을 다시 띄웁니다)";
+    const r = await fetch(`/api/market_mode?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ market: "US", paper }) })
+      .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+    $("#mmHint").textContent = r.msg || (r.ok ? "바꿨습니다" : "바꾸지 못했습니다");
+    if (r.ok) document.querySelectorAll(".mm-opts button").forEach((x) => x.classList.toggle("sel", (x.dataset.us === "paper") === !!r.us_paper));
+  }));
 
   // ------------------------------------------------------------ 설정 → 페이퍼 기록 초기화 (두 번 눌러야 실행)
   let rstArm = null;
@@ -1393,7 +1414,8 @@
       const lv = b.querySelector(".live");
       lv.classList.toggle("on", !haltedM); lv.classList.toggle("open", !haltedM && open);
       const run = b.querySelector(".run");
-      run.textContent = haltedM ? "꺼짐" : ""; run.hidden = !haltedM;
+      const paperHere = st && st.mode === "paper" && Object.values(S.states || {}).some((x) => x && x.mode === "live");
+      run.textContent = haltedM ? "꺼짐" : paperHere ? "페이퍼" : ""; run.hidden = !(haltedM || paperHere);
       b.classList.toggle("closed-mkt", !open);
       b.setAttribute("aria-label", `${m.label} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`);
       b.title = `${m.label} · 자동매매 ${haltedM ? "꺼짐" : "켜짐"} · ${open ? "장 진행 중" : "장 외 시간"}`;

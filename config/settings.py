@@ -147,6 +147,14 @@ class RegimeSettings:
     inverse_max_entries: int = 3           # hold: 하루 최대 진입 횟수
     inverse_cooldown_min: int = 0          # hold: 인버스를 판 뒤 이 시간(분) 동안은 다시 사지 않음 (0 = 바로 다시 살 수 있음)
     inverse_min_drop: float = 0.0          # hold: 지수가 당일 이만큼 이상 내렸을 때만 인버스 (0 = 잠금만 보면 됨)
+    # 상승장 대응: 모든 지수가 당일 bull_min_up 이상 오르고 5분봉이 20이평 위에 bull_above_bars 봉 넘게 머무는 상태가
+    # bull_wait_min 분 이어지면 지수 ETF 를 사서 보유 (고점 - 1분 ATR×k 스톱, 시장 잠금이나 강세가 꺾이면 정리). 비우면 끔
+    bull_symbols: list = field(default_factory=list)
+    bull_min_up: float = 0.005
+    bull_above_bars: int = 3
+    bull_wait_min: int = 15
+    bull_trail_atr: float = 4.0
+    bull_exit_on_weak: bool = True         # 강세 조건이 풀리면 바로 정리
 
 
 @dataclass

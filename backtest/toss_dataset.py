@@ -60,7 +60,8 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
             vals.sort(reverse=True)
             universe[d] = [s for _, s in vals[:top_n]]
         # 하락장 인버스 ETF: 순위(유니버스)에는 넣지 않고 분봉·전일 종가만 받아 둔다
-        extra = sorted(set(settings.regime.inverse_symbols or []))
+        extra = sorted(set(settings.regime.inverse_symbols or []) | set(settings.regime.bull_symbols or [])
+                       | {"069500"} if market == "KR" else set(settings.regime.inverse_symbols or []))   # 상승장 후보 비교용 지수 ETF 도 받아 둔다
         for s in extra:
             try:
                 rows = await cli.get_daily_candles(s, n_days + 20)

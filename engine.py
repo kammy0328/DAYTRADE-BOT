@@ -89,6 +89,8 @@ class Engine:
         self.risk = RiskManager(settings, self.pf, clock)
         self._lock_since = None
         self._inv_try_at = None
+        self._strong_since = None
+        self._bull_try_at = None
         self._sync_inverse()
         self.om = OrderManager(settings, self.trading, self.pf, self.risk, clock, self.db, self.events,
                                last_price=self.last_price, sec_type=self.scanner.security_type,
@@ -827,11 +829,52 @@ class Engine:
     def _inverse(self) -> set:
         return set(self.s.regime.inverse_symbols or [])
 
+    def _bull(self) -> set:
+        return set(self.s.regime.bull_symbols or [])
+
     def _sync_inverse(self) -> None:
         inv = set(self.s.regime.inverse_symbols or [])
-        self.risk.hold_symbols = inv if self.s.regime.inverse_mode == "hold" else set()
+        bull = self._bull()
+        self.risk.hold_symbols = (inv if self.s.regime.inverse_mode == "hold" else set()) | bull
         if self.market == "KR":
-            self.s.risk.tax_exempt.update(inv)      # 국내 ETF 는 매도 거래세 없음
+            self.s.risk.tax_exempt.update(inv | bull)   # 국내 ETF 는 매도 거래세 없음
+
+    async def _bull_hold_tick(self) -> None:
+        """상승장 대응: 강세가 bull_wait_min 분 이어지면 지수 ETF 를 사서 보유. 강세가 꺾이거나 시장 잠금이면 정리."""
+        r = self.s.regime
+        bull = list(r.bull_symbols or [])
+        if not bull:
+            return
+        now = self.clock.now()
+        why = self.regime.strong()
+        if not why:
+            self._strong_since = None
+            if r.bull_exit_on_weak or self.regime.locked:
+                for sym in [s for s in bull if s in self.pf.positions]:
+                    p = self.pf.positions[sym]
+                    if not p.exiting:
+                        p.exiting = True
+                        await self._exit(sym, p.qty, ExitReason.REGIME_EXIT,
+                                         "시장 급락: 지수 ETF 정리" if self.regime.locked else "강세 꺾임: 지수 ETF 정리")
+            return
+        self._strong_since = self._strong_since or now
+        if (now - self._strong_since).total_seconds() < r.bull_wait_min * 60 or self.phase != Phase.TRADING:
+            return
+        if self._past_entry_window() or self.risk.manual_pause or self.risk.kill.active:
+            return
+        if any(s in self.pf.positions or self.om.active_order(s) is not None for s in bull):
+            return
+        if self._bull_try_at and (now - self._bull_try_at).total_seconds() < 60:
+            return
+        self._bull_try_at = now
+        sym = bull[0]
+        ser = self.candles.series.get(sym)
+        px = self.last_price(sym)
+        atr = ser.atr(14) if ser is not None and ser.seeded else None
+        if not px or not atr:
+            return
+        sig = EntrySignal(sym, px, px - r.bull_trail_atr * atr, f"상승장 대응 지수 ETF (강세 {r.bull_wait_min}분 이상: {why})", 0.0, atr)
+        await self._try_entry(sig)
 
     async def _inverse_hold_tick(self) -> None:
         """hold 모드: 시장 필터 잠금이 일정 시간 이어지면 인버스 ETF 를 사서 잠금 동안 보유."""
@@ -884,11 +927,10 @@ class Engine:
                 "held": held, "wait_s": wait_left, "wait_min": r.inverse_wait_min}
 
     def _forced_watch(self) -> list:
-        inv = self._inverse()
-        if not inv:
-            return []
-        held = [s for s in inv if s in self.pf.positions]
-        return sorted(inv) if self.regime.locked else held
+        inv, bull = self._inverse(), self._bull()
+        out = sorted(inv) if (inv and self.regime.locked) else [s for s in inv if s in self.pf.positions]
+        out += sorted(bull) if (bull and self.regime.strong()) else [s for s in bull if s in self.pf.positions]
+        return out
 
     def _past_entry_window(self) -> bool:
         wend = self.s.strategy.entry_window_end
@@ -905,6 +947,9 @@ class Engine:
         inv = sym in self._inverse()
         if inv:   # 인버스 ETF 는 시장 필터가 잠긴(하락장) 동안에만 산다
             regime_block = "" if self.regime.locked else "인버스는 하락장(시장 필터 잠금)에서만 매수"
+        elif sym in self._bull():   # 상승장 지수 ETF 는 강세일 때만
+            inv = True                                   # 순위 제한도 받지 않음
+            regime_block = "" if self.regime.strong() else "지수 ETF 는 상승장(강세)에서만 매수"
         else:
             regime_block = f"시장 필터: {self.regime.lock_reason}" if self.regime.locked else ""
         block = (self.risk.entry_block(sym, self.phase, self.om.active_order(sym) is not None)
@@ -1174,6 +1219,10 @@ class Engine:
             await self._inverse_hold_tick()
         except Exception as e:
             log.exception("inverse hold: %r", e)
+        try:
+            await self._bull_hold_tick()
+        except Exception as e:  # noqa: BLE001
+            log.exception("bull hold: %r", e)
 
     def _update_governor(self) -> None:
         """실전 성적 감속: 이 모드로 실제 체결된 최근 거래일 손익이 나쁘면 수량을 줄인다 (백테스트와 실전이 어긋날 때의 안전판)."""

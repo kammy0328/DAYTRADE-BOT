@@ -22,7 +22,8 @@ from config.settings import DATA_DIR
 log = logging.getLogger("auto_tune")
 
 DEFAULT = "mom_base"
-LOOKBACK = 30          # 비교 기간 (거래일)
+LOOKBACK = 60          # 비교 기간 (거래일). 매일 하루씩 쌓여 60거래일까지 늘어난다 (한 달 장세에 휘둘리지 않게)
+FIRST_DAYS = 30        # 처음(또는 계산 방식이 바뀌어 새로) 만들 때 받는 거래일 수
 MIN_DAYS = 20          # 이만큼 쌓이기 전에는 기본 전략 유지
 # 교체 기준 (2026-12-08 개정): 합계가 기본보다 1%p 이상 높고, 비교 기간을 앞·뒤로 나눠도 양쪽 모두 기본 이상.
 # 예전 기준(2%p)은 세 데이터(토스 실데이터 22일·리플레이 미국 19일·국내 20일)에서 한 번도 교체하지 못했고,
@@ -43,6 +44,7 @@ LABELS = {
     "mom_morning": "모멘텀 돌파 (오전만)",
     "mom_wide": "모멘텀 돌파 (급등주 등락 20%까지)",
     "inv_strict": "모멘텀 돌파 (인버스는 지수 -1% 이상일 때만)",
+    "mom_bull": "모멘텀 돌파 + 상승장 지수 ETF 보유",
     "scalp_tight": "스캘핑 (+0.6% 익절 / -0.4% 손절)",
     "scalp_wide": "스캘핑 (+1.0% 익절 / -0.5% 손절)",
 }
@@ -153,7 +155,10 @@ class AutoTuner:
                 mat, detail = {}, {}     # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산
             cands = candidates(self.market)
             have = sorted({d for row in mat.values() for d in row})
-            n = MIN_DAYS + 2 if len(have) < MIN_DAYS else 3
+            window = have[-min(LOOKBACK, max(len(have), MIN_DAYS)):]
+            # 새로 넣은 후보가 지난 날짜 기록이 없으면 그 기간을 다시 받아 같은 날들로 비교한다
+            missing = any(any(d not in mat.get(c, {}) for d in window) for c in cands)
+            n = FIRST_DAYS + 2 if len(have) < MIN_DAYS else (len(window) + 2 if missing else 3)
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n)
             days: list[date] = ds.days()
@@ -194,7 +199,8 @@ class AutoTuner:
                 return sum(row.get(d, 0.0) for d in keys[:h]), sum(row.get(d, 0.0) for d in keys[h:])
             b1, b2 = halves(DEFAULT)
             rivals = {k: v for k, v in sums.items() if k != DEFAULT and v > 0 and v >= base + SWITCH_MARGIN
-                      and halves(k)[0] >= b1 and halves(k)[1] >= b2}
+                      and halves(k)[0] >= b1 and halves(k)[1] >= b2
+                      and all(d in mat.get(k, {}) for d in keys)}        # 같은 날들로 계산된 후보끼리만 비교
             best = max(rivals, key=rivals.get) if rivals else None
             if best:
                 pick = best

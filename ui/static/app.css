@@ -1075,3 +1075,6 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .hi-r { display: grid; grid-template-columns: 1.6fr .6fr .8fr 1.2fr; gap: 10px; padding: 7px 4px; border-bottom: 1px solid var(--line); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .hi-r span { text-align: right; } .hi-r b { font-weight: 550; } .hi-r.off { opacity: .5; }
 .hb-h, .hb-r { grid-template-columns: 1fr 1.3fr .6fr .9fr; }
+
+.mm-opts { display: flex; gap: 6px; } .mm-opts .btn { height: 30px; font-size: 12px; }
+.mm-opts .btn.sel { border-color: rgba(242, 242, 242, .6); color: var(--ink); background: rgba(255, 255, 255, .06); }

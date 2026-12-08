@@ -219,7 +219,7 @@ class RiskManager:
         p.last_price = price
         if price > p.peak_price:
             p.peak_price = price
-        k = self.s.regime.inverse_trail_atr
+        k = self.s.regime.bull_trail_atr if p.symbol in (self.s.regime.bull_symbols or []) else self.s.regime.inverse_trail_atr
         dist = atr * k if atr else max(p.avg_price - p.initial_stop, 0)
         if dist > 0:
             trail = float(round_to_tick(p.peak_price - dist, "down", sec_type))

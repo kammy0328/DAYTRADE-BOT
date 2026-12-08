@@ -157,6 +157,70 @@ def trades_summary(folder: Path, days: int, out: dict, p=print) -> None:
                     pass
 
 
+def _live_trades(folder: Path) -> list[dict]:
+    rows = []
+    for db in sorted(folder.glob("daytrade*.sqlite3")):
+        if "cache" in db.name:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext in ("", "-wal", "-shm"):
+                src = Path(str(db) + ext)
+                if src.exists():
+                    shutil.copy(src, Path(tmp) / src.name)
+            try:
+                con = sqlite3.connect(str(Path(tmp) / db.name))
+                con.row_factory = sqlite3.Row
+                rows += [dict(r) | {"market": "US" if "_us" in db.name else "KR"} for r in
+                         con.execute("SELECT symbol, name, entry_time, exit_time, qty, entry_price, exit_price, net, reason "
+                                     "FROM trades WHERE mode='live' ORDER BY entry_time")]
+                con.close()
+            except sqlite3.Error:
+                pass
+    return rows
+
+
+def fills_and_flow(folder: Path, out: dict, p=print) -> None:
+    """실거래 체결 품질(신호가 대비 실제 매수가)과 수급(신호 때 외국인·기관 순매수 여부)별 결과."""
+    from datetime import datetime
+    trades = _live_trades(folder)
+    if not trades:
+        return
+    sigs = []
+    for f in sorted((folder / "journal").glob("*_live_*.jsonl")):
+        for line in f.open(encoding="utf-8", errors="replace"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("k") == "signal" and not r.get("block"):
+                sigs.append((datetime.fromisoformat(r["t"]), r.get("s"), r.get("px"), (r.get("f") or {}).get("flow")))
+    slips, by_flow = [], {"외인·기관 순매수": [], "외인·기관 순매도": [], "수급 모름": []}
+    for t in trades:
+        try:
+            et = datetime.fromisoformat(t["entry_time"])
+        except (TypeError, ValueError):
+            continue
+        cand = [x for x in sigs if x[1] == t["symbol"] and 0 <= (et - x[0]).total_seconds() <= 180]
+        if not cand:
+            continue
+        sig = cand[-1]
+        if sig[2]:
+            slips.append((t["entry_price"] / sig[2] - 1) * 1e4)
+        fl = sig[3]
+        k = "수급 모름" if not fl or fl.get("fi") is None else ("외인·기관 순매수" if fl["fi"] > 0 else "외인·기관 순매도")
+        by_flow[k].append(t["net"])
+    p(f"\n## 실거래 체결·수급 (실거래 {len(trades)}건 중 신호와 짝지은 {len(slips)}건)")
+    if slips:
+        import statistics
+        p(f"- 신호가 대비 매수 체결: 평균 {statistics.mean(slips):+.1f}bp · 중앙값 {statistics.median(slips):+.1f}bp (+ 면 비싸게 삼)")
+    for k, v in by_flow.items():
+        if v:
+            p(f"- {k}: {len(v)}건 · 순익 합 {sum(v):+,.0f} · 이익 {sum(1 for x in v if x > 0)}건")
+    n_known = len(by_flow["외인·기관 순매수"]) + len(by_flow["외인·기관 순매도"])
+    p(f"  수급 판단은 수급을 아는 신호 30건부터 (지금 {n_known}건)")
+    out["fills"] = {"slip_bp": slips, "by_flow": {k: [len(v), sum(v)] for k, v in by_flow.items()}, "flow_known": n_known}
+
+
 def matrix_summary(folder: Path, out: dict, p=print) -> None:
     out["matrix"] = {}
     for f in sorted(folder.glob("wf_matrix_*.json")):
@@ -224,6 +288,7 @@ def main() -> int:
     log_summary(folder, out)
     journal_summary(folder, a.days, out)
     trades_summary(folder, a.days, out)
+    fills_and_flow(folder, out)
     matrix_summary(folder, out)
     coin_summary(folder, out)
     if a.json:

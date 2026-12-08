@@ -116,6 +116,7 @@ class UIServer:
         self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
         self.on_telegram = None      # async (body: dict) -> dict (Runner 가 설정)
         self.alloc = None            # execution.allocation.Allocator
+        self.on_market_mode = None   # async (market, paper) -> dict (Runner 가 설정)
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
         self.coin_fut = None         # coin.positioning.PositioningPaper (BTC)
@@ -142,6 +143,7 @@ class UIServer:
         self.app.router.add_post("/api/coin", self.coin_view)
         self.app.router.add_get("/api/overview", self.overview)
         self.app.router.add_post("/api/alloc", self.alloc_post)
+        self.app.router.add_post("/api/market_mode", self.market_mode)
         self.app.router.add_get("/api/telegram", self.telegram)
         self.app.router.add_post("/api/telegram", self.telegram)
         self.app.router.add_get("/ws", self.ws)
@@ -204,6 +206,14 @@ class UIServer:
         if self.on_update is None:
             return web.json_response({"available": False})
         return web.json_response(await self.on_update(req.method == "POST", req.query.get("refresh") == "1"))
+
+    async def market_mode(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_market_mode is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+        body = await req.json()
+        return web.json_response(await self.on_market_mode(str(body.get("market", "US")), bool(body.get("paper"))))
 
     async def telegram(self, req: web.Request) -> web.Response:
         if not self._auth(req):

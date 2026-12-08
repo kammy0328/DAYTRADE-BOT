@@ -55,7 +55,11 @@ def candidates(market: str) -> dict[str, dict]:
               "mom_wide": {"scanner.change_max": 0.20},
               # 인버스를 지수가 -1% 이상 내린 날만: 20거래일 +6.63% (지금 +8.07%) 이지만 손익비 3.4·낙폭 0.93% 로 덜 흔들림.
               # 오르는 장이 이어져 인버스 휩쏘가 쌓이면 이쪽이 이길 수 있어 후보로 둔다
-              "inv_strict": {"regime.inverse_min_drop": 0.01}} if market == "KR"
+              "inv_strict": {"regime.inverse_min_drop": 0.01},
+              # 상승장 지수 ETF(KODEX 200) 보유: 지수 모두 +0.5% 이상·20이평 위 3봉·15분 유지되면 사서 ATR×4 스톱까지 보유.
+              # 20거래일 +8.07% → +9.06%, 앞·뒤 절반 모두 나음 (강세가 꺾일 때 바로 팔면 +8.47%). 기본값 기준(1%p 초과)엔
+              # 조금 못 미쳐 후보로만 둔다
+              "mom_bull": {"regime.bull_symbols": ["069500"], "regime.bull_exit_on_weak": False}} if market == "KR"
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
                    "mom_morning": {"strategy.entry_window_end": "11:30"}})

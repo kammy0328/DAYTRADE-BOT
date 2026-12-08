@@ -341,6 +341,9 @@ class Runner:
         self.updater = Updater()
         self.ui.on_update = self.handle_update
         self.ui.on_telegram = self.handle_telegram
+        self.ui.on_market_mode = self.set_market_mode
+        from config.settings import _env as _cfg_env
+        self.us_paper = bool(_cfg_env("US_PAPER_ONLY", False, bool))       # 실거래 모드에서도 미국은 페이퍼로
         self._tg = None
         upd_task = asyncio.create_task(self._update_loop())
         # 코인 (김프 감시 + 페이퍼): 공개 시세만 쓰므로 모드와 상관없이 항상 돈다
@@ -430,10 +433,12 @@ class Runner:
             shared = TossClient(self.settings, trading_enabled=(mode == "live"))
         self.engines = {}
         for m, s in self.settings_by_market.items():
+            # 시장별 모드: 실거래 중에도 미국은 페이퍼로 돌릴 수 있다 (운용 금액이 작을 때 기록만 쌓기)
+            s.mode = "paper" if (mode == "live" and m == "US" and getattr(self, "us_paper", False)) else mode
             if shared is None:
                 self.engines[m] = Engine(s)
             else:
-                self.engines[m] = Engine(s, md=shared, trading=shared if mode == "live" else None)
+                self.engines[m] = Engine(s, md=shared, trading=shared if s.mode == "live" else None)
         if shared is not None:
             kr = self.engines.get("KR")
             shared.limiter._is_peak = kr._is_peak if kr else (lambda: False)
@@ -653,6 +658,34 @@ class Runner:
                 self._tg.start()
         logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))
         return {"ok": True, "msg": "저장했습니다. 텔레그램에 연결 메시지를 보냈습니다"}
+
+    async def set_market_mode(self, market: str, paper: bool) -> dict:
+        """설정 > 미국은 페이퍼로. 바꾸면 엔진을 같은 모드로 다시 띄운다 (보유 종목은 기록 그대로 이어 받음)."""
+        if market != "US":
+            return {"ok": False, "msg": "지금은 미국만 따로 정할 수 있습니다"}
+        paper = bool(paper)
+        if paper == self.us_paper:
+            return {"ok": True, "msg": "이미 그렇게 되어 있습니다", "us_paper": paper}
+        us = (getattr(self, "engines", {}) or {}).get("US")
+        if us is not None and us.mode == "live" and us.pf.positions:
+            return {"ok": False, "msg": f"미국 실제 보유 종목 {len(us.pf.positions)}개가 있습니다. 포지션 종료 후 바꾸세요"}
+        if us is not None and us.mode != "live" and us.pf.positions:   # 페이퍼(가상) 보유는 가상으로 정리하고 바꾼다
+            await us.command("close_all")
+            for _ in range(40):
+                if not us.pf.positions:
+                    break
+                await asyncio.sleep(0.25)
+        set_env_value(ENV_PATH, "US_PAPER_ONLY", "true" if paper else "false")
+        self.us_paper = paper
+        logging.getLogger("main").warning("미국 모드: %s", "페이퍼 (실거래 중에도)" if paper else "전체 모드를 따름")
+        if self.settings.mode == "live":                 # 실거래 중이면 엔진을 다시 띄워 바로 반영
+            for e in self.engines.values():
+                e.db.kv_set(f"resume_running:{e.market}", not e.risk.manual_pause, shared=True)
+            self._switch_to = self.settings.mode
+            self._switch_evt.set()
+        live = self.settings.mode == "live"
+        msg = "미국은 페이퍼로 매매합니다" if paper else ("미국도 실거래로 매매합니다" if live else "미국은 전체 모드를 따릅니다 (지금은 페이퍼)")
+        return {"ok": True, "msg": msg, "us_paper": paper}
 
     async def request_mode(self, new: str, password: str = "") -> dict:
         """UI 의 모드 버튼. 페이퍼 → 실거래: 페이퍼(가상) 포지션은 가상으로 정리하고 바로 전환.
