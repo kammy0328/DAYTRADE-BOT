@@ -1088,3 +1088,6 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 #aiSec input[type="checkbox"] { justify-self: start; width: 15px; height: 15px; margin: 0; accent-color: #d8d8dc; }
 /* 장 마감 뒤: 손실 한도 막대는 흐리게 (오늘 결과만 보이게) */
 .runway.closed .track-wrap { opacity: .4; }
+
+/* 자금 배분 제안 알림: 업데이트 알림 위에 쌓인다 */
+.al-toast { bottom: 108px; }

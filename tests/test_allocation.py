@@ -220,3 +220,15 @@ def test_paper_makes_no_sweep_and_dismiss(tmp_path):
     assert len(a.new_for_today("2026-12-08")) == 1 and a.new_for_today("2026-12-08") == []
     a.dismiss("slow_KR")
     assert a.check(eng) == []
+
+
+def test_us_live_gets_minimum_even_when_budget_is_tight(tmp_path):
+    # 12-08 실제 상황: 국내 주문가능 600만원, 미국 $75.61 → 예전엔 미국 목표 0 이라 환전 제안이 없었다
+    kr, us = Eng("KR", "live", 3_000_000, 6_000_000, saver=Saver()), Eng("US", "live", 75.61, 75.61, fund=FUND, fx=1320.0)
+    al = _alloc(tmp_path, [1350.0] * 260)
+    items = al.check({"KR": kr, "US": us})
+    assert al.cap_plan["targets"]["US"] == 700
+    assert al.cap_plan["targets"]["KR"] == 3_000_000                  # 국내는 줄이자고 하지 않는다
+    fx_item = next(i for i in items if i["key"] == "us_short")
+    assert "환전" in fx_item["title"] and "82만원" in fx_item["title"]   # ($700 - $75.61) × 1,320원
+    assert us.cap_plan and us.cap_plan["to"] is None and "달러로 바꾼 뒤" in us.cap_plan["why"]

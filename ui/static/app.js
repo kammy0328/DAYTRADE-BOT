@@ -1538,8 +1538,8 @@
   async function switchMarket(m) {
     if (["coin", "dash", "hold"].includes(S.view)) {    // 코인·전체·장기 탭에서 주식 탭으로
       S.view = "stock";
-      document.body.classList.remove("coin-on", "dash-on");
-      $("#coin").hidden = true; $("#dash").hidden = true;
+      document.body.classList.remove("coin-on", "dash-on", "hold-on");   // 장기 탭 표시도 꼭 끈다 (빠지면 주식 화면이 계속 숨음)
+      $("#coin").hidden = true; $("#dash").hidden = true; $("#hold").hidden = true;
       if (m === S.market) { renderTabs(); return; }
     }
     if (m === S.market) return;
@@ -1658,11 +1658,36 @@
   }
   // 자금 배분 제안: 옮길 곳·이유·바로 할 수 있는 동작
   const ALV = { move: "옮기기", warn: "주의", info: "참고" };
+  // 새 자금 배분 제안(환전·운용 금액·장기 계획)이 생기면 오른쪽 아래에 한 번 알린다 (본 제안은 다시 띄우지 않음)
+  function allocToast(items) {
+    let seen = {};
+    try { seen = JSON.parse(localStorage.getItem("dtb.alSeen") || "{}"); } catch (e) { /* 저장소 없음 */ }
+    const fresh = items.filter((i) => i.level !== "info" && !seen[i.key + "|" + i.title]);
+    const t = $("#alToast");
+    if (!fresh.length || S.view === "dash") return;
+    const it = fresh[0];
+    $("#atTitle").textContent = it.title;
+    $("#atNotes").textContent = (it.why && it.why[0]) || it.detail || "";
+    t.dataset.keys = JSON.stringify(fresh.map((i) => i.key + "|" + i.title));
+    if (t.hidden) { t.hidden = false; requestAnimationFrame(() => t.classList.add("in")); }
+  }
+  function allocToastSeen() {
+    const t = $("#alToast");
+    try {
+      const seen = JSON.parse(localStorage.getItem("dtb.alSeen") || "{}");
+      for (const k of JSON.parse(t.dataset.keys || "[]")) seen[k] = Date.now();
+      localStorage.setItem("dtb.alSeen", JSON.stringify(seen));
+    } catch (e) { /* 저장 못 해도 동작 */ }
+    t.classList.remove("in"); setTimeout(() => { t.hidden = true; }, 300);
+  }
+  $("#atGo").addEventListener("click", () => { allocToastSeen(); showView("dash"); });
+  $("#atLater").addEventListener("click", allocToastSeen);
   function renderAlloc(a) {
     const items = (a && a.items) || [];
     S.allocN = items.filter((i) => i.level !== "info").length;
     const tab = document.querySelector('#mkt button[data-m="ALL"]');
     if (tab) { let dot = tab.querySelector(".adot"); if (!dot) { dot = document.createElement("i"); dot.className = "adot"; tab.appendChild(dot); } dot.hidden = !S.allocN; dot.title = `자금 배분 제안 ${S.allocN}건`; }
+    allocToast(items);
     S.allocAuto = !!(a && a.auto_sweep);
     $("#alAuto").textContent = S.allocAuto ? "장기 계획 제안: 자동 수락" : "장기 계획 제안: 직접 수락";
     $("#alAuto").classList.toggle("on", S.allocAuto);

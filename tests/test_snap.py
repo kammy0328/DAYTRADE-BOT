@@ -149,3 +149,19 @@ def test_auto_judge_reruns_after_matrix_version_change(tmp_path, monkeypatch):
     assert e._active_stale()                       # 예전 방식으로 만든 표 → 다음 장 전에 다시 계산
     (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": MATRIX_VERSION}))
     assert not e._active_stale()
+
+
+def test_after_close_tune_not_repeated_on_restart(tmp_path, monkeypatch):
+    import json as _j
+    import config.settings as cs
+    from backtest.auto_tune import MATRIX_VERSION
+    monkeypatch.setattr(cs, "DATA_DIR", tmp_path)
+    e, _ = fake_engine("KR")
+    e.schedule = SimpleNamespace(close_t=datetime(2026, 12, 8, 15, 30).time())
+    e.clock.now = lambda: datetime(2026, 12, 8, 19, 42, tzinfo=KST)
+    (tmp_path / "wf_matrix_kr.json").write_text(_j.dumps({"v": MATRIX_VERSION}))
+    p = tmp_path / "active_params_kr.json"
+    p.write_text(_j.dumps({"generated_at": datetime(2026, 12, 8, 17, 8, tzinfo=KST).isoformat()}))
+    assert e._tuned_after_close()                 # 17:08 에 계산 → 19:42 재시작 때 다시 안 함
+    p.write_text(_j.dumps({"generated_at": datetime(2026, 12, 8, 6, 31, tzinfo=KST).isoformat()}))
+    assert not e._tuned_after_close()             # 장 마감 전 결과면 다시 계산

@@ -41,6 +41,7 @@ GROW_SHARE = 0.5          # 바닥을 채우고 남는 돈 중 단타로 키우�
 KR_SHARE = 2 / 3          # 그 몫 중 국내 비중 (같은 기간 리플레이 국내 +8.1% · 미국 +2.0%)
 CAP_CHANGE = 0.15         # 지금 운용 금액과 15% 넘게 다를 때만 제안
 CAP_COOLDOWN_S = 3 * 86400
+KR_SMALL_MIN = 1_500_000  # 미국 최소를 먼저 맞출 때도 국내에 남겨 둘 최소 (소액 구간, 두 종목)
 DT_MAX_SHARE = 0.6        # 단타 운용 금액 합계는 자산의 60% 까지 (나머지는 비상금·장기)
 FX_URL = "https://query1.finance.yahoo.com/v8/finance/chart/KRW=X?interval=1d&range=2y"
 
@@ -253,6 +254,9 @@ class Allocator:
             if us_on and r >= US_MIN * fx:
                 us_ = min(r, US_BASE * fx)
                 r -= us_
+            elif us_on and u >= US_MIN * fx + KR_SMALL_MIN:
+                # 미국을 실거래로 켜 둔 상태에서 두 바닥을 다 못 채우면: 국내를 조금 덜 채우고 미국 최소부터 맞춘다
+                us_, k, r = US_MIN * fx, u - US_MIN * fx, 0.0
             g = r * grow_share
             ks = KR_SHARE if us_ > 0 else 1.0
             k = min(k + g * ks, VALIDATED[1])
@@ -274,7 +278,10 @@ class Allocator:
             why.append(f"국내 바로 쓸 수 있는 돈이 {_man(kr_room)}이라 그만큼만 (주식으로 묶인 돈은 팔지 않음"
                        + (", 미국 환전 몫 제외)" if need_us else ")"))
             kr_t = kr_room
-        why.append(f"단타 합계 {_man(kr_t + us_t)} = 자산의 {(kr_t + us_t) / total * 100:.0f}%" if total else "")
+        # 실제로 쓰일 합계: 줄이자고 하지 않으므로 지금 운용 금액이 목표보다 크면 그대로 남는다
+        kr_eff = max(kr_t, float(kr.s.risk.capital))
+        us_eff = max(us_t, float(us.s.risk.capital) * fx) if us_on else 0.0
+        why.append(f"단타 합계 {_man(kr_eff + us_eff)} = 자산의 {(kr_eff + us_eff) / total * 100:.0f}%" if total else "")
         why = [w for w in why if w]
         out = {"total": total, "buffer": buffer, "why": why, "targets": {}}
         now = time.time()

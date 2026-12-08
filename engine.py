@@ -320,8 +320,11 @@ class Engine:
         self._tuned_day = self.day.isoformat()
         traded_day = self.day.isoformat() if reason == "장 마감" and self.s.wf_trade else None
         traded_pick = self._today_pick
-        actual = (self.pf.daily_pnl() / self.risk.capital if self.risk.capital else 0.0, len(self.pf.trades),
-                  self.exec_stats())
+        try:      # 재시작하면 메모리의 오늘 거래 목록이 비므로 기록(DB)에서 센다
+            n_today = max(len(self.pf.trades), len(self.db.trades_for_day(self.day.isoformat())))
+        except Exception:  # noqa: BLE001
+            n_today = len(self.pf.trades)
+        actual = (self.pf.daily_pnl() / self.risk.capital if self.risk.capital else 0.0, n_today, self.exec_stats())
 
         async def go():
             self.log("info", f"자동 판단 시작 ({reason}): 후보 전략을 최근 거래일로 다시 비교합니다")
@@ -397,6 +400,21 @@ class Engine:
         self._tasks = [asyncio.create_task(c) for c in loops]
         self._tune_check_at = 0.0
 
+    def _tuned_after_close(self) -> bool:
+        """오늘 장 마감 뒤에 만든 자동 판단 결과가 있고 비교 방식도 같으면 True."""
+        from config.settings import DATA_DIR
+        import json as _json
+        try:
+            gen = datetime.fromisoformat(_json.loads((DATA_DIR / f"active_params_{self.market.lower()}.json")
+                                                     .read_text(encoding="utf-8"))["generated_at"])
+        except (OSError, ValueError, KeyError):
+            return False
+        if gen.tzinfo is None:
+            gen = gen.replace(tzinfo=datetime.now().astimezone().tzinfo)
+        now = self.clock.now()
+        close = now.replace(hour=self.schedule.close_t.hour, minute=self.schedule.close_t.minute, second=0, microsecond=0)
+        return now.date() == close.date() and gen.astimezone(close.tzinfo) >= close and not self._active_stale()
+
     def _active_stale(self) -> bool:
         """자동 판단을 다시 해야 하나: 결정이 20시간 넘었거나, 앱 업데이트로 비교 방식(표 버전)이 바뀌었을 때."""
         from config.settings import DATA_DIR
@@ -413,7 +431,7 @@ class Engine:
                 return True        # 예: 1.1.43 의 국내 지수 수정처럼 비교 방식이 바뀐 뒤에는 다음 장 전에 다시 계산
         except (OSError, ValueError):
             return True
-        return (datetime.now() - gen).total_seconds() > 20 * 3600
+        return (datetime.now(gen.tzinfo) - gen).total_seconds() > 20 * 3600
 
     async def stop(self) -> None:
         self.journal.close()
@@ -1332,7 +1350,10 @@ class Engine:
                 self._maybe_start_tune(why)
         # 장 마감 뒤 자동 판단 (하루 한 번)
         if self.phase == Phase.AFTER and self.tuner is not None and self._tuned_day != self.day.isoformat():
-            self._maybe_start_tune("장 마감")
+            if self._tuned_after_close():
+                self._tuned_day = self.day.isoformat()       # 오늘 장 마감 뒤에 이미 계산함 (재시작해도 다시 안 함)
+            else:
+                self._maybe_start_tune("장 마감")
 
     def _new_day(self, now: datetime) -> None:
         self._persist_state()
