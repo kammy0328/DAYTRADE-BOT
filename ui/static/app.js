@@ -26,7 +26,7 @@
   };
   const MODE = { demo: "데모", paper: "페이퍼", live: "실거래" };
 
-  const S = { snap: null, selected: null, rows: new Map(), cards: new Map(), lastExit: {}, logFilter: "all",
+  const S = { snap: null, selected: null, rows: new Map(), cards: new Map(), lastExit: {}, logFilter: "now",
               chart: null, candle: null, vwap: null, lines: [], lastBar: null, settings: {},
               market: null, markets: [], states: {}, logs: {}, cur: "KRW" };
 
@@ -320,6 +320,7 @@
   function renderSit(s) {
     const t = s.sit;
     if (!t) return;
+    renderStory(t.story);
     if ($("#sitHead").textContent !== t.head) bumpText($("#sitHead"), t.head);
     $("#sitDot").className = "sit-dot " + t.tone;
     $("#sitMk").textContent = `${t.market.text} · ${t.market.locked ? "매수 잠금" : "시장 정상"}`;
@@ -700,11 +701,31 @@
     while (box.children.length > 300) box.lastChild.remove();
   }
   function applyFilter(li) { li.hidden = S.logFilter !== "all" && li.dataset.f !== S.logFilter; }
-  document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
-    S.logFilter = t.dataset.f;
-    document.querySelectorAll("#log li").forEach(applyFilter);
-  }));
+  function setLogTab(f) {
+    S.logFilter = f;
+    document.querySelectorAll(".activity .tab").forEach((x) => x.classList.toggle("on", x.dataset.f === f));
+    $("#story").hidden = f !== "now";
+    $("#log").hidden = f === "now";
+    if (f !== "now") document.querySelectorAll("#log li").forEach(applyFilter);
+    try { localStorage.setItem("logTab", f); } catch (e) { /* 저장 못 해도 동작 */ }
+  }
+  document.querySelectorAll(".activity .tab").forEach((t) => t.addEventListener("click", () => setLogTab(t.dataset.f)));
+  try { const f = localStorage.getItem("logTab"); if (f) setLogTab(f); } catch (e) { /* 기본: 지금 하는 일 */ }
+  // 지금 하는 일: 엔진이 만든 문장을 항목별로 (바뀐 줄만 갱신)
+  function renderStory(story) {
+    if (!story || !story.length) return;
+    const box = $("#story"), key = JSON.stringify(story);
+    if (box.dataset.k === key) return;
+    box.dataset.k = key;
+    box.innerHTML = "";
+    for (const l of story) {
+      const d = document.createElement("div");
+      if (l.warn) d.className = "warn";
+      const dt = document.createElement("dt"); dt.textContent = l.k;
+      const dd = document.createElement("dd"); dd.textContent = l.t;
+      d.append(dt, dd); box.appendChild(d);
+    }
+  }
 
   // ------------------------------------------------------------ 리포트
   function renderReport(r) {

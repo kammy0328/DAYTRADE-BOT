@@ -783,6 +783,99 @@ class Engine:
         return {"head": head, "tone": tone, "todo": todo, "market": market,
                 "groups": {"held": held, "ready": ready, "wait": wait, "out": out}, "today": today}
 
+    MISS_KO = {"extension": "이미 많이 오른 뒤", "volume": "거래량이 모자람", "breakout": "고점을 못 넘음", "vwap": "VWAP 아래",
+               "bullish": "양봉이 아님", "cost": "움직임이 비용보다 작음"}
+
+    def narrative(self, sit: dict, now) -> list[dict]:
+        """'지금 하는 일': 프로그램이 지금 무엇을 왜 하고 있는지 문장으로 (화면 활동 패널 첫 탭). 판단에는 쓰지 않는다."""
+        money = lambda v, sg=False: fmt_money(self.market, v, sg)  # noqa: E731
+        r = self.risk.to_dict()
+        g = sit["groups"]
+        lines: list[dict] = []
+        mode_ko = {"live": "실거래", "paper": "페이퍼(가상)", "demo": "데모"}.get(self.mode, self.mode)
+        on = "" if r.get("manual_pause") else " · 자동 매매 켜짐"      # 꺼져 있으면 한 줄 요약(head)이 이미 말한다
+        ph = "" if sit["head"].startswith(self.phase.label) else f" · {self.phase.label}"
+        lines.append({"k": "상태", "t": f"{self.prof.label} {mode_ko}{on}{ph}. {sit['head']}."})
+        # 전략과 자동 판단
+        st = f"오늘 전략: {self.auto_label()}."
+        tn = getattr(self.tuner, "status", "") if self.tuner is not None else ""
+        if self._tune_task is not None and not self._tune_task.done():
+            st += f" 지금 전략 비교 중 ({tn})." if tn else " 지금 전략 비교 중."
+        elif tn:
+            st += f" 마지막 자동 판단: {tn}"
+        lines.append({"k": "전략", "t": st})
+        # 시장
+        m = sit["market"]
+        mt = f"{m['text']}. " + (f"신규 매수 잠금: {m['reason']}." if m["locked"] else "시장 필터 통과, 매수 가능.")
+        strong = self.regime.strong() if not m["locked"] else ""
+        bull = sorted(self._bull())
+        if strong:
+            mt += " 지수가 고르게 오르는 상승장 조건입니다" + (" (지수 ETF 보유 대상)." if bull else " (지수 ETF 보유 후보는 아직 꺼져 있음).")
+        if m["locked"] and self._inverse():
+            mt += " 잠금이 길어지면 인버스 ETF 로 하락에 대응합니다."
+        lines.append({"k": "시장", "t": mt})
+        # 감시
+        n = len(g["ready"]) + len(g["wait"]) + sum(len(v) for v in g["out"].values())
+        if n:
+            parts = []
+            if g["ready"]:
+                parts.append("매수 대기 " + ", ".join(f"{x['name']} ({x['why']})" for x in g["ready"][:3]))
+            if g["wait"]:
+                parts.append("관망 " + ", ".join(f"{x['name']} ({x['why']})" for x in g["wait"][:3])
+                             + (f" 외 {len(g['wait']) - 3}" if len(g["wait"]) > 3 else ""))
+            if g["out"]:
+                parts.append("제외 " + ", ".join(f"{k} {len(v)}" for k, v in sorted(g["out"].items(), key=lambda kv: -len(kv[1]))))
+            lines.append({"k": "감시", "t": f"{n}종목을 보고 있습니다. " + " · ".join(parts) + "."})
+        else:
+            lines.append({"k": "감시", "t": "감시 중인 종목이 없습니다. 거래대금 상위에서 오르는 종목을 찾습니다."})
+        # 보유
+        if self.pf.positions:
+            ps = []
+            for p in self.pf.positions.values():
+                d = p.to_dict(now)
+                mins = int(d.get("held_s", 0) // 60)
+                kind = ("하락장 인버스" if p.symbol in self._inverse() else "상승장 지수 ETF" if p.symbol in self._bull() else "단타")
+                ps.append(f"{p.name} {p.qty}주 ({kind}) {d.get('pnl_pct', 0) * 100:+.2f}%, {mins}분째, "
+                          f"손절·추적 기준 {fmt_px(p.symbol, p.stop_price)}" + (" (추적 중)" if p.trail_active else ""))
+            lines.append({"k": "보유", "t": "; ".join(ps) + "."})
+        else:
+            lines.append({"k": "보유", "t": f"없음. 최대 {r.get('tier', {}).get('max_positions', '')}종목까지 동시에 삽니다."})
+        # 오늘
+        t = sit["today"]
+        tt = f"매수 {t['entries']}번 · 매도 완료 {t['trades']}건 · 손익 {money(t['pnl'], True)}."
+        if self._near_day == self.day and self._near:
+            tt += " 조건 하나가 모자라 사지 않은 봉 " + ", ".join(f"{self.MISS_KO.get(k, k)} {v}" for k, v in
+                                                     sorted(self._near.items(), key=lambda kv: -kv[1])) + "."
+        lines.append({"k": "오늘", "t": tt})
+        # 운용 금액
+        tier = r.get("tier") or {}
+        cap = f"운용 금액 {money(self.risk.capital)}" + (f" · {tier.get('name', '')} 구간, 종목당 최대 {tier.get('weight', 0) * 100:.0f}%" if tier else "")
+        a = self.capital_advice()
+        if a:
+            cap += f". 제안: {a['title']}"
+        lines.append({"k": "자금", "t": cap + "."})
+        # 다음
+        sch = self.s.schedule
+        nx = sit["todo"]
+        if self.phase == Phase.TRADING:
+            nx += f". {sch.entry_cutoff} 신규 매수 마감, {sch.liquidation_start} 부터 보유 정리"
+        lines.append({"k": "다음", "t": nx + "."})
+        # 주의
+        warn = []
+        if r.get("slow_reason"):
+            warn.append(f"성적 감속 중 ({r['slow_reason']}) → 매수 수량을 줄입니다")
+        if self.risk.kill.active:
+            warn.append("오늘 손실 한도에 닿아 신규 매수 중단")
+        for k, v in (self.__dict__.get("_fails") or {}).items():
+            if v >= 3:
+                warn.append(f"{k} 작업이 {v}번 연속 실패")
+        if self.account.get("error"):
+            warn.append(f"계좌 조회 오류 ({self.account['error']})")
+        if warn:
+            lines.append({"k": "주의", "t": " · ".join(warn) + ".", "warn": True})
+        return lines
+
+
     # ------------------------------------------------------------------ 수급 (외국인·기관·프로그램 순매수, 국내만)
     # 지금은 '기록과 표시'만 한다. 매매 판단에 넣기 전에 실거래 신호 30건 이상에서 효과를 확인한다 (research/daily/README.md).
     def _flow_ok(self) -> bool:
@@ -1953,6 +2046,10 @@ class Engine:
         try:
             sit = self.situation(watch, now)
             self._sit_head = sit["head"]
+            try:
+                sit["story"] = self.narrative(sit, now)
+            except Exception as e:  # noqa: BLE001
+                log.debug("narrative: %r", e)
         except Exception as e:  # noqa: BLE001
             log.debug("situation: %r", e)
             sit = None

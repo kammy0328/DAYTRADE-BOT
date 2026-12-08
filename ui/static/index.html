@@ -285,10 +285,11 @@
   <section class="panel activity" aria-label="활동 기록">
     <div class="panel-head"><h2>활동</h2>
       <div class="filters" role="tablist">
-        <button class="tab on" data-f="all">전체</button><button class="tab" data-f="trade">체결·신호</button><button class="tab" data-f="warn">경고</button>
+        <button class="tab on" data-f="now">지금 하는 일</button><button class="tab" data-f="all">전체 기록</button><button class="tab" data-f="trade">체결·신호</button><button class="tab" data-f="warn">경고</button>
       </div>
     </div>
-    <ol class="log" id="log"></ol>
+    <dl class="story" id="story"><div><dt>상태</dt><dd>확인 중</dd></div></dl>
+    <ol class="log" id="log" hidden></ol>
   </section>
   <section class="panel today" aria-label="오늘 기록">
     <div class="panel-head"><h2>오늘 기록</h2><span><button type="button" class="ver" id="btnReport" title="오늘 매매 보고서">보고서</button> <span class="muted" id="reportDay"></span></span></div>
