@@ -18,6 +18,11 @@ class BaseStrategy(abc.ABC):
     def __init__(self, settings):
         self.s = settings
         self.p = settings.strategy
+        self.last_miss: dict | None = None     # 직전 판단에서 조건 하나만 모자랐으면 {"miss": 이름, ...}
+
+    def waiting_for(self, symbol: str, series: SymbolSeries) -> str:
+        """화면용: 지금 이 종목이 무엇을 기다리는지 (매매 판단에는 쓰지 않음). 모르면 빈 문자열."""
+        return ""
 
     @abc.abstractmethod
     def on_bar_close(self, symbol: str, bar: Candle, series: SymbolSeries, now: datetime) -> EntrySignal | None:

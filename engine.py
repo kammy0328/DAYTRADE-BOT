@@ -121,6 +121,9 @@ class Engine:
         self.om.journal = self.journal
         self._entry_meta: dict[str, dict] = {}
         self._jmin = ""
+        self._near_day = None
+        self._near: dict[str, int] = {}
+        self._near_last: list[dict] = []
         # 재시작해도 화면이 비지 않게: 지난 활동 기록과 마지막 감시 종목을 불러온다
         for row in self.db.recent_logs(150):
             self.events.log_history.append(row)
@@ -591,6 +594,48 @@ class Engine:
         sig = self.strategy.on_bar_close(symbol, bar, ser, self.clock.now())
         if sig is not None:
             asyncio.ensure_future(self._try_entry(sig))
+        elif self.strategy.last_miss and self.interactive:
+            self._note_near(symbol, self.strategy.last_miss)
+
+    FUND_LEVELS = {"KR": [1_000_000, 3_000_000, 10_000_000], "US": [700, 1500, 3000]}
+
+    def fund_view(self) -> dict | None:
+        """운용 금액으로 오늘 후보 중 몇 종목을 1주라도 살 수 있는지, 금액을 늘리면 몇 개가 되는지 (자금 이동 안내용)."""
+        st = getattr(self.scanner, "cap_stats", None) or {}
+        prices = st.get("prices") or []
+        if len(prices) < 5:
+            return None
+        from execution.risk_manager import capital_tier
+        r = self.s.risk
+        unit = 1.0 if self.market == "KR" else 1.0 / 1400.0
+
+        def cap_for(c):
+            if not getattr(r, "auto_scale", True):
+                return min(c * r.max_weight, r.max_order_krw) / (1 + r.commission_rate)
+            t = capital_tier(c, unit, r.max_positions, r.max_weight, r.risk_per_trade, r.max_order_krw)
+            return min(c * t["weight"], t["max_order"]) / (1 + r.commission_rate)
+
+        def count(c):
+            cp = cap_for(c)
+            return sum(1 for p in prices if p <= cp)
+        cap_now = self.risk.capital
+        ok = count(cap_now)
+        levels = [{"capital": c, "ok": count(c)} for c in self.FUND_LEVELS[self.market] if c > cap_now * 1.2]
+        return {"capital": cap_now, "cap": cap_for(cap_now), "n": len(prices), "ok": ok, "levels": levels[:3],
+                "short": ok < len(prices) * 0.5, "currency": self.prof.currency}
+
+    def _note_near(self, symbol: str, m: dict) -> None:
+        """조건 하나만 모자라 사지 않은 봉: 일지에 남기고 오늘 건수를 센다 (매일 점검이 필터가 너무 빡빡한지 볼 근거)."""
+        now = self.clock.now()
+        if self._near_day != self.day:
+            self._near_day, self._near = self.day, {}
+        k = m["miss"]
+        self._near[k] = self._near.get(k, 0) + 1
+        name = self.scanner.name(symbol)
+        self._near_last = [{"t": now.isoformat(), "s": symbol, "name": name, "miss": k,
+                            "ko": getattr(self.strategy, "MISS_KO", {}).get(k, k), "vol_x": m.get("vol_x")}] + self._near_last[:9]
+        self.journal.write(now, "near", s=symbol, name=name, **m, block=self.scanner.entry_block_reason(symbol, now)
+                           or (f"시장 필터: {self.regime.lock_reason}" if self.regime.locked else ""))
 
     def _rank_block(self, sym: str) -> str:
         """필터를 통과한 감시 종목 중 거래대금 순위 N위 밖이면 진입 보류 (주도주 집중)."""
@@ -1500,6 +1545,11 @@ class Engine:
                       "vwap": ser.vwap if ser and ser.cum_vol else w.vwap,
                       "rvol": (ser.rvol(now) if ser else None) or w.rvol,
                       "block": self.scanner.entry_block_reason(w.symbol, now) or self.regime.symbol_blocked(w.symbol)})
+            if not d["block"] and ser is not None and ser.seeded and not w.held:
+                try:
+                    d["wait"] = self.strategy.waiting_for(w.symbol, ser)
+                except Exception:  # noqa: BLE001
+                    d["wait"] = ""
             watch.append(d)
         watch_at = None
         if not watch and self._last_watch and self.phase not in (Phase.TRADING, Phase.OPENING, Phase.NO_NEW_ENTRY):
@@ -1517,7 +1567,9 @@ class Engine:
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,
-            "account": self.account, "fx_krw": self.fx_krw,
+            "near": {"by": dict(self._near) if self._near_day == self.day else {}, "last": self._near_last[:5],
+                     "ko": getattr(self.strategy, "MISS_KO", {})},
+            "account": self.account, "fx_krw": self.fx_krw, "fund": self.fund_view(),
             "toss": self.md.status() if isinstance(self.md, TossClient) else {"state": "demo", "label": "데모 · 토스 미연결"},
             "conn": {"connected": conn.connected, "reconnects": conn.reconnects, "last_error": conn.last_error,
                      "subscribed": len(conn.subscribed),

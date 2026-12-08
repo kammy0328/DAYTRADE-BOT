@@ -16,8 +16,16 @@ from strategy.base_strategy import BaseStrategy
 class MomentumBreakout(BaseStrategy):
     name = "momentum_breakout"
 
+    MISS_KO = {"cost": "변동폭 작음", "extension": "VWAP 과열", "breakout": "고점 돌파 실패", "vwap": "VWAP 아래",
+               "volume": "거래량 부족", "bullish": "양봉 아님"}
+
+    def _cost_floor(self, symbol: str) -> float:
+        r = self.s.risk
+        return (r.commission_rate * 2 + r.tax_rate(symbol)) * self.p.min_atr_cost_mult
+
     def on_bar_close(self, symbol: str, bar: Candle, series: SymbolSeries, now: datetime) -> EntrySignal | None:
         p = self.p
+        self.last_miss = None
         bars = list(series.bars1)
         n = p.breakout_lookback
         if len(bars) < n + 1:
@@ -32,29 +40,51 @@ class MomentumBreakout(BaseStrategy):
         swing_low = min(b.low for b in bars[-n:])
         atr = series.atr(14)
         # 비용 대비 변동성: 1분 평균 변동폭이 왕복 비용의 k배도 안 되면 수익 낼 여지가 없다
-        if p.min_atr_cost_mult > 0:
-            r = self.s.risk
-            rt_cost = r.commission_rate * 2 + r.tax_rate(symbol)
-            if not atr or atr / bar.close < rt_cost * p.min_atr_cost_mult:
-                return None
+        floor = self._cost_floor(symbol) if p.min_atr_cost_mult > 0 else 0.0
+        cost_ok = not floor or bool(atr and atr / bar.close >= floor)
         extension = bar.close / vwap - 1.0
-        if extension > p.max_vwap_extension:
-            return None
+        ext_ok = extension <= p.max_vwap_extension
+        vol_x = bar.volume / avg_vol if avg_vol > 0 else 0.0
         vol_ok = avg_vol > 0 and bar.volume >= avg_vol * p.vol_mult
         bullish = body > 0 and (rng == 0 or body / rng >= p.min_body_ratio)
 
         if p.mode in ("breakout", "both"):
             hh = max(b.high for b in prior)
-            if bar.close > hh and bar.close > vwap and vol_ok and bullish:
-                score = (bar.volume / avg_vol) + max(0.0, 0.02 - extension) * 50
-                return EntrySignal(symbol, bar.close, swing_low, f"{n}봉 고점 돌파·거래량 {bar.volume/avg_vol:.1f}배",
-                                   score, atr)
+            conds = {"cost": cost_ok, "extension": ext_ok, "breakout": bar.close > hh, "vwap": bar.close > vwap,
+                     "volume": vol_ok, "bullish": bullish}
+            if all(conds.values()):
+                score = vol_x + max(0.0, 0.02 - extension) * 50
+                return EntrySignal(symbol, bar.close, swing_low, f"{n}봉 고점 돌파·거래량 {vol_x:.1f}배", score, atr)
+            missing = [k for k, v in conds.items() if not v]
+            if len(missing) == 1:                     # 아깝게 놓친 봉: 일지에 남겨 조건이 너무 빡빡한지 나중에 판단
+                self.last_miss = {"miss": missing[0], "px": bar.close, "hh": hh, "vol_x": round(vol_x, 2),
+                                  "atr_pct": round(atr / bar.close, 5) if atr else None, "floor": round(floor, 5),
+                                  "ext": round(extension, 4)}
+        if not (cost_ok and ext_ok):
+            return None
         if p.mode in ("vwap_reclaim", "both"):
             prev = bars[-2]
             if prev.close < vwap <= bar.close and bullish and avg_vol > 0 and bar.volume >= avg_vol * 1.2:
-                score = bar.volume / avg_vol
-                return EntrySignal(symbol, bar.close, min(swing_low, prev.low), "VWAP 회복", score, atr)
+                return EntrySignal(symbol, bar.close, min(swing_low, prev.low), "VWAP 회복", vol_x, atr)
         return None
+
+    def waiting_for(self, symbol: str, series: SymbolSeries) -> str:
+        p = self.p
+        bars = list(series.bars1)
+        px = series.last_price or (bars[-1].close if bars else 0)
+        if not px or not series.vwap or len(bars) < p.breakout_lookback:
+            return ""
+        if p.min_atr_cost_mult > 0:
+            atr, floor = series.atr(14), self._cost_floor(symbol)
+            if atr and atr / px < floor:
+                return f"변동폭 작음 {atr / px * 100:.2f}% < {floor * 100:.2f}%"
+        ext = px / series.vwap - 1.0
+        if ext > p.max_vwap_extension:
+            return f"VWAP 과열 +{ext * 100:.1f}%"
+        if px <= series.vwap:
+            return ""
+        hh = max(b.high for b in bars[-p.breakout_lookback:])
+        return f"돌파 대기 · 고점 {hh:,.{0 if hh >= 1000 else 2}f}"
 
 
 def make_strategy(settings) -> BaseStrategy:

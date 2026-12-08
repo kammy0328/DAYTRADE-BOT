@@ -77,7 +77,11 @@ jobs:
           "name=$name" >> $env:GITHUB_OUTPUT
       - name: Publish latest build (builds branch)
         if: github.event_name == 'push'
+        env:
+          HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
+          $notes = (($env:HEAD_MSG -split "`n") | Select-Object -First 1)
+          if (-not $notes) { $notes = "" }
           New-Item -ItemType Directory -Force pub | Out-Null
           Copy-Item DaytradeBot-Setup.exe, DaytradeBot.exe pub\
           $h = (Get-FileHash pub\DaytradeBot-Setup.exe -Algorithm SHA256).Hash.ToLower()
@@ -85,7 +89,7 @@ jobs:
           $manifest = [ordered]@{
             version = "${{ steps.ver.outputs.version }}"; sha = "${{ github.sha }}";
             setup = "DaytradeBot-Setup.exe"; sha256 = $h; size = $size;
-            exe = "DaytradeBot.exe"; built_at = (Get-Date).ToUniversalTime().ToString("s") + "Z"
+            exe = "DaytradeBot.exe"; built_at = (Get-Date).ToUniversalTime().ToString("s") + "Z"; notes = $notes.Trim()
           }
           $manifest | ConvertTo-Json | Set-Content -Encoding utf8 pub\version.json
           "# 단타봇 최신 빌드`n`n- 설치 파일: DaytradeBot-Setup.exe`n- 단일 실행 파일: DaytradeBot.exe`n- 버전: ${{ steps.ver.outputs.version }}" | Set-Content -Encoding utf8 pub\README.md

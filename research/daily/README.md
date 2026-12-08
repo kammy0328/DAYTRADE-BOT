@@ -11,7 +11,7 @@ PC 의 `%LOCALAPPDATA%\DaytradeBot\data` 에서 아래만 가져온다.
 | 파일 | 내용 |
 | --- | --- |
 | `bot.log`, `bot.log.날짜` | 실행 로그 (오류·경고·버전) |
-| `journal/*.jsonl` | 신호·보류 사유·시장 필터·자동 판단 순위 (최근 3거래일이면 충분) |
+| `journal/*.jsonl` | 신호·보류 사유·시장 필터·자동 판단 순위, `near`(조건 하나만 모자라 사지 않은 봉: 어떤 조건이었는지) |
 | `daytrade.sqlite3`, `daytrade_us.sqlite3` (+ `-wal`, `-shm`) | 주문·체결·매매 기록. `*_cache.sqlite3` 는 크고 필요 없다 |
 | `wf_matrix_*.json`, `active_params_*.json` | PC 가 토스 데이터로 매일 다시 계산하는 후보 전략 비교표와 현재 선택 |
 | `coin_*.json` | 코인 페이퍼 장부 |

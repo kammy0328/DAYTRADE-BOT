@@ -62,6 +62,7 @@ class DailySummary:
         self.path = Path(data_dir) / "summary_sent.txt"
         self.get_overview, self.get_notifier, self.clock = get_overview, get_notifier, clock
         self.last_text = ""
+        self.alloc = None                     # execution.allocation.Allocator (있으면 제안을 덧붙임)
 
     def _sent(self) -> str:
         try:
@@ -88,6 +89,9 @@ class DailySummary:
         if quiet:                                   # 주말에 아무 일도 없으면 보내지 않는다
             return False
         self.last_text = format_summary(ov, now)
+        items = (self.alloc.items if self.alloc is not None else [])
+        if items:
+            self.last_text += "\n\n[자금 배분 제안]\n" + "\n".join(f"- {i['title']}" for i in items)
         await notifier.send("SUMMARY", self.last_text, 0)
         return True
 

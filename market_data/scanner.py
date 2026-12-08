@@ -91,6 +91,7 @@ def daily_atr(daily: list[dict], n: int = 14) -> float | None:
 
 class Scanner:
     def __init__(self, settings, md: MarketDataClient, candles: CandleBuilder, clock, db=None, events=None):
+        self.cap_stats: dict = {}
         self.s = settings
         self.sc = settings.scanner
         self.md = md
@@ -187,10 +188,13 @@ class Scanner:
             self._mark_tax_exempt()
         cands: list[WatchItem] = []
         cap = self.price_cap() if self.price_cap else None
+        pool: list[float] = []                      # 등락률 조건까지 통과한 후보의 가격 (운용 금액으로 몇 개나 살 수 있는지 안내용)
         for r in ranks:
             info = self.info.get(r.symbol)
             if static_reject(info, r.last_price, r.amount, self.sc):
                 continue
+            if self.sc.change_min <= r.change_rate <= self.sc.change_max and r.symbol not in (self.forced() if self.forced else []):
+                pool.append(r.last_price)
             if cap and r.last_price > cap and r.symbol not in self.held:
                 continue                      # 1주도 살 수 없는 가격: 감시 자리를 쓰지 않는다
             ser = self.candles.series.get(r.symbol)
@@ -217,6 +221,7 @@ class Scanner:
             w.score = self._score(w)
             cands.append(w)
 
+        self.cap_stats = {"prices": sorted(pool), "cap": cap, "at": now.isoformat()}
         cands.sort(key=lambda w: (w.blocked != "", -w.score))
         slots = self.sc.watch_slots
         chosen: dict[str, WatchItem] = {}

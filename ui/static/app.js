@@ -163,9 +163,31 @@
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
     if (s.risk.slow_reason) notes.push(s.risk.slow_reason);
+    const fm = fundNote(s);
+    if (fm) notes.push(fm);
     const n = $("#notice");
     n.classList.toggle("show", notes.length > 0);
     if (notes.length) { const nt = notes.join("  ·  "); if ($("#noticeText").textContent !== nt) $("#noticeText").textContent = nt; }
+  }
+
+  // 운용 금액이 작아 살 수 있는 후보가 적을 때: 금액별로 몇 개가 되는지, 어디서 옮겨 올 수 있는지 안내
+  function fundNote(s) {
+    const f = s.fund;
+    if (!f || !f.short) return "";
+    const us = s.market === "US", fx = s.fx_krw || S.fx || 0;
+    const m = (v) => (us ? "$" + Math.round(v).toLocaleString("en-US") + (fx ? ` (약 ${Math.round((v * fx) / 10000).toLocaleString("ko-KR")}만원)` : "") : Math.round(v / 10000).toLocaleString("ko-KR") + "만원");
+    let t = `운용 금액 ${m(f.capital)}로는 오늘 후보 ${f.n}종목 중 ${f.ok}종목만 1주라도 살 수 있습니다`;
+    if (f.levels.length) t += ` (${f.levels.map((l) => `${m(l.capital)}이면 ${l.ok}종목`).join(", ")})`;
+    const bp = (s.account || {}).buying_power;
+    if (us) {
+      const kr = (S.states.KR && S.states.KR.account && S.states.KR.account.buying_power) || 0;
+      const need = f.levels.length ? Math.max(0, f.levels[0].capital - (bp || 0)) : 0;
+      if (kr > 0 && need > 0 && fx) t += `. 국내 주문가능 ${Math.round(kr / 10000).toLocaleString("ko-KR")}만원 중 약 ${Math.ceil((need * fx) / 10000).toLocaleString("ko-KR")}만원을 토스 앱에서 달러로 환전하면 ${m(f.levels[0].capital)}로 올릴 수 있습니다`;
+      else t += ". 토스 앱에서 달러를 채운 뒤 운용 금액을 올리세요";
+    } else if (bp && bp > f.capital * 1.5) {
+      t += `. 주문가능 ${Math.round(bp / 10000).toLocaleString("ko-KR")}만원이 있어 운용 금액을 올릴 수 있습니다`;
+    } else t += ". 계좌에 입금한 뒤 운용 금액을 올리세요";
+    return t;
   }
 
   // ------------------------------------------------------------ 숫자 바뀜 강조 · 부드러운 숫자
@@ -317,6 +339,15 @@
   }
 
   // ------------------------------------------------------------ 감시 종목
+  function renderNear(n) {
+    const by = (n && n.by) || {}, tot = Object.values(by).reduce((a, b) => a + b, 0);
+    $("#near").hidden = !tot;
+    if (!tot) return;
+    const parts = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${(n.ko || {})[k] || k} ${v}`);
+    const last = (n.last || [])[0];
+    const txt = `오늘 ${tot}건 · ${parts.join(" · ")}` + (last ? ` · 최근 ${last.t.slice(11, 16)} ${last.name} (${last.ko})` : "");
+    if ($("#nearText").textContent !== txt) bumpText($("#nearText"), txt);
+  }
   function renderWatch(list, at) {
     const box = $("#watch");
     $("#watchCount").textContent = at ? `${list.length}종목 · ${at.slice(5, 10).replace("-", "/")} ${at.slice(11, 16)} 기준` : `${list.length}종목`;
@@ -351,9 +382,12 @@
       row.querySelector(".held-tag").hidden = !w.held;
       const ei = row.querySelector(".en"); if (ei.textContent !== en) { ei.textContent = en; ei.title = en; }
       const sm = row.querySelector("small");
-      const smt = w.block ? w.block : `VWAP ${won(w.vwap)} ${w.price >= (w.vwap || 0) ? "위" : "아래"}`;
+      const smt = w.block ? w.block : w.wait ? w.wait : `VWAP ${won(w.vwap)} ${w.price >= (w.vwap || 0) ? "위" : "아래"}`;
       if (sm.textContent !== smt) sm.textContent = smt;
-      sm.className = w.block ? "" : "ready";
+      sm.className = w.block ? "" : w.wait && !w.wait.startsWith("돌파 대기") ? "soft" : "ready";
+      sm.title = !w.wait ? "" : w.wait.startsWith("변동폭") ? "1분 평균 변동폭이 사고팔 때 드는 비용(수수료·세금)의 2배보다 작아 돌파가 나와도 사지 않습니다"
+        : w.wait.startsWith("VWAP 과열") ? "가격이 VWAP(오늘 평균 체결가)보다 너무 높아 추격 매수하지 않습니다. 눌렸다가 다시 오를 때를 기다립니다"
+        : "직전 5개 1분봉 고점을 거래량이 크게 늘면서 넘는 양봉이 나오면 삽니다";
       setPrice(row, w.price);
       const ch = row.querySelector(".chg");
       ch.textContent = pct(w.change, 1); ch.className = "chg " + cls(w.change);
@@ -769,12 +803,30 @@
     b.textContent = u.available ? `업데이트 v${u.latest}` : `v${u.current}`;
     b.classList.toggle("new", !!u.available);
     b.title = u.available ? `새 버전 v${u.latest} (지금 v${u.current})` : `지금 버전 v${u.current}`;
+    // 새 버전 안내: 버전 버튼을 누르지 않아도 오른쪽 아래에 뜬다. '나중에'는 같은 버전을 6시간 동안 숨김
+    const hideUntil = (S.updLater || {})[u.latest] || 0;
+    const show = !!u.available && u.installable !== false && Date.now() > hideUntil && !$("#updDialog").open;
+    const t = $("#updToast");
+    if (show) {
+      $("#utTitle").textContent = `새 버전 v${u.latest} 이 있습니다 (지금 v${u.current})`;
+      $("#utNotes").textContent = u.notes || "업데이트를 누르면 내용을 확인한 뒤 설치합니다";
+    }
+    if (show && t.hidden) { t.hidden = false; requestAnimationFrame(() => t.classList.add("in")); }
+    else if (!show && !t.hidden) { t.classList.remove("in"); setTimeout(() => { t.hidden = true; }, 300); }
   }
+  $("#utGo").addEventListener("click", () => { $("#updToast").classList.remove("in"); $("#updToast").hidden = true; $("#btnUpdate").click(); });
+  $("#utLater").addEventListener("click", () => {
+    S.updLater = { ...(S.updLater || {}), [UPD && UPD.latest]: Date.now() + 6 * 3600e3 };
+    $("#updToast").classList.remove("in"); setTimeout(() => { $("#updToast").hidden = true; }, 300);
+  });
+  setInterval(() => { if ($("#lock").hidden) checkUpdate(); }, 5 * 60e3);
   $("#btnUpdate").addEventListener("click", async () => {
     await checkUpdate(true);
     const u = UPD || {};
     $("#updMsg").textContent = "";
     $("#updOk").hidden = !(u.available && u.installable);
+    $("#updNotes").hidden = !(u.available && u.notes);
+    $("#updNotes").textContent = u.notes ? `바뀐 점: ${u.notes}` : "";
     if (u.available && u.installable) {
       $("#updTitle").textContent = `새 버전 v${u.latest} 이 있습니다 (지금 v${u.current})`;
     } else if (u.available) {
@@ -858,7 +910,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; rstRefresh(); tgSay(""); tgRefresh(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -883,6 +935,36 @@
     $("#tstMsg").className = "tst-msg " + (r.ok ? "ok" : "bad");
     tstRefresh();
   });
+
+  // ------------------------------------------------------------ 설정 → 텔레그램 알림
+  const tgPost = (body) => fetch(`/api/telegram?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+  function tgSay(msg, bad) { $("#tgHint").textContent = msg || ""; $("#tgHint").className = "muted set-hint" + (bad ? " warn" : msg ? " good" : ""); }
+  async function tgRefresh() {
+    const r = await fetch(`/api/telegram?t=${T}`).then((x) => x.json()).catch(() => null);
+    if (!r) return;
+    $("#tgBadge").textContent = r.enabled ? "연결됨" : "미설정"; $("#tgBadge").className = "sv-badge" + (r.enabled ? " on" : "");
+    $("#tgToken").placeholder = r.token ? `저장된 토큰 ${r.token} (바꿀 때만 입력)` : "123456789:ABC...";
+    $("#tgChat").placeholder = r.chat ? `저장됨 ${r.chat}` : "";
+    $("#tgTest").hidden = !r.enabled;
+    if (!$("#tgHint").textContent) tgSay(r.enabled ? (r.mode === "demo" ? "데모 모드에서는 알림을 보내지 않습니다 (페이퍼·실거래에서 발송)" : "") : "");
+  }
+  $("#tgFind").addEventListener("click", async () => {
+    const b = $("#tgFind"); b.disabled = true; tgSay("찾는 중…");
+    const r = await tgPost({ action: "find", token: $("#tgToken").value.trim() });
+    b.disabled = false;
+    if (!r.ok) return tgSay(r.msg, true);
+    $("#tgChat").value = r.chats[0].id;
+    tgSay(r.chats.length > 1 ? `대화방 ${r.chats.length}개: ${r.chats.map((c) => `${c.name || "이름 없음"} ${c.id}`).join(", ")} · 첫 번째를 넣었습니다` : `${r.chats[0].name || "대화방"} (${r.chats[0].id}) 을 찾았습니다. 시작 암호를 넣고 저장하세요`);
+  });
+  $("#tgSave").addEventListener("click", async () => {
+    const b = $("#tgSave"); b.disabled = true; tgSay("연결 메시지를 보내는 중…");
+    const r = await tgPost({ action: "save", token: $("#tgToken").value.trim(), chat_id: $("#tgChat").value.trim(), password: $("#tgPw").value });
+    b.disabled = false; $("#tgPw").value = "";
+    if (r.ok) { $("#tgToken").value = ""; $("#tgChat").value = ""; }
+    tgSay(r.msg, !r.ok); tgRefresh();
+  });
+  $("#tgTest").addEventListener("click", async () => { const r = await tgPost({ action: "test" }); tgSay(r.ok ? "시험 메시지를 보냈습니다" : r.msg, !r.ok); });
 
   // ------------------------------------------------------------ 설정 → 페이퍼 기록 초기화 (두 번 눌러야 실행)
   let rstArm = null;
@@ -1260,6 +1342,7 @@
     renderTop(s);
     renderRunway(s.risk);
     renderWatch(s.watch, s.watch_at);
+    renderNear(s.near);
     renderPositions(s.positions, s);
     renderKill(s.risk);
     if (!s.cumulative && S.lastSnap && S.lastSnap.market === s.market) s.cumulative = S.lastSnap.cumulative;
@@ -1317,7 +1400,55 @@
     D.data = d;
     if (S.view === "dash") renderDash(d);
   }
+  // 자금 배분 제안: 옮길 곳·이유·바로 할 수 있는 동작
+  const ALV = { move: "옮기기", warn: "주의", info: "참고" };
+  function renderAlloc(a) {
+    const items = (a && a.items) || [];
+    S.allocN = items.filter((i) => i.level !== "info").length;
+    const tab = document.querySelector('#mkt button[data-m="ALL"]');
+    if (tab) { let dot = tab.querySelector(".adot"); if (!dot) { dot = document.createElement("i"); dot.className = "adot"; tab.appendChild(dot); } dot.hidden = !S.allocN; dot.title = `자금 배분 제안 ${S.allocN}건`; }
+    $("#alloc").hidden = !items.length;
+    const box = $("#allocList"), key = JSON.stringify(items.map((i) => [i.key, i.title, i.detail]));
+    if (box.dataset.k === key) return;
+    box.dataset.k = key;
+    box.innerHTML = "";
+    items.forEach((it, n) => {
+      const el = document.createElement("div");
+      el.className = `al-item ${it.level}`; el.style.animationDelay = n * 60 + "ms";
+      const route = it.from && it.to ? `<span class="al-route">${escapeHtml(it.from)}<i></i>${escapeHtml(it.to)}</span>` : "";
+      el.innerHTML = `<div class="al-top"><span class="al-lv">${ALV[it.level] || ""}</span><b>${escapeHtml(it.title)}</b>${route}</div>
+        <p>${escapeHtml(it.detail)}</p><div class="al-btns"></div>`;
+      const bx = el.querySelector(".al-btns");
+      const ac = it.action;
+      if (ac) {
+        const b = document.createElement("button"); b.type = "button"; b.className = "btn" + (ac.kind === "cmd" ? " arm" : " ghost"); b.textContent = ac.label;
+        let armed = null;
+        b.addEventListener("click", async () => {
+          if (ac.kind === "open") { if (ac.view) showView(ac.view); else switchMarket(ac.market); return; }
+          if (!armed) { b.textContent = "한 번 더 누르면 적용"; armed = setTimeout(() => { armed = null; b.textContent = ac.label; }, 5000); return; }
+          clearTimeout(armed); armed = null; b.disabled = true;
+          const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd: ac.cmd, arg: ac.arg, market: ac.market }) })
+            .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+          if (r.ok) {
+            await fetch(`/api/alloc?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: it.key, applied: true }) });
+            if (r.save && S.states.KR) S.states.KR.save = r.save;
+            b.textContent = "적용했습니다"; setTimeout(pollDash, 600);
+          } else { b.disabled = false; b.textContent = r.msg || "실패"; }
+        });
+        bx.appendChild(b);
+      }
+      const later = document.createElement("button"); later.type = "button"; later.className = "btn ghost"; later.textContent = "3일 동안 숨기기";
+      later.addEventListener("click", async () => {
+        el.classList.add("gone");
+        await fetch(`/api/alloc?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: it.key, dismiss: true }) });
+        setTimeout(pollDash, 300);
+      });
+      bx.appendChild(later);
+      box.appendChild(el);
+    });
+  }
   function renderDash(d, redraw) {
+    renderAlloc(d.alloc);
     const rows = d.rows || [];
     const sum = (list, k) => list.reduce((a, r) => a + (r[k] || 0), 0);
     const live = rows.filter((r) => r.kind === "live" && !r.hold), paper = rows.filter((r) => r.kind !== "live" && !r.hold);
@@ -1386,6 +1517,7 @@
     }
   }
   setInterval(() => { if (S.view === "dash") pollDash(); }, 3000);
+  setInterval(() => { if (S.view !== "dash" && $("#lock").hidden) fetch(`/api/overview?t=${T}`).then((r) => (r.ok ? r.json() : null)).then((d) => d && renderAlloc(d.alloc)).catch(() => {}); }, 60000);
   $("#dHoldCard").addEventListener("click", () => showView("hold"));
   $("#dHoldCard").addEventListener("keydown", (e) => { if (e.key === "Enter") showView("hold"); });
   function initCoinChart() {

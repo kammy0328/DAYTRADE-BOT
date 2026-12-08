@@ -65,7 +65,7 @@ class Updater:
         return {"current": self.current, "latest": (self.latest or {}).get("version"),
                 "available": self.available, "installable": self.installable, "state": self.state,
                 "error": self.error, "progress": round(self.progress, 3),
-                "built_at": (self.latest or {}).get("built_at")}
+                "built_at": (self.latest or {}).get("built_at"), "notes": (self.latest or {}).get("notes") or ""}
 
     async def check(self) -> dict:
         self.state, self.error = "checking", ""

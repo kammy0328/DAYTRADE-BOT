@@ -98,3 +98,28 @@ async def test_paper_mode_is_virtual(eng):
     await eng.command("save_config", {"on": True, "symbol": "114800", "amount": 3000})
     await eng._saver_tick()
     assert eng.trading.placed == [] and eng.saver.view()["shares"] == 2 and "114800" not in eng.pf.baseline
+
+
+def test_near_miss_recorded_and_signal_unchanged(settings):
+    """조건 하나만 모자란 봉은 last_miss 로 알려 주고, 모든 조건이 맞으면 예전과 같은 신호를 낸다."""
+    from datetime import datetime
+    from core.models import Candle
+    from strategy.momentum_breakout import MomentumBreakout
+
+    class Ser:
+        def __init__(self, bars):
+            self.bars1, self.vwap, self.last_price = bars, 100.0, bars[-1].close
+
+        def atr(self, n=14):
+            return 1.0                                     # 1% (비용 바닥 약 0.46% 보다 큼)
+    t = datetime(2026, 12, 8, 10, 0)
+    settings.apply_market_defaults()
+    st = MomentumBreakout(settings)
+    base = [Candle("X", t, 1, 100.0, 100.5, 99.5, 100.2, 1000.0) for _ in range(5)]
+    big = Candle("X", t, 1, 100.3, 101.0, 100.2, 100.9, 5000.0)       # 돌파 + 5배 + 양봉 + VWAP 위 0.9%
+    sig = st.on_bar_close("X", big, Ser(base + [big]), t)
+    assert sig is not None and st.last_miss is None and "5.0배" in sig.reason
+    weak = Candle("X", t, 1, 100.3, 101.0, 100.2, 100.9, 2000.0)      # 거래량만 2배
+    assert st.on_bar_close("X", weak, Ser(base + [weak]), t) is None
+    assert st.last_miss["miss"] == "volume" and st.last_miss["vol_x"] == 2.0
+    assert st.waiting_for("X", Ser(base + [weak])).startswith("돌파 대기")

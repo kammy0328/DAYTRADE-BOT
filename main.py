@@ -17,6 +17,7 @@ SIGINT/SIGTERM 또는 창 닫기 → 진입 주문 취소, 상태 저장, 연결
 from __future__ import annotations
 
 import argparse
+import re
 import asyncio
 import logging
 import logging.handlers
@@ -339,6 +340,8 @@ class Runner:
         from core.updater import Updater
         self.updater = Updater()
         self.ui.on_update = self.handle_update
+        self.ui.on_telegram = self.handle_telegram
+        self._tg = None
         upd_task = asyncio.create_task(self._update_loop())
         # 코인 (김프 감시 + 페이퍼): 공개 시세만 쓰므로 모드와 상관없이 항상 돈다
         from coin.kimp import KimpMonitor
@@ -371,6 +374,11 @@ class Runner:
         self.summary = DailySummary(DATA_DIR, lambda: build_overview(getattr(self, "engines", {}), self.coin, [self.coin_fut, self.coin_fut_eth]),
                                     _notifier)
         sum_task = asyncio.create_task(self.summary.run())
+        # 자금 배분 제안: 5분마다 점검, 새 '옮기기·경고' 제안은 텔레그램으로 하루 한 번
+        from execution.allocation import Allocator
+        self.alloc = self.ui.alloc = Allocator(DATA_DIR)
+        self.summary.alloc = self.alloc
+        alloc_task = asyncio.create_task(self._alloc_loop())
         while True:
             switched = await self._session(mode, secrets)
             if not switched:
@@ -378,12 +386,35 @@ class Runner:
             mode = switched
         upd_task.cancel()
         sum_task.cancel()
+        alloc_task.cancel()
         if self._sum_notifier is not None:
             await self._sum_notifier.close()
         await self.coin.stop()
         await self.coin_fut.stop()
         await self.coin_fut_eth.stop()
         await self.ui.stop()
+
+    async def _alloc_loop(self) -> None:
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        await asyncio.sleep(90)                      # 엔진이 시세·잔고를 받은 뒤부터
+        while True:
+            try:
+                eng = getattr(self, "engines", {}) or {}
+                if eng:
+                    self.alloc.check(eng, self.coin, [self.coin_fut, self.coin_fut_eth])
+                    if self.settings.mode in ("paper", "live") and self.settings.secrets.telegram_bot_token:
+                        day = _dt.now(_tz(_td(hours=9))).date().isoformat()
+                        fresh = self.alloc.new_for_today(day)
+                        if fresh:
+                            from notify.telegram import Notifier
+                            n = Notifier(self.settings, self.settings.mode)
+                            try:
+                                await n.send("ALLOC", "자금 배분 제안\n" + "\n".join(f"- {i['title']}: {i['detail']}" for i in fresh), 0)
+                            finally:
+                                await n.close()
+            except Exception as e:  # noqa: BLE001
+                logging.getLogger("main").debug("자금 배분 점검 실패: %r", e)
+            await asyncio.sleep(300)
 
     async def _session(self, mode: str, secrets: dict) -> str | None:
         """한 모드로 엔진을 띄우고 종료/모드 전환을 기다린다. 전환이면 새 모드를 돌려준다."""
@@ -419,7 +450,7 @@ class Runner:
                 e.status_msg = ip_note
         from notify.telegram_control import TelegramControl
         sec = next(iter(self.settings_by_market.values())).secrets
-        tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
+        tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
         if tg.enabled and mode in ("paper", "live"):
             tg.start()
             await tg.reply(f"단타봇이 {MODE_KO[mode]} 모드로 시작됐습니다. /help 로 원격 명령을 볼 수 있습니다.\n"
@@ -434,7 +465,8 @@ class Runner:
         sw_t.cancel()
         wake.cancel()
         keep.off()
-        await tg.stop()
+        await (self._tg or tg).stop()
+        self._tg = None
         self.ui.attach({})
         for e in self.engines.values():
             await e.stop()
@@ -464,7 +496,7 @@ class Runner:
             if self.updater.available:
                 logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)",
                                                self.updater.latest.get("version"), self.updater.current)
-            await asyncio.sleep(6 * 3600)
+            await asyncio.sleep(20 * 60)           # 20분마다 새 버전 확인 (화면에 안내만, 설치는 사용자가 누름)
 
     async def handle_update(self, apply: bool, refresh: bool = False) -> dict:
         u = self.updater
@@ -557,6 +589,67 @@ class Runner:
                 win.destroy()
             except Exception:  # noqa: BLE001
                 pass
+
+    async def handle_telegram(self, body: dict) -> dict:
+        """설정 > 텔레그램: status / find (chat id 찾기) / save (금고에 저장 + 시험 발송) / test."""
+        from notify import telegram_setup as ts
+        act = str(body.get("action", "status"))
+        sec = self.settings.secrets
+        if act == "status":
+            return {"ok": True, "enabled": bool(sec.telegram_bot_token and sec.telegram_chat_id),
+                    "token": ts.mask(sec.telegram_bot_token), "chat": ts.mask(sec.telegram_chat_id),
+                    "daily": bool(self.settings.notify.daily_report), "mode": self.settings.mode}
+        if act == "find":
+            token = str(body.get("token") or "").strip() or sec.telegram_bot_token
+            return await ts.find_chats(token)
+        if act == "test":
+            if not (sec.telegram_bot_token and sec.telegram_chat_id):
+                return {"ok": False, "msg": "먼저 토큰과 chat id 를 저장하세요"}
+            return await ts.send_test(sec.telegram_bot_token, sec.telegram_chat_id, "[단타봇] 시험 메시지: 연결이 정상입니다")
+        if act != "save":
+            return {"ok": False, "msg": "지원하지 않는 요청"}
+        token = str(body.get("token") or "").strip() or sec.telegram_bot_token
+        chat = str(body.get("chat_id") or "").strip() or sec.telegram_chat_id
+        pw = str(body.get("password") or "")
+        if not ts.valid_token(token):
+            return {"ok": False, "msg": "봇 토큰 형식이 아닙니다 (예: 123456789:ABC...)"}
+        if not re.fullmatch(r"-?\d{3,20}", chat or ""):
+            return {"ok": False, "msg": "chat id 는 숫자입니다. 'chat id 찾기'를 눌러 채우세요"}
+        gate = getattr(self, "_gate", None)
+        if gate is None or gate.vault is None or not gate.vault.exists():
+            return {"ok": False, "msg": "금고가 없어 저장할 수 없습니다 (처음 설정을 먼저 마치세요)"}
+        from core.vault import VaultError
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(None, gate.vault.unlock, pw)          # 시작 암호 확인 (틀리면 잠금 카운트)
+        except VaultError as e:
+            return {"ok": False, "msg": f"시작 암호 확인 실패: {e}"}
+        sent = await ts.send_test(token, chat, "[단타봇] 텔레그램 알림을 연결했습니다. 체결·정지·하루 요약이 이 대화방으로 옵니다")
+        if not sent["ok"]:
+            return sent
+        try:
+            await loop.run_in_executor(None, gate.vault.change, pw, pw, {"telegram_bot_token": token, "telegram_chat_id": chat})
+        except VaultError as e:
+            return {"ok": False, "msg": f"저장 실패: {e}"}
+        self._secrets.update(telegram_bot_token=token, telegram_chat_id=chat)
+        for s in self.settings_by_market.values():
+            s.secrets.telegram_bot_token, s.secrets.telegram_chat_id = token, chat
+            s.notify.telegram_enabled = True
+        self.settings.notify.telegram_enabled = True
+        for e in getattr(self, "engines", {}).values():
+            n = e.notifier
+            n.token, n.chat_id, n.enabled = token, chat, True
+        if self._sum_notifier is not None:
+            await self._sum_notifier.close()
+            self._sum_notifier = None
+        if self._tg is not None:                     # 원격 명령(/status 등)도 새 토큰으로
+            await self._tg.stop()
+            from notify.telegram_control import TelegramControl
+            self._tg = TelegramControl(token, chat, self.engines)
+            if self.settings.mode in ("paper", "live"):
+                self._tg.start()
+        logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))
+        return {"ok": True, "msg": "저장했습니다. 텔레그램에 연결 메시지를 보냈습니다"}
 
     async def request_mode(self, new: str, password: str = "") -> dict:
         """UI 의 모드 버튼. 페이퍼 → 실거래: 페이퍼(가상) 포지션은 가상으로 정리하고 바로 전환.

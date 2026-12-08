@@ -114,6 +114,8 @@ class UIServer:
         self.gate = gate or Gate()
         self.on_mode = None          # async (mode, password) -> {"ok", "msg"} (Runner 가 설정)
         self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
+        self.on_telegram = None      # async (body: dict) -> dict (Runner 가 설정)
+        self.alloc = None            # execution.allocation.Allocator
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
         self.coin_fut = None         # coin.positioning.PositioningPaper (BTC)
@@ -139,6 +141,9 @@ class UIServer:
         self.app.router.add_get("/api/coin", self.coin_view)
         self.app.router.add_post("/api/coin", self.coin_view)
         self.app.router.add_get("/api/overview", self.overview)
+        self.app.router.add_post("/api/alloc", self.alloc_post)
+        self.app.router.add_get("/api/telegram", self.telegram)
+        self.app.router.add_post("/api/telegram", self.telegram)
         self.app.router.add_get("/ws", self.ws)
         self.app.router.add_static("/static", STATIC, show_index=False)
         self.runner: web.AppRunner | None = None
@@ -199,6 +204,14 @@ class UIServer:
         if self.on_update is None:
             return web.json_response({"available": False})
         return web.json_response(await self.on_update(req.method == "POST", req.query.get("refresh") == "1"))
+
+    async def telegram(self, req: web.Request) -> web.Response:
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_telegram is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 텔레그램을 설정할 수 없습니다"})
+        body = await req.json() if req.method == "POST" else {"action": "status"}
+        return web.json_response(await self.on_telegram(body))
 
     async def set_mode(self, req: web.Request) -> web.Response:
         if self.on_mode is None:
@@ -280,8 +293,30 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         from coin.overview import build_overview
-        return web.Response(text=_dumps(build_overview(self.engines, self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])),
-                            content_type="application/json")
+        ov = build_overview(self.engines, self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])
+        ov["alloc"] = self.alloc.view() if self.alloc is not None else {"items": []}
+        return web.Response(text=_dumps(ov), content_type="application/json")
+
+    async def alloc_post(self, req: web.Request) -> web.Response:
+        """자금 배분 제안: 나중에(3일 숨김) / 적용함(수익 덜어 두기 기준점 갱신) / 지금 다시 점검."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.alloc is None:
+            return web.json_response({"ok": False, "msg": "준비 중"})
+        body = await req.json()
+        key = str(body.get("key", ""))
+        if body.get("dismiss"):
+            return web.json_response(self.alloc.dismiss(key, float(body.get("days", 3))))
+        if body.get("applied"):
+            item = next((i for i in self.alloc.items if i["key"] == key), None)
+            sweep = ((item or {}).get("action") or {}).get("sweep")
+            if sweep is not None:
+                self.alloc.mark_swept("KR", float(sweep))
+            self.alloc.items = [i for i in self.alloc.items if i["key"] != key]
+            return web.json_response({"ok": True})
+        if body.get("refresh") and self.engines:
+            self.alloc.check(self.engines, self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])
+        return web.json_response({"ok": True, **self.alloc.view()})
 
     async def snapshot(self, req: web.Request) -> web.Response:
         if not self._auth(req):

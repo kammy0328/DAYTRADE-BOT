@@ -875,3 +875,53 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .rst-opts label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .rst-opts label.off { color: var(--ink-3); cursor: default; }
 .rst-opts input { width: 15px; height: 15px; accent-color: #ececec; }
+
+/* 감시 종목: 기다리는 이유 · 아깝게 놓친 신호 */
+.row .nm small.soft { color: var(--amber); opacity: .85; }
+.watch { display: flex; flex-direction: column; }
+.watch .watch-list { flex: 1 1 auto; min-height: 0; }
+.near { flex: none; display: flex; gap: 8px; align-items: baseline; padding: 8px 12px 2px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; }
+.near b { color: var(--ink-2); font-weight: 600; flex: none; }
+.near span { overflow: hidden; text-overflow: ellipsis; }
+
+/* 설정: 텔레그램 */
+.tg-steps { margin: 0 0 12px; padding-left: 18px; font-size: 12px; color: var(--ink-2); line-height: 1.7; }
+.tg-steps code { font-family: inherit; background: var(--raise-2); padding: 0 5px; border-radius: 4px; }
+.tg-chat { display: flex; gap: 8px; } .tg-chat input { flex: 1; min-width: 0; } .tg-chat .btn { flex: none; height: 34px; }
+.set-hint.good { color: #6fd59b !important; }
+
+/* 자금 배분 제안 */
+.alloc { padding: 14px 24px 16px; border-bottom: 1px solid var(--line); }
+.alloc-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.alloc-head h2 { margin: 0; font-size: 13.5px; font-weight: 650; }
+.alloc-head .muted { font-size: 11.5px; }
+.alloc-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; }
+.al-item { border: 1px solid var(--line-2); border-radius: 12px; padding: 12px 14px; background: var(--raise); animation: rowIn .42s var(--ease) both;
+  transition: opacity .3s, transform .3s; display: flex; flex-direction: column; gap: 6px; }
+.al-item.gone { opacity: 0; transform: translateY(-6px); }
+.al-item.move { border-color: rgba(242, 179, 61, .45); }
+.al-item.warn { border-color: rgba(255, 99, 99, .45); }
+.al-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.al-top b { font-size: 13.5px; font-weight: 600; }
+.al-lv { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--raise-2); color: var(--ink-2); }
+.al-item.move .al-lv { background: #f2b33d; color: #000; } .al-item.warn .al-lv { background: var(--up); color: #000; }
+.al-route { margin-left: auto; font-size: 11.5px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+.al-route i { width: 18px; height: 1px; background: currentColor; position: relative; }
+.al-route i::after { content: ""; position: absolute; right: -1px; top: -3px; border: 3.5px solid transparent; border-left-color: currentColor; border-right: 0; }
+.al-item p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); }
+.al-btns { display: flex; gap: 8px; margin-top: 2px; } .al-btns .btn { height: 30px; font-size: 12px; }
+.mkt button .adot { width: 6px; height: 6px; border-radius: 50%; background: #f2b33d; margin-left: 2px; }
+.mkt button .adot[hidden] { display: none; }
+.dash { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+
+/* 새 버전 안내 (오른쪽 아래) */
+.upd-toast { position: fixed; right: 18px; bottom: 40px; z-index: 60; display: flex; align-items: center; gap: 10px; max-width: min(520px, 92vw);
+  padding: 12px 14px; border-radius: 12px; background: #0d0d0d; border: 1px solid rgba(242, 179, 61, .5); box-shadow: 0 12px 40px rgba(0, 0, 0, .6);
+  opacity: 0; transform: translateY(10px); transition: opacity .3s ease, transform .35s var(--ease); }
+.upd-toast.in { opacity: 1; transform: none; }
+.upd-toast > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.upd-toast b { font-size: 13px; font-weight: 600; }
+.upd-toast small { font-size: 11.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upd-toast .btn { height: 30px; font-size: 12px; flex: none; }
+.upd-notes { font-size: 12.5px; color: var(--ink); background: var(--raise); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+@media (prefers-reduced-motion: reduce) { .upd-toast { transition: none; } }
