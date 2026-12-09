@@ -36,6 +36,8 @@ _SCALP_TIGHT = {
 _SCALP_WIDE = {**_SCALP_TIGHT, "risk.stop_loss_pct": 0.005, "risk.min_stop_pct": 0.004, "risk.take_profit_pct": 0.010,
                "risk.breakeven_after_pct": 0.006, "risk.trail_activate_pct": 0.008, "risk.trail_pct": 0.004,
                "risk.time_cut_min": 5.0}
+_B2S = {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged"}      # 12-09 국내 1등 (AI 후보 '거래량2배+단계청산'과 같은 값)
+
 _BASE_CANDIDATES: dict[str, dict] = {
     "mom_base": {},                                               # 시장 기본값 (국내: 재진입 금지+비용 필터, 미국: 단계별 청산)
     "mom_classic": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0,     # 예전 기본값
@@ -96,6 +98,13 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             # 12-09 국내: 지수가 -1.5% 근처를 오가며 시장 필터가 09:00~09:21 사이 20번 넘게 잠김·해제.
             # 한 번 잠기면 3분은 유지 → 리플레이로 지금 1등(거래량 2배 + 단계별 청산)과 기본에 각각 붙여 겨룬다
             "lock3": {"regime.min_lock_s": 180},
+            # 12-09 '수익 더 늘릴 방법': 지금 1등(거래량 2배 + 단계별 청산)의 파는 법·시간·종목 수만 바꿔 겨룬다.
+            # 오늘 실제 두 거래 모두 +1% 안팎에서 1분 만에 트레일링으로 팔렸고, 판 뒤 더 올랐다 (카페24 23,650 → 23,700+)
+            "b2s_trail_wide": {**_B2S, "risk.trailing_min_drop_pct": 0.012, "risk.trailing_atr_multiplier": 2.0},
+            "b2s_tp2r": {**_B2S, "risk.first_tp_r": 2.0},                       # 1차 목표를 손절폭의 2배로
+            "b2s_runner": {**_B2S, "risk.first_tp_sell_ratio": 0.3},           # 1차 목표에서 30% 만 팔고 나머지는 추세
+            "b2s_am": {**_B2S, "strategy.trading_windows": [["09:05", "11:30"]] if market == "KR" else [["09:35", "12:00"]]},
+            "b2s_pos3": {**_B2S, "risk.max_positions": 3, "risk.max_weight": 0.3},
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
             "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%

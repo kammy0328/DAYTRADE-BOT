@@ -76,3 +76,20 @@ async def test_runner_proposal_accept_applies_command():
     out = await tg.handle_button(_cq(f"y:{pid}"))
     assert got == [("save_config", {"on": True})] and r.alloc.items == [] and "적용" in out
     assert "💰 자금 배분 제안" in calls[0][1]["text"]
+
+
+async def test_button_still_works_after_restart():
+    """프로그램을 다시 켜면 메모리의 버튼 기록이 없어진다 → 버튼에 담긴 제안 이름으로 지금 제안을 찾아 실행."""
+    t, calls = _tc()
+    ran = []
+
+    async def acc():
+        ran.append(1)
+        return "적용했습니다"
+
+    async def dec():
+        return "거절"
+    t.resolver = lambda key: (acc, dec, "거절") if key == "hold_plan" else None
+    assert await t.handle_button(_cq("a:khold_plan")) == "확인 대기"
+    assert await t.handle_button(_cq("y:khold_plan")) == "적용했습니다" and ran == [1]
+    assert await t.handle_button(_cq("a:kgone")) == "만료"                       # 이미 사라진 제안

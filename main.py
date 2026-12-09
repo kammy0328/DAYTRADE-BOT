@@ -581,12 +581,14 @@ class Runner:
             except asyncio.TimeoutError:
                 pass
 
-    async def _propose_tg(self, tg, it: dict) -> bool:
-        """자금 배분 제안 하나를 텔레그램 버튼으로: 수락 = 화면의 수락과 같은 명령, 거절 = 30일 묻지 않음 / 3일 숨김."""
+    def _tg_resolve(self, key: str):
+        """다시 켠 뒤 눌린 텔레그램 버튼: 같은 제안이 아직 남아 있으면 그 제안의 수락·거절."""
+        it = next((i for i in getattr(getattr(self, "alloc", None), "items", []) or []
+                   if i.get("key") == key and (i.get("action") or {}).get("kind") == "cmd"), None)
+        return self._tg_actions(it) if it else None
+
+    def _tg_actions(self, it: dict):
         ac = it.get("action") or {}
-        why = "\n".join(f"• {w}" for w in (it.get("why") or [])[:3])
-        route = f"\n{it['from']} → {it['to']}" if it.get("from") and it.get("to") else ""
-        text = f"💰 자금 배분 제안: {it['title']}{route}\n\n{it.get('detail', '')}" + (f"\n\n{why}" if why else "")
 
         async def accept() -> str:
             e = (getattr(self, "engines", {}) or {}).get(ac.get("market"))
@@ -607,7 +609,17 @@ class Runner:
                 return f"거절했습니다 (30일 동안 다시 묻지 않음): {it['title']}"
             self.alloc.dismiss(it["key"], 3)
             return f"3일 동안 숨깁니다: {it['title']}"
-        return bool(await tg.propose(text, accept, decline, "거절 (30일)" if ac.get("decline") else "3일 숨기기"))
+        return accept, decline, ("거절 (30일)" if ac.get("decline") else "3일 숨기기")
+
+    async def _propose_tg(self, tg, it: dict) -> bool:
+        """자금 배분 제안 하나를 텔레그램 버튼으로: 수락 = 화면의 수락과 같은 명령, 거절 = 30일 묻지 않음 / 3일 숨김."""
+        why = "\n".join(f"• {w}" for w in (it.get("why") or [])[:3])
+        route = f"\n{it['from']} → {it['to']}" if it.get("from") and it.get("to") else ""
+        text = f"💰 자금 배분 제안: {it['title']}{route}\n\n{it.get('detail', '')}" + (f"\n\n{why}" if why else "")
+        if getattr(tg, "resolver", None) is None:
+            tg.resolver = self._tg_resolve
+        accept, decline, dl = self._tg_actions(it)
+        return bool(await tg.propose(text, accept, decline, dl, key=it["key"]))
 
     def auto_all(self) -> dict:
         """운용 금액 모두 자동 (12-09 요청):
@@ -1187,7 +1199,7 @@ class Runner:
         from notify.telegram_control import TelegramControl
         sec = next(iter(self.settings_by_market.values())).secrets
         tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
-        tg.on_ask = self._tg_ask
+        tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
         if tg.enabled and mode in ("paper", "live"):
             tg.start()
             await tg.reply(f"단타봇이 {MODE_KO[mode]} 모드로 시작됐습니다. /help 로 원격 명령을 볼 수 있습니다.\n"
@@ -1523,7 +1535,7 @@ class Runner:
             await self._tg.stop()
             from notify.telegram_control import TelegramControl
             self._tg = TelegramControl(token, chat, self.engines)
-            self._tg.on_ask = self._tg_ask
+            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve
             if self.settings.mode in ("paper", "live"):
                 self._tg.start()
         logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))

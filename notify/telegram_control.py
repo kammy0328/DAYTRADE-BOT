@@ -41,6 +41,7 @@ class TelegramControl:
         self.enabled = bool(token and self.chat_id)
         # 제안 수락·거절 버튼: id → {"accept": async () -> str, "decline": async () -> str, "until": 만료, "armed": 확인 대기}
         self._props: dict[str, dict] = {}
+        self.resolver = None          # key -> (accept, decline, decline_label) | None: 재시작 뒤 눌린 버튼도 지금 제안으로 실행
 
     # ------------------------------------------------------------------ 수명
     def start(self) -> None:
@@ -115,11 +116,13 @@ class TelegramControl:
         return {"inline_keyboard": [[{"text": "수락", "callback_data": f"a:{pid}"},
                                      {"text": decline_label, "callback_data": f"d:{pid}"}]]}
 
-    async def propose(self, text: str, accept, decline, decline_label: str = "거절", ttl_s: float = 86400) -> str | None:
-        """수락·거절 버튼이 붙은 제안. accept/decline 은 결과 문구를 돌려주는 async 함수. 수락은 한 번 더 눌러야 실행."""
+    async def propose(self, text: str, accept, decline, decline_label: str = "거절", ttl_s: float = 86400,
+                      key: str | None = None) -> str | None:
+        """수락·거절 버튼이 붙은 제안. accept/decline 은 결과 문구를 돌려주는 async 함수. 수락은 한 번 더 눌러야 실행.
+        key 를 주면 버튼에 담아, 프로그램을 다시 켠 뒤 눌러도 resolver 로 지금 제안을 찾아 실행한다."""
         if not self.enabled:
             return None
-        pid = uuid.uuid4().hex[:10]
+        pid = (f"k{key}"[:50] if key else uuid.uuid4().hex[:10])
         now = time.monotonic()
         self._props = {k: v for k, v in self._props.items() if v["until"] > now}
         self._props[pid] = {"accept": accept, "decline": decline, "until": now + ttl_s, "armed": 0.0, "dl": decline_label}
@@ -154,6 +157,11 @@ class TelegramControl:
         kind, _, pid = str(cq.get("data") or "").partition(":")
         p = self._props.get(pid)
         now = time.monotonic()
+        if p is None and pid.startswith("k") and self.resolver is not None:
+            got = self.resolver(pid[1:])                 # 다시 켠 뒤: 아직 남아 있는 제안이면 이어서
+            if got:
+                acc, dec, dl = got
+                p = self._props[pid] = {"accept": acc, "decline": dec, "until": now + 86400, "armed": 0.0, "dl": dl}
         if p is None or p["until"] < now:
             await self._answer(cq, "지난 제안입니다. 프로그램 대시보드에서 확인하세요")
             await self._set_kb(cq, None)
