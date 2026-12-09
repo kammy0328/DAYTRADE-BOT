@@ -105,6 +105,13 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             "b2s_runner": {**_B2S, "risk.first_tp_sell_ratio": 0.3},           # 1차 목표에서 30% 만 팔고 나머지는 추세
             "b2s_am": {**_B2S, "strategy.trading_windows": [["09:05", "11:30"]] if market == "KR" else [["09:35", "12:00"]]},
             "b2s_pos3": {**_B2S, "risk.max_positions": 3, "risk.max_weight": 0.3},
+            # 12-09 '아직 안 해 본 매매법': 코드에는 있지만 겨뤄 본 적 없는 방식들 (모두 지금 1등 위에)
+            "b2s_both": {**_B2S, "strategy.mode": "both"},                     # 고점 돌파 + VWAP 회복 매수 둘 다
+            "b2s_reclaim": {**_B2S, "strategy.mode": "vwap_reclaim"},           # VWAP 아래로 눌렸다 다시 올라설 때만
+            "b2s_lb10": {**_B2S, "strategy.breakout_lookback": 10},            # 직전 10봉 고점 돌파 (지금 5봉)
+            "b2s_lb3": {**_B2S, "strategy.breakout_lookback": 3},              # 직전 3봉 고점 돌파
+            "b2s_ext2": {**_B2S, "strategy.max_vwap_extension": 0.02},         # VWAP +2% 넘으면 안 삼 (지금 +3%)
+            "b2s_pm": {**_B2S, "strategy.trading_windows": [["13:00", "15:00"]] if market == "KR" else [["13:00", "15:30"]]},
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
             "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%

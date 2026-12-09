@@ -32,6 +32,7 @@ SWITCH_MARGIN = 0.01
 # 교체 신뢰도: 날짜를 다시 뽑아(부트스트랩) 기본보다 나을 확률. 몇 날 우연히 이긴 후보로 바꾸지 않게
 CONF_MIN = 0.80
 CONF_MIN_DAYS = 8          # 기본과 결과가 다른 날이 이보다 적으면 판단하지 않는다
+RECENT_DAYS = 10       # 기간 조정: 전체(최대 60일)·앞뒤 절반에 더해 최근 10거래일에서도 기본보다 못하지 않아야 교체
 BROKEN = -0.03         # 기본 전략이 이 이하 + 모든 후보 손실 → 관망
 KEEP_DAYS = 40
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
@@ -59,6 +60,12 @@ LABELS = {
     "b2s_runner": "거래량 2배 + 단계별 청산 · 1차 30%만 팔고 길게",
     "b2s_am": "거래량 2배 + 단계별 청산 · 오전만",
     "b2s_pos3": "거래량 2배 + 단계별 청산 · 3종목까지",
+    "b2s_both": "거래량 2배 + 단계별 청산 · 돌파 + VWAP 회복",
+    "b2s_reclaim": "거래량 2배 + 단계별 청산 · VWAP 회복만",
+    "b2s_lb10": "거래량 2배 + 단계별 청산 · 10봉 고점 돌파",
+    "b2s_lb3": "거래량 2배 + 단계별 청산 · 3봉 고점 돌파",
+    "b2s_ext2": "거래량 2배 + 단계별 청산 · VWAP +2% 까지만",
+    "b2s_pm": "거래량 2배 + 단계별 청산 · 오후만",
     "inv_vwap": "기본 · 인버스는 VWAP 근처로 눌릴 때만",
     "rvol2_staged_inv_vwap": "거래량 2배 + 단계별 청산 · 인버스는 눌릴 때만",
     "inv_off": "기본 · 하락장 인버스 안 씀",
@@ -477,8 +484,13 @@ class AutoTuner:
                 row = mat.get(k, {})
                 return sum(row.get(d, 0.0) for d in keys[:h]), sum(row.get(d, 0.0) for d in keys[h:])
             b1, b2 = halves(DEFAULT)
+            recent = keys[-RECENT_DAYS:]
+
+            def rsum(k: str) -> float:
+                return sum(mat.get(k, {}).get(d, 0.0) for d in recent)
             rivals = {k: v for k, v in sums.items() if k != DEFAULT and v > 0 and v >= base + SWITCH_MARGIN
                       and halves(k)[0] >= b1 and halves(k)[1] >= b2
+                      and rsum(k) >= rsum(DEFAULT) - 1e-12               # 12-09: 최근 10거래일에도 기본보다 못하지 않을 것
                       and all(d in mat.get(k, {}) for d in keys)}        # 같은 날들로 계산된 후보끼리만 비교
             conf = {k: self.confidence(mat, k, keys) for k in rivals}
             weak = {k for k, (c, nd) in conf.items() if c < CONF_MIN or nd < CONF_MIN_DAYS}

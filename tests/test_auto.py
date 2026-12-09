@@ -130,3 +130,18 @@ def test_decide_waits_when_pick_itself_is_not_reliable(data_dir):
     steady = [0.002 if i % 4 else -0.001 for i in range(28)]
     res = t.decide({DEFAULT: dict(zip(keys, steady))})
     assert res["trade"] is True and res["pick"] == DEFAULT
+
+
+def test_switch_needs_recent_10_days_too(data_dir):
+    """기간 조정: 전체·앞뒤 절반은 나아도 최근 10거래일에 기본보다 못하면 바꾸지 않는다."""
+    from backtest.auto_tune import DEFAULT, AutoTuner
+    from config.settings import load_settings
+    t = AutoTuner(load_settings("paper", market="KR"))
+    keys = [f"2026-11-{d:02d}" for d in range(1, 31)]
+    base = [0.002] * 30
+    faded = [0.006] * 20 + [0.001] * 10              # 전체 +13% (기본 +6%), 앞 절반·뒤 절반 모두 앞섬, 최근 10일만 뒤짐
+    res = t.decide({DEFAULT: dict(zip(keys, base)), "rvol2": dict(zip(keys, faded))})
+    assert res["pick"] == DEFAULT
+    steady = [0.006] * 20 + [0.003] * 10
+    res = t.decide({DEFAULT: dict(zip(keys, base)), "rvol2": dict(zip(keys, steady))})
+    assert res["pick"] == "rvol2"
