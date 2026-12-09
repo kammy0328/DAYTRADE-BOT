@@ -47,3 +47,23 @@ async def test_advice_without_claude_or_bad_answer(tmp_path):
     assert not (await adv.run(None, force=True))["ok"]
     r = await adv.run(FakeClaude("아무 말"), force=True)
     assert not r["ok"] and adv.st["last"] is None
+
+
+def test_advisor_speaks_only_about_real_money():
+    """12-09: 자산배분 판단에서 가상 매매 이야기는 빼고, 실제 돈 바구니만 남긴다."""
+    from types import SimpleNamespace
+    from execution.advisor import Advisor, live_buckets, strip_paper
+    eng = {"KR": SimpleNamespace(mode="live"), "US": SimpleNamespace(mode="paper")}
+    pen = SimpleNamespace(view=lambda m: {"mode": "paper"})
+    assert live_buckets(eng, pen, None) == ["국내 단타", "장기 모으기", "현금"]
+    res = {"summary": "국내 단타만 실제로 굴립니다. 코인과 동전주는 가상 매매라 0%입니다. 현금을 넉넉히 둡니다.",
+           "targets": [{"bucket": "국내 단타", "pct": 30, "why": "꾸준합니다."},
+                       {"bucket": "동전주", "pct": 0, "why": "가상 매매입니다."},
+                       {"bucket": "현금", "pct": 70, "why": "시장이 약합니다. 검증 전 전략이 많습니다."}],
+           "moves": [], "watch": ["동전주가 실거래로 바뀌면 다시 봅니다.", "시장 필터가 풀리는지 봅니다."]}
+    out = Advisor._clean(res, {}, ["국내 단타", "장기 모으기", "현금"])
+    assert out["summary"] == "국내 단타만 실제로 굴립니다. 현금을 넉넉히 둡니다."
+    assert [t["bucket"] for t in out["targets"]] == ["국내 단타", "현금"]
+    assert out["targets"][1]["why"] == "시장이 약합니다."
+    assert out["watch"] == ["시장 필터가 풀리는지 봅니다."]
+    assert strip_paper("페이퍼로만 돕니다.") == ""

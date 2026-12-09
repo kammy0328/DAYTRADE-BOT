@@ -485,6 +485,11 @@ class Engine:
         if (self.tuner is None or self.shadow or self.mode not in ("paper", "live") or self._stopping
                 or not getattr(self.s, "explore", True)):
             return False
+        try:
+            if self.tuner.needs_today():               # 오늘 성적 칸이 먼저
+                return False
+        except Exception:  # noqa: BLE001
+            pass
         return not self._explore_stop()
 
     def _explore_stop(self) -> bool:
@@ -1819,6 +1824,16 @@ class Engine:
         if (self.tuner is not None and not self._is_market_hours() and self.phase in (Phase.CLOSED, Phase.AFTER)
                 and self.clock.monotonic() > self._tune_check_at):
             self._tune_check_at = self.clock.monotonic() + 600
+            today = self.day.isoformat()
+            if (not self._tune_wait and getattr(self, "_fill_day", None) != today and self.phase == Phase.AFTER
+                    and not (self._tune_task and not self._tune_task.done())):
+                try:
+                    need = self.tuner.needs_today()
+                except Exception:  # noqa: BLE001
+                    need = False
+                if need:
+                    self._fill_day = today             # 오늘 장이 끝났는데 성적표에 오늘이 없음 → 한 번만 채움
+                    self._tune_wait = "오늘 성적 채우기"
             if (self._tune_wait or self._active_stale()) and not self.others_busy():
                 why, self._tune_wait = self._tune_wait or "시작", ""
                 self._maybe_start_tune(why)

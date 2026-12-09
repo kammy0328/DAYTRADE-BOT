@@ -708,7 +708,7 @@ async def session(tuner, should_stop, replay=None) -> str:
         return False
 
     if stop_now():
-        return body.get("status", "")
+        return ""                              # 아무것도 안 함 (예전 상태 문구를 다시 로그에 남기지 않게)
     from backtest.walkforward import candidates
     known = {canon(market, ov)[0] for ov in candidates(market).values()}
     aname, _aov = anchor(market)
@@ -723,7 +723,7 @@ async def session(tuner, should_stop, replay=None) -> str:
         await lock.acquire()
         got = True
         if stop_now():                         # 잠금을 기다리는 동안 본 계산 요청·장 시작이 생겼으면 시세 묶음도 만들지 않음
-            return body.get("status", "")
+            return ""
         tuner.status = "조합 탐색: 시세 묶음 준비 중"
         ds = await tuner._dataset(len(keys) + 2, include_today=tuner.session_done())
         dsd = {d.isoformat(): d for d in ds.days()}
@@ -799,8 +799,9 @@ async def session(tuner, should_stop, replay=None) -> str:
             if set(body.get("promoted", {})) - before:
                 inject(tuner)                       # 본 성적표에 바로 넣어 내일부터는 새 날짜만 계산
             n += 1
-        if n:
-            body["status"] = f"조합 탐색: 이번에 {n}개 시험 (오늘 {done_today(market, body)}개 · 모두 {len(body['combos'])}개)"
+        if not n:
+            return ""
+        body["status"] = f"조합 탐색: 이번에 {n}개 시험 (오늘 {done_today(market, body)}개 · 모두 {len(body['combos'])}개)"
         return body["status"]
     finally:
         del ds

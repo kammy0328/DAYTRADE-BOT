@@ -23,8 +23,9 @@ SYSTEM = """너는 한 사람의 자동매매 프로그램 안에서 '자산 배
 입력: 계좌별 잔고(토스 국내 원화·미국 달러·보유 주식, 업비트 원화·코인, 사용자가 적은 보유 현금), 전략별 실제·가상 성적,
 각 전략의 검증 상태(리플레이·워크포워드 백테스트), 지금 시장(지수 등락·시장 필터·환율과 추세·김프·코인 30일 흐름).
 할 일:
-1. 총자산 기준으로 바구니별 목표 비중(%)을 정한다. 바구니: 국내 단타, 미국 단타, 동전주, 코인 현물, 김프 헤지, 장기 모으기, 현금.
-   - 검증되지 않았거나 가상 매매만 하는 전략(예: 코인 선물, 검증 전 동전주)에는 실제 돈 비중을 주지 않는다 (0%).
+1. 총자산 기준으로 바구니별 목표 비중(%)을 정한다. 바구니는 입력의 '바구니' 목록에 있는 것만 쓴다 (실제 돈으로 도는 것만).
+   - 시험 중인 전략(가상으로 도는 것)은 프로그램이 알아서 검증하고 실거래로 올리므로 입력에 없다. 그런 전략이나
+     '가상', '페이퍼', '모의', '검증 전' 같은 말은 요약·이유·지켜볼 것 어디에도 쓰지 않는다.
    - 현금은 최소 10% 남긴다. 한 전략이 최근 손실이 크면 줄이고, 꾸준하면 조금 늘리되 한 번에 크게 바꾸지 않는다.
    - 시장 상황(예: 지수 급락·환율 급등·김프 과열)이 비중에 어떻게 반영됐는지 이유에 적는다.
 2. 계좌 사이에 돈을 옮겨야 목표에 가까워지면 옮길 것을 적는다 (from → to, 원화 금액, 이유, 급한 정도).
@@ -55,9 +56,41 @@ SCHEMA = {
 }
 
 
+# 12-09: 자산배분 판단은 실제 돈만 다룬다. 가상 매매(페이퍼·검증 중 전략)는 프로그램이 알아서 시험·승격하므로 말하지 않는다
+_PAPER_WORDS = ("가상", "페이퍼", "paper", "모의", "검증 전", "검증되지", "검증을 넘", "실거래로 바뀌", "실거래 전환")
+
+
+def strip_paper(text: str) -> str:
+    """가상 매매 이야기가 든 문장만 뺀다."""
+    import re
+    parts = re.split(r"(?<=[.!?。])\s+", str(text or "").strip())
+    keep = [x for x in parts if x and not any(w in x.lower() for w in _PAPER_WORDS)]
+    return " ".join(keep).strip()
+
+
 def _now_kst() -> datetime:
     return datetime.now(KST)
 
+
+
+def live_buckets(engines: dict, penny=None, hub=None) -> list[str]:
+    """실제 돈으로 도는 바구니만. 가상으로 시험 중인 것은 실거래로 올라가면 저절로 들어온다."""
+    out = []
+    for m, b in (("KR", "국내 단타"), ("US", "미국 단타")):
+        e = engines.get(m)
+        if e is not None and getattr(e, "mode", "") == "live":
+            out.append(b)
+    try:
+        if penny is not None and any((penny.view(m) or {}).get("mode") == "live" for m in ("KR", "US")):
+            out.append("동전주")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if hub is not None and any(x.get("mode") == "live" for x in hub.spot.view()["coins"].values()):
+            out.append("코인 현물")
+    except Exception:  # noqa: BLE001
+        pass
+    return out + ["장기 모으기", "현금"]
 
 class Advisor:
     def __init__(self, data_dir: Path, runner):
@@ -132,10 +165,9 @@ class Advisor:
             ui = getattr(r, "ui", None)
             ov = build_overview(ui._all_engines() if ui is not None else engines, getattr(r, "coin", None), [],
                                 lanes=(hub.spot, hub.fut) if hub is not None else None)
-            out["전략별 성적"] = [{"전략": x["label"], "실제/가상": "실제" if x.get("kind") == "live" else "가상",
-                                "오늘": round(x.get("today") or 0), "누적": round(x.get("cum") or 0), "거래": x.get("trades"),
-                                "이긴 거래": x.get("wins"), "운용 금액": round(x.get("capital") or 0)}
-                               for x in ov["rows"]]
+            out["전략별 성적"] = [{"전략": x["label"], "오늘": round(x.get("today") or 0), "누적": round(x.get("cum") or 0),
+                                "거래": x.get("trades"), "이긴 거래": x.get("wins"), "운용 금액": round(x.get("capital") or 0)}
+                               for x in ov["rows"] if x.get("kind") == "live"]      # 실제 돈으로 도는 것만
         except Exception as e:  # noqa: BLE001
             out["전략별 성적"] = f"읽지 못함 {e!r}"[:80]
         # 검증 상태 · 시장
@@ -144,40 +176,33 @@ class Advisor:
             try:
                 reg = e.regime.to_dict()
                 mk[m] = {"장 상태": e.phase.label, "지수": [{k: c.get(k) for k in ("name", "chg")} for c in (reg.get("cards") or [])],
-                         "시장 필터 잠금": reg.get("locked"), "이유": reg.get("reason"), "오늘 전략": e.auto_label(),
-                         "자동 판단": getattr(e.tuner, "status", "") if e.tuner is not None else ""}
+                         "시장 필터 잠금": reg.get("locked"), "이유": reg.get("reason")}
+                if getattr(e, "mode", "") == "live":
+                    mk[m]["오늘 전략"] = e.auto_label()
             except Exception:  # noqa: BLE001
                 continue
         out["시장"] = mk
         pl = getattr(r, "penny", None)
-        if pl is not None:
-            out["동전주 탭"] = {m: {k: (pl.view(m) or {}).get(k) for k in ("mode", "proven", "why", "capital")} for m in ("KR", "US")}
-        if hub is not None:
+        buckets = live_buckets(engines, pl, hub)
+        out["바구니"] = buckets
+        if "동전주" in buckets:
+            out["동전주"] = {m: {k: (pl.view(m) or {}).get(k) for k in ("capital",)} for m in ("KR", "US")
+                          if (pl.view(m) or {}).get("mode") == "live"}
+        if "코인 현물" in buckets:
             lanes = {}
-            for ln in (hub.spot, hub.fut):
-                try:
-                    v = ln.view()
-                except Exception:  # noqa: BLE001
-                    continue
-                lanes[v["label"]] = {c: {"모드": x["mode"], "전략": x["label"], "검증(워크포워드)": x["eligible"],
-                                         "누적": round(x["total"]["net_krw"]), "지금가": x["price"]} for c, x in v["coins"].items()}
+            try:
+                v = hub.spot.view()
+                lanes = {c: {"전략": x["label"], "누적": round(x["total"]["net_krw"]), "지금가": x["price"]}
+                         for c, x in v["coins"].items() if x.get("mode") == "live"}
+            except Exception:  # noqa: BLE001
+                pass
             if getattr(hub, "trend30", None):
                 lanes["코인 30일 흐름(%)"] = {c: round(ch * 100, 1) for c, ch in hub.trend30.items()}
             if getattr(hub, "trend_cl", None):
                 import time as _time
                 # 연구(research/crypto/README 6절): 200일선 아래에선 매수 거래 평균이 0 근처, 위에선 뚜렷이 플러스
                 lanes["코인 장기 추세"] = {c: hub.trend_ok(c, _time.time())[1] for c in hub.trend_cl}
-            out["코인 탭"] = lanes
-        k = getattr(r, "coin", None)
-        if k is not None:
-            try:
-                sn = k.snapshot()
-                out["김프"] = {"지금(%)": round(((sn.get("quote") or {}).get("k") or 0) * 100, 2),
-                              "평균(%)": round(((sn.get("stats") or {}).get("mean") or 0) * 100, 2),
-                              "들어가는 기준(%)": round(((sn.get("stats") or {}).get("in_at") or 0) * 100, 2),
-                              "보유": bool(sn.get("pos")), "누적": round(((sn.get("total") or {}).get("net_krw")) or 0)}
-            except Exception:  # noqa: BLE001
-                pass
+            out["코인 현물"] = lanes
         if sv is not None:
             v = sv.view()
             out["장기 모으기"] = {"켜짐": v["on"], "매 거래일 금액": v["amount"], "넣은 돈": round(v["invested"]),
@@ -209,7 +234,7 @@ class Advisor:
                 self.st["at"] = time.time() - EVERY_S + 1800     # 30분 뒤 다시
                 self._save()
                 return {"ok": False, "msg": self.error}
-            res = self._clean(res, facts)
+            res = self._clean(res, facts, facts.get("바구니"))
             self.st["last"] = {**res, "at": time.time(), "total": facts.get("총자산(원)")}
             self.st["at"] = time.time()
             self.error = ""
@@ -219,16 +244,18 @@ class Advisor:
             self.running = False
 
     @staticmethod
-    def _clean(res: dict, facts: dict) -> dict:
-        """형식 맞추기: 바구니 이름 · 비중 합 100 · 이동 금액은 1만원 단위 양수."""
+    def _clean(res: dict, facts: dict, buckets: list | None = None) -> dict:
+        """형식 맞추기: 바구니 이름 · 비중 합 100 · 이동 금액은 1만원 단위 양수. 실제 돈 바구니만, 가상 매매 이야기는 뺌."""
         tg = []
         for t in res.get("targets") or []:
             try:
                 b, p = str(t.get("bucket") or "").strip(), float(t.get("pct") or 0)
             except (TypeError, ValueError):
                 continue
+            if buckets and b not in buckets:
+                continue
             if b and p >= 0:
-                tg.append({"bucket": b, "pct": p, "why": str(t.get("why") or "")[:120]})
+                tg.append({"bucket": b, "pct": p, "why": strip_paper(str(t.get("why") or ""))[:120]})
         tot = sum(t["pct"] for t in tg) or 1.0
         for t in tg:
             t["pct"] = round(t["pct"] / tot * 100, 1)
@@ -241,9 +268,10 @@ class Advisor:
             if krw <= 0 or not m.get("from") or not m.get("to"):
                 continue
             mv.append({"from": str(m["from"])[:30], "to": str(m["to"])[:30], "krw": krw,
-                       "urgency": str(m.get("urgency") or "여유 있을 때")[:12], "why": str(m.get("why") or "")[:140]})
-        return {"summary": str(res.get("summary") or "")[:400], "targets": tg, "moves": mv,
-                "watch": [str(w)[:120] for w in (res.get("watch") or [])][:4]}
+                       "urgency": str(m.get("urgency") or "여유 있을 때")[:12], "why": strip_paper(str(m.get("why") or ""))[:140]})
+        watch = [strip_paper(str(w))[:120] for w in (res.get("watch") or [])]
+        return {"summary": strip_paper(str(res.get("summary") or ""))[:400], "targets": tg, "moves": mv,
+                "watch": [w for w in watch if w][:4]}
 
     def _new_alerts(self, res: dict) -> list[str]:
         """옮길 돈 알림: 같은 방향은 하루 한 번. '여유 있을 때'는 화면에만."""
@@ -263,5 +291,11 @@ class Advisor:
         return out
 
     def view(self) -> dict:
-        return {"cash": self.st["cash"], "cash_note": self.st["cash_note"], "last": self.st.get("last"),
+        last = self.st.get("last")
+        if isinstance(last, dict):                 # 예전 판단(가상 매매 이야기 포함)도 화면에선 같은 기준으로
+            tg = [{**t, "why": strip_paper(t.get("why", ""))} for t in last.get("targets") or []
+                  if not (float(t.get("pct") or 0) == 0 and t.get("bucket") not in ("현금", "장기 모으기"))]
+            last = {**last, "summary": strip_paper(last.get("summary", "")), "targets": tg,
+                    "watch": [w for w in (strip_paper(x) for x in last.get("watch") or []) if w]}
+        return {"cash": self.st["cash"], "cash_note": self.st["cash_note"], "last": last,
                 "running": self.running, "error": self.error, "next_in": max(0, EVERY_S - (time.time() - float(self.st.get("at") or 0)))}

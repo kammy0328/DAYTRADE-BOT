@@ -201,19 +201,7 @@ class Allocator:
                             "detail": f"{ed['slow']}. 회복될 때까지 이 시장 운용 금액은 늘리지 않습니다.",
                             "why": [f"최근 {ed['recent']}건 손익비 {ed['pf20']}"], "action": None})
 
-        # 5. 코인 페이퍼 (정보만)
-        trades = net = 0.0
-        for c in [coin, *futs]:
-            if c is None:
-                continue
-            tt = c.snapshot().get("total") or {}
-            trades += tt.get("n", 0)
-            net += tt.get("net_krw", 0.0)
-        if trades >= 5 and net > 0:
-            out.append({"key": "coin_info", "level": "info", "from": "", "to": "",
-                        "title": f"코인 페이퍼 누적 +{_man(net)} ({int(trades)}건)",
-                        "detail": "코인은 아직 가상 매매만 합니다. 실거래가 연결되기 전까지는 자금을 옮길 대상이 아닙니다.",
-                        "why": [], "action": None})
+        # (12-09) 코인 페이퍼 안내는 뺌: 가상 매매는 프로그램이 알아서 시험·승격하고 자산배분에선 말하지 않는다
 
         now = time.time()
         dm = self.state["dismissed"]
@@ -278,7 +266,7 @@ class Allocator:
         elif rest > 0:
             why.append(f"바닥을 채우고 남는 {_man(rest)} 중 절반만 단타로 키우고 나머지는 장기 모으기 몫")
         if us_on and us_t == 0:
-            why.append(f"미국은 ${US_MIN:,}부터 두 종목에 나눠 살 수 있어, 그 전에는 국내를 먼저 채웁니다 (미국 페이퍼 권장)")
+            why.append(f"미국은 ${US_MIN:,}부터 두 종목에 나눠 살 수 있어, 그 전에는 국내를 먼저 채웁니다")
         need_us = max(0.0, us_t - us_av * fx)            # 미국 목표를 채우려면 국내 현금에서 환전할 몫
         kr_room = max(0.0, kr_av - need_us)
         if kr_t > kr_room:

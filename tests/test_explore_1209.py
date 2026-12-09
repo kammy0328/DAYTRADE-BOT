@@ -424,3 +424,16 @@ def test_engine_explore_stop_conditions():
     e.others_busy = lambda: False
     e.s.explore = False
     assert e._explore_stop()                               # 사용자가 끔
+
+
+def test_needs_today_after_close_only(data_dir, monkeypatch):
+    t = at.AutoTuner(cs.Settings())
+    today = datetime.now(cs.Settings().profile.tz).date()
+    prev = (today - timedelta(days=1)).isoformat()
+    t.save({"mom_base": {prev: 0.0}})
+    monkeypatch.setattr(t, "session_done", lambda: False)
+    assert not t.needs_today()                                  # 장 끝나기 전엔 채우지 않음
+    monkeypatch.setattr(t, "session_done", lambda: True)
+    assert t.needs_today() == (today.weekday() < 5)             # 평일 마감 뒤 오늘 칸이 없으면 채움
+    t.save({"mom_base": {prev: 0.0, today.isoformat(): 0.001}})
+    assert not t.needs_today()

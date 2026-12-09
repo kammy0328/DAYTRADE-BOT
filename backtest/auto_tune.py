@@ -16,7 +16,7 @@ import json
 import logging
 import math
 import random
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 from backtest.walkforward import candidates, make_settings, write_active
 from config.settings import DATA_DIR
@@ -343,7 +343,18 @@ class AutoTuner:
             close = self.s.t("market_close")
         except Exception:  # noqa: BLE001
             return True
-        return now >= datetime.combine(now.date(), close, tzinfo=tz) + timedelta(minutes=10)
+        # 장 마감 시각부터 (마감 직후 자동 판단이 바로 오늘을 넣게. 10분 여유를 두니 15:30 계산이 늘 오늘을 빼먹었다)
+        return now >= datetime.combine(now.date(), close, tzinfo=tz)
+
+    def needs_today(self) -> bool:
+        """장이 끝난 평일인데 성적표에 오늘 칸이 없나 (마감 전에 돈 계산이 오늘을 뺐을 때 한 번 더 채우려고)."""
+        if not self.session_done():
+            return False
+        today = datetime.now(self.s.profile.tz).date()
+        if today.weekday() >= 5:
+            return False
+        mat = self.load()
+        return bool(mat) and not any(today.isoformat() in row for row in mat.values())
 
     # ------------------------------------------------------------------ 체결 보정
     @property
