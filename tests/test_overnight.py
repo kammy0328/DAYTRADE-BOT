@@ -144,3 +144,20 @@ def test_live_paper_fills_whole_order_when_price_trades_through_limit():
         pb.orders[oid].fresh = False
         pb.on_market_tick(Tick(symbol="SH", price=34.25, volume=2, ts=clock.now()))
         assert pb.holdings["SH"].qty == want
+
+
+def test_kosdaq_sleeve_is_separate(tmp_path):
+    e = Eng(datetime(2026, 12, 10, 15, 22), "CLOSING_AUCTION")
+    a = _sleeve(tmp_path, e)
+    r = a.r
+    b = O.OvernightSleeve(r, tmp_path, **O.KQ)
+    b.closes = [70_000.0] * 160
+
+    async def no_refresh(main, force=False):
+        return None
+    b.refresh = no_refresh
+    asyncio.run(a.tick())
+    asyncio.run(b.tick())
+    assert (tmp_path / "overnight.json").exists() and (tmp_path / "overnight_kq.json").exists()
+    assert a.st["trades"][-1][2] == "069500" and b.st["trades"][-1][2] == "229200"
+    assert b.st["share"] == 0.15 and b.view()["name"] == "KODEX 코스닥150"

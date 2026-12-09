@@ -1641,18 +1641,19 @@
     }
     TRD.data = d;
     ["KR", "US"].forEach((m) => renderTrend(m, d[m]));
-    if (d.ON) renderOvernight(d.ON);
+    if (d.ON) renderOvernight(d.ON, "ON");
+    if (d.ONQ) renderOvernight(d.ONQ, "ONQ");
   }
-  function renderOvernight(v) {
-    const box = $("#trON");
+  function renderOvernight(v, id) {
+    const box = $(`#tr${id}`);
     const key = JSON.stringify(v);
-    if (TRD.key.ON === key) return;
-    TRD.key.ON = key;
+    if (TRD.key[id] === key) return;
+    TRD.key[id] = key;
     const live = v.mode === "live";
     const won = (x) => Math.round(x || 0).toLocaleString("ko-KR") + "원";
     const ret = v.paper_start ? v.paper_value / v.paper_start - 1 : 0;
-    const head = `<div class="tr-head"><h2>밤사이 보유</h2><span class="sv-badge${live ? " on" : ""}">${live ? "실거래" : "가상"}</span>`
-      + `<button type="button" class="ver" data-tr-share="ON">몫 ${Math.round((v.share || 0) * 100)}%</button></div>`;
+    const head = `<div class="tr-head"><h2>밤사이 보유 · ${escapeHtml(v.name)}</h2><span class="sv-badge${live ? " on" : ""}">${live ? "실거래" : "가상"}</span>`
+      + `<button type="button" class="ver" data-tr-share="${id}">몫 ${Math.round((v.share || 0) * 100)}%</button></div>`;
     const top = live
       ? `<div class="tr-v">${won(v.live_pnl)}<small>실거래 누적 손익</small></div>`
       : `<div class="tr-v">${won(v.paper_value)}<small class="${cls(ret)}">${v.paper_start ? pct(ret) : ""}</small></div>`;
@@ -1703,7 +1704,7 @@
     if (!b) return;
     const m = b.dataset.trShare;
     const cur = Math.round((((TRD.data || {})[m] || {}).share || 0.1) * 100);
-    const what = m === "ON" ? "밤사이 보유에 총자산의 몇 %를 쓸까요? (5~90, 낮에는 단타가 같은 돈을 씁니다)"
+    const what = m.startsWith("ON") ? `밤사이 보유(${(((TRD.data || {})[m]) || {}).name || ""})에 총자산의 몇 %를 쓸까요? (5~90, 낮에는 단타가 같은 돈을 씁니다)`
       : `${m === "KR" ? "국내" : "미국"} 중기 추세에 총자산의 몇 %를 쓸까요? (2~50)`;
     const v = prompt(what, String(cur));
     if (v == null) return;

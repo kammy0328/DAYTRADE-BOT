@@ -467,11 +467,16 @@ class UIServer:
             d = {m: tr.view(m) for m in ("KR", "US")}
             if ov is not None:
                 d["ON"] = ov.view()
+            kq = getattr(self, "overnight_kq", None)
+            if kq is not None:
+                d["ONQ"] = kq.view()
             return web.Response(text=_dumps(d), content_type="application/json")
         body = await req.json()
-        if str(body.get("m") or "").upper() == "ON" and ov is not None:
+        key = str(body.get("m") or "").upper()
+        tgt = ov if key == "ON" else getattr(self, "overnight_kq", None) if key == "ONQ" else None
+        if tgt is not None:
             try:
-                return web.json_response(ov.set_share(float(body.get("share"))))
+                return web.json_response(tgt.set_share(float(body.get("share"))))
             except (TypeError, ValueError):
                 return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
         try:

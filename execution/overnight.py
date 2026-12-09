@@ -99,16 +99,23 @@ def above_ma(closes: list[float], last: float, ma: int = MA_DAYS) -> tuple[bool 
 
 
 # ------------------------------------------------------------------ 운영
+# 12-10: 코스닥150 도 같은 밤사이 패턴 (2016~ 밤사이+150일선 연 +7.6% · -21%, 그냥 보유 +0.7% · -58%) → 두 번째 종목.
+# KODEX 200 과 따로 검증·가상 매매를 거친다
+KQ = {"sym": "229200", "name": "KODEX 코스닥150", "ysym": "229200.KS", "file": "overnight_kq.json", "share": 0.15}
+
+
 class OvernightSleeve:
-    def __init__(self, runner, data_dir: Path):
+    def __init__(self, runner, data_dir: Path, sym: str = SYM, name: str = NAME, ysym: str = YSYM,
+                 file: str = "overnight.json", share: float = DEFAULT_SHARE):
         self.r = runner
-        self.path = Path(data_dir) / "overnight.json"
+        self.sym, self.name, self.ysym = sym, name, ysym
+        self.path = Path(data_dir) / file
         try:
             self.st = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.st = {}
         self.st.setdefault("mode", "paper")
-        self.st.setdefault("share", DEFAULT_SHARE)
+        self.st.setdefault("share", share)
         self.st.setdefault("paper", {"cash": 0.0, "start": 0.0, "qty": 0, "entry": 0.0, "entry_day": "", "started": ""})
         self.st.setdefault("live", {"qty": 0, "entry": 0.0, "entry_day": "", "flow": 0.0, "since": "", "pnl": 0.0})
         for k, v in (("valid", {}), ("bad", 0), ("demoted_at", None), ("why", ""), ("note", ""), ("trades", []),
@@ -139,7 +146,7 @@ class OvernightSleeve:
     async def _yahoo(self) -> list[tuple[date, float, float]]:
         import aiohttp
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), headers={"User-Agent": "Mozilla/5.0"}) as ses:
-            async with ses.get(YAHOO_ALL.format(s=YSYM, t=int(time.time()) + 86400)) as r:
+            async with ses.get(YAHOO_ALL.format(s=self.ysym, t=int(time.time()) + 86400)) as r:
                 d = await r.json(content_type=None)
         res = d["chart"]["result"][0]
         off = int(res["meta"].get("gmtoffset") or 0)
@@ -154,7 +161,7 @@ class OvernightSleeve:
         fn = getattr(getattr(main, "md", None), "get_daily_candles", None)
         if fn is None:
             return []
-        rows = await fn(SYM, 120)
+        rows = await fn(self.sym, 120)
         return [(r["t"].date(), float(r["o"]), float(r["c"])) for r in rows or [] if r.get("o") and r.get("c")]
 
     async def refresh(self, main, force: bool = False) -> None:
@@ -189,7 +196,7 @@ class OvernightSleeve:
             if not v.get("short"):
                 self.st["bad"] = 0 if v["ok"] else int(self.st["bad"]) + 1
             if prev != v["ok"] or force:
-                log.info("밤사이 보유 검증: %s", v["why"])
+                log.info("밤사이 보유 %s 검증: %s", self.name, v["why"])
             self._save()
 
     # ---- 점검 (1분마다) ----
@@ -220,7 +227,7 @@ class OvernightSleeve:
         if not pb.get("started"):
             cap = self.budget() or 2_000_000.0
             pb.update(cash=cap, start=cap, qty=0, entry=0.0, entry_day="", started=tk)
-            log.info("밤사이 보유 가상 매매 시작 (%s)", f"{cap:,.0f}")
+            log.info("밤사이 보유 %s 가상 매매 시작 (%s)", self.name, f"{cap:,.0f}")
         self._promote_or_demote(main, tk)
         # 아침: 어제 산 것 팔기 (단일가 08:45~08:58, 안 되면 09:00 직후)
         sell_paper = pb["qty"] and pb["entry_day"] and pb["entry_day"] < tk
@@ -233,7 +240,7 @@ class OvernightSleeve:
                 if p:
                     pb["cash"] = float(pb["cash"]) + pb["qty"] * p * (1 - COST / 2)
                     ret = p / float(pb["entry"]) - 1 - COST
-                    x["trades"] = (x["trades"] + [[tk, "paper", SYM, "SELL", pb["qty"], p, round(ret, 5)]])[-400:]
+                    x["trades"] = (x["trades"] + [[tk, "paper", self.sym, "SELL", pb["qty"], p, round(ret, 5)]])[-400:]
                     x["note"] = f"{tk} 가상: 시가 {p:,.0f}원에 {pb['qty']}주 팜 ({ret * 100:+.2f}%)"
                     pb.update(qty=0, entry=0.0, entry_day="")
         # 저녁: 종가 단일가에 사기 (15:21~15:27)
@@ -247,7 +254,7 @@ class OvernightSleeve:
                     if q > 0:
                         pb["cash"] = float(pb["cash"]) - q * last * (1 + COST / 2)
                         pb.update(qty=q, entry=last, entry_day=tk)
-                        x["trades"] = (x["trades"] + [[tk, "paper", SYM, "BUY", q, last, None]])[-400:]
+                        x["trades"] = (x["trades"] + [[tk, "paper", self.sym, "BUY", q, last, None]])[-400:]
                         x["note"] = f"{tk} 가상: 종가 무렵 {last:,.0f}원에 {q}주 삼 (150일선 {gap * 100:+.1f}%)"
                 elif up is False:
                     x["note"] = f"{tk} 150일 평균 아래 ({gap * 100:+.1f}%) → 오늘 밤은 쉼"
@@ -262,12 +269,12 @@ class OvernightSleeve:
         self._save()
 
     async def _px(self, main, side: str) -> float | None:
-        p = main.last_price(SYM) if hasattr(main, "last_price") else None
+        p = main.last_price(self.sym) if hasattr(main, "last_price") else None
         if p:
             return float(p)
         fn = getattr(getattr(main, "md", None), "get_orderbook", None)
         try:
-            ob = await fn(SYM) if fn else None
+            ob = await fn(self.sym) if fn else None
             v = (ob or {}).get("ask" if side == "BUY" else "bid")
             return float(v) if v else None
         except Exception:  # noqa: BLE001
@@ -296,18 +303,18 @@ class OvernightSleeve:
             x["note"] = f"주문가능 {bp:,.0f}원으로 살 수 없어 오늘 밤은 쉼"
             return
         lb["entry_day"] = tk                       # 실패해도 오늘 다시 시도하지 않음
-        got, px, fees, why = await main.lane_trade(SYM, "BUY", q, ref, "ovn", wait_s=660)
+        got, px, fees, why = await main.lane_trade(self.sym, "BUY", q, ref, "ovn", wait_s=660)
         if got > 0:
             lb.update(qty=got, entry=px)
             lb["flow"] = float(lb.get("flow") or 0) + got * px + fees
             x["fails"] = 0
-            x["trades"] = (x["trades"] + [[tk, "live", SYM, "BUY", got, px, None]])[-400:]
+            x["trades"] = (x["trades"] + [[tk, "live", self.sym, "BUY", got, px, None]])[-400:]
             x["note"] = f"{tk} 종가 단일가 {px:,.0f}원에 {got}주 삼"
-            main.log("info", f"밤사이 보유: {x['note']}", "save")
+            main.log("info", f"밤사이 보유 {self.name}: {x['note']}", "save")
         else:
             x["fails"] = int(x["fails"]) + 1
             x["note"] = f"{tk} 종가 매수 실패: {why}"
-            main.log("warn", f"밤사이 보유: {x['note']}", "save")
+            main.log("warn", f"밤사이 보유 {self.name}: {x['note']}", "save")
 
     async def _sell_live(self, main, tk: str, preopen: bool) -> None:
         x, lb = self.st, self.st["live"]
@@ -315,13 +322,13 @@ class OvernightSleeve:
             real = {h.symbol: int(h.qty) for h in await main.trading.get_holdings(market="KR")}
         except Exception:  # noqa: BLE001
             return
-        q = min(int(lb["qty"]), real.get(SYM, 0))
+        q = min(int(lb["qty"]), real.get(self.sym, 0))
         if q <= 0:
             lb.update(qty=0, entry=0.0, entry_day="")
             x["note"] = f"{tk} 팔 수량이 계좌에 없어 기록만 정리 (직접 판 것으로 봄)"
             return
         ref = await self._px(main, "SELL")
-        got, px, fees, why = await main.lane_trade(SYM, "SELL", q, ref or float(lb["entry"]), "ovn", wait_s=660 if preopen else 30)
+        got, px, fees, why = await main.lane_trade(self.sym, "SELL", q, ref or float(lb["entry"]), "ovn", wait_s=660 if preopen else 30)
         if got <= 0:
             if preopen:
                 x["preopen_ok"] = False                # 장전 단일가 주문을 안 받으면 다음부터 09:00 직후에
@@ -329,19 +336,19 @@ class OvernightSleeve:
             else:
                 x["fails"] = int(x["fails"]) + 1
                 x["note"] = f"{tk} 시가 매도 실패: {why}"
-            main.log("warn", f"밤사이 보유: {x['note']}", "save")
+            main.log("warn", f"밤사이 보유 {self.name}: {x['note']}", "save")
             return
         ret = px / float(lb["entry"]) - 1 if lb["entry"] else 0.0
         lb["flow"] = float(lb.get("flow") or 0) - (got * px - fees)
         lb["pnl"] = float(lb.get("pnl") or 0) + got * (px - float(lb["entry"])) - fees
-        x["trades"] = (x["trades"] + [[tk, "live", SYM, "SELL", got, px, round(ret, 5)]])[-400:]
+        x["trades"] = (x["trades"] + [[tk, "live", self.sym, "SELL", got, px, round(ret, 5)]])[-400:]
         # 체결가가 단일가 기준(가상 기록과 같은 시가)과 얼마나 어긋났나
         pp = [t for t in x["trades"] if t[0] == tk and t[1] == "paper" and t[3] == "SELL"]
         if pp:
             x["slip"] = (x["slip"] + [abs(px / pp[-1][5] - 1)])[-10:]
         lb.update(qty=max(0, int(lb["qty"]) - got), entry=0.0 if got >= q else lb["entry"], entry_day="" if got >= q else lb["entry_day"])
         x["note"] = f"{tk} 시가 {px:,.0f}원에 {got}주 팜 ({ret * 100:+.2f}%)"
-        main.log("info", f"밤사이 보유: {x['note']}", "save")
+        main.log("info", f"밤사이 보유 {self.name}: {x['note']}", "save")
 
     def _promote_or_demote(self, main, tk: str) -> None:
         x = self.st
@@ -368,10 +375,10 @@ class OvernightSleeve:
                 x["live"]["since"] = x["live"].get("since") or tk
                 x["slip"], x["fails"] = [], 0
                 why = "검증 통과 · 가상 5거래일 → 실거래"
-                log.warning("밤사이 보유 실거래로 올림 (몫 %s)", f"{bud:,.0f}")
+                log.warning("밤사이 보유 %s 실거래로 올림 (몫 %s)", self.name, f"{bud:,.0f}")
                 fn = getattr(self.r, "_tg_send", None)
                 if fn is not None:
-                    asyncio.ensure_future(fn("OVN", [f"[단타봇] 밤사이 보유(KODEX 200)를 실거래로 올렸습니다 (몫 {bud:,.0f}원)"]))
+                    asyncio.ensure_future(fn("OVN", [f"[단타봇] 밤사이 보유({self.name})를 실거래로 올렸습니다 (몫 {bud:,.0f}원)"]))
             x["why"] = why
             return
         reason = ""
@@ -388,7 +395,7 @@ class OvernightSleeve:
             x["mode"] = "paper"
             x["demoted_at"] = tk
             x["why"] = f"실거래에서 가상으로 내림: {reason}" + (" (들고 있는 것은 다음 시가에 정리)" if x["live"]["qty"] else "")
-            log.warning("밤사이 보유 %s", x["why"])
+            log.warning("밤사이 보유 %s %s", self.name, x["why"])
         else:
             x["why"] = "실거래 중 · " + (v.get("why") or "")
 
@@ -398,7 +405,7 @@ class OvernightSleeve:
         return {"mode": x["mode"], "share": x["share"], "budget": self.budget(), "why": x["why"], "note": x["note"],
                 "valid": x["valid"], "sig": x["sig"], "paper_value": self.value(), "paper_start": pb.get("start") or 0.0,
                 "paper_qty": pb["qty"], "live_qty": lb["qty"], "live_pnl": lb.get("pnl") or 0.0, "trips": self.round_trips(),
-                "trades": x["trades"][-30:][::-1], "name": NAME, "symbol": SYM}
+                "trades": x["trades"][-30:][::-1], "name": self.name, "symbol": self.sym}
 
     def set_share(self, share: float) -> dict:
         if not 0.05 <= share <= 0.9:
