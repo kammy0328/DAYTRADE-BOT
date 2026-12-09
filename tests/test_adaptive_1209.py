@@ -204,3 +204,15 @@ def test_explore_view_has_progress_and_lookback(data_dir):
     fam = {f["label"]: f for f in pg["fams"]}
     assert fam["눌림 재돌파"]["done"] == 1 and fam["눌림 재돌파"]["total"] > 10
     assert v["lookback"]["lb"] == 20 and v["lookback"]["fwd_n"] == 1 and v["lookback"]["mine"] > v["lookback"]["base"]
+
+
+def test_challenger_never_picks_replay_only_validation_candidate(data_dir):
+    days = _keys(12)
+    mat = {"mom_base": {d: 0.001 for d in days}, "b2s_am_w": {d: 0.0015 for d in days},
+           "u250_b2s": {d: 0.005 for d in days}, "mom_staged": {d: 0.0012 for d in days}}
+    (data_dir / "wf_matrix_kr.json").write_text(json.dumps({"matrix": mat}), encoding="utf-8")
+    (data_dir / "active_params_kr.json").write_text(json.dumps({"pick": "mom_base"}), encoding="utf-8")
+    (data_dir / "challenger_kr.json").write_text(json.dumps({"name": "u250_b2s", "active": "mom_base", "params": {}}),
+                                                 encoding="utf-8")
+    ch = at.challenger("KR")
+    assert ch is not None and not ch["name"].startswith("u250_")

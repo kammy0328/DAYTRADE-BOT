@@ -232,7 +232,8 @@ def challenger(market: str) -> dict | None:
         except (OSError, ValueError):
             return None
         nm = c.get("name")
-        if nm not in cands or nm == act or live_params(cands[nm]) == live_params(cands.get(act, {})):
+        if (nm not in cands or nm == act or live_params(cands[nm]) == live_params(cands.get(act, {}))
+                or "scanner.replay_top" in cands[nm]):
             return None
         return c
     full = lambda row: all(d in row for d in days)                     # noqa: E731
@@ -249,6 +250,8 @@ def challenger(market: str) -> dict | None:
         if name == act or name not in cands or name in CHALLENGER_SKIP or not full(row):
             continue
         if live_params(cands[name]) == act_live:       # 실전에선 지금 전략과 똑같음 (예: 리플레이 종목 250개 검증용)
+            continue
+        if "scanner.replay_top" in cands[name]:        # 12-09 저녁: 검증용(u250_*)은 실전에선 다른 후보와 같은 전략 → 후보 페이퍼 자리에 안 씀
             continue
         v = sum(row.get(d, 0.0) for d in days)
         if v > score:

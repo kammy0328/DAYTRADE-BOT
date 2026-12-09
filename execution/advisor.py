@@ -73,7 +73,7 @@ def _now_kst() -> datetime:
 
 
 
-def live_buckets(engines: dict, penny=None, hub=None) -> list[str]:
+def live_buckets(engines: dict, penny=None, hub=None, trend=None) -> list[str]:
     """실제 돈으로 도는 바구니만. 가상으로 시험 중인 것은 실거래로 올라가면 저절로 들어온다."""
     out = []
     for m, b in (("KR", "국내 단타"), ("US", "미국 단타")):
@@ -83,6 +83,11 @@ def live_buckets(engines: dict, penny=None, hub=None) -> list[str]:
     try:
         if penny is not None and any((penny.view(m) or {}).get("mode") == "live" for m in ("KR", "US")):
             out.append("동전주")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if trend is not None and any(trend.book(m).get("mode") == "live" for m in ("KR", "US")):
+            out.append("중기 추세")
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -183,7 +188,7 @@ class Advisor:
                 continue
         out["시장"] = mk
         pl = getattr(r, "penny", None)
-        buckets = live_buckets(engines, pl, hub)
+        buckets = live_buckets(engines, pl, hub, getattr(self.r, "trend", None))
         out["바구니"] = buckets
         if "동전주" in buckets:
             out["동전주"] = {m: {k: (pl.view(m) or {}).get(k) for k in ("capital",)} for m in ("KR", "US")

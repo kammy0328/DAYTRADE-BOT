@@ -237,7 +237,7 @@ class Allocator:
         usable = max(0.0, total - buffer)
         parts = [f"국내 현금 {_man(kr_bp)}"]
         if kr_stock >= 10_000:
-            sub = [f"{n} {_man(float(ka.get(k) or 0))}" for n, k in (("장기", "stock_saver"), ("직접", "stock_other"), ("단타", "stock_bot"))
+            sub = [f"{n} {_man(float(ka.get(k) or 0))}" for n, k in (("장기", "stock_saver"), ("중기 추세", "stock_trend"), ("직접", "stock_other"), ("단타", "stock_bot"))
                    if float(ka.get(k) or 0) >= 10_000]
             parts.append(f"국내 주식 {_man(kr_stock)}" + (f" ({' · '.join(sub)})" if sub else ""))
         if us_assets_usd >= 1:

@@ -69,6 +69,8 @@ class Engine:
         self.claim_owner = f"{self.variant}:{settings.market}" if self.lane_live else MAIN
         self._claim_grace: dict[str, float] = {}
         self.cash_reserve = lambda: 0.0       # Runner: 메인 단타 실거래는 동전주 실거래 몫(아직 안 쓴 돈)을 빼고 굴린다
+        self.trend_reserve = lambda: 0.0      # Runner: 중기 추세 실거래 몫 중 아직 ETF 로 안 바꾼 돈
+        self.trend_syms: set[str] = set()     # 중기 추세 ETF (보유 구분용)
         self.lane_info = None                 # Runner: 동전주 탭 상태 (화면 표시용)
         self.cand: dict | None = None         # 후보 전략 정보 (variant cand)
         if self.shadow:
@@ -1625,7 +1627,7 @@ class Engine:
             self.log("warn", f"매수가능금액 조회 실패: {e.code}")
             return
         if self.mode == "live":
-            bp = max(0.0, bp - float(self.cash_reserve() or 0.0))     # 동전주 탭 실거래 몫은 남겨 둔다
+            bp = max(0.0, bp - float(self.cash_reserve() or 0.0) - float(self.trend_reserve() or 0.0))   # 동전주·중기 추세 몫은 남겨 둔다
         sec = self.scanner.security_type(sym)
         stop = self.risk.initial_stop(sig, sig.price, sec)
         if sym in self.risk.hold_symbols and sig.stop_hint:
@@ -2453,6 +2455,46 @@ class Engine:
         finally:
             asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
 
+    async def lane_trade(self, sym: str, side: str, qty: int, ref_px: float, tag: str = "trd") -> tuple[int, float, float, str]:
+        """중기 추세 실거래 시장가 1건 (매수·매도). (체결 수량, 평균가, 수수료+세금, 실패 이유).
+        산 수량은 단타 봇이 팔지 않는 보유분(baseline)에 넣고, 판 수량은 뺀다."""
+        if not isinstance(self.trading, TossClient) or self.mode != "live":
+            return 0, 0.0, 0.0, "실거래가 아님"
+        sd = Side.BUY if side == "BUY" else Side.SELL
+        if sym in self.pf.positions or self.om.active_order(sym) is not None:
+            return 0, 0.0, 0.0, "단타가 같은 종목을 거래 중"
+        self.rec.ignore = set(self.rec.ignore) | {sym}
+        try:
+            try:
+                oid = await self.trading.place_order(new_client_id(tag), sym, sd, qty, OrderType.MARKET, None)
+            except BrokerError as e:
+                self.log("warn", f"중기 추세 주문 거부: {sym} {e.code} {e.message}", "save")
+                return 0, 0.0, 0.0, f"주문 거부 {e.code}"
+            u, st = await self._await_order(oid)
+            got = int(getattr(u, "filled_qty", 0) or 0) if u else 0
+            if st != OrderState.FILLED:
+                try:
+                    await self.trading.cancel_order(oid)
+                except BrokerError:
+                    pass
+                try:
+                    u = await self.trading.get_order(oid)
+                    got = int(getattr(u, "filled_qty", 0) or 0)
+                except BrokerError:
+                    pass
+                if st is None and u is None:
+                    self.notifier.fire("SAVE", f"중기 추세 주문 결과를 확인하지 못했습니다 ({sym} {qty}주). 토스 앱에서 확인해 주세요", 0)
+                    return 0, 0.0, 0.0, "결과 확인 실패 (토스 앱에서 확인)"
+            if got <= 0:
+                return 0, 0.0, 0.0, "체결 안 돼 취소"
+            px = u.avg_fill_price or ref_px
+            cur = self.pf.baseline.get(sym, 0)
+            self.pf.baseline[sym] = cur + got if sd == Side.BUY else max(0, cur - got)
+            self.db.kv_set(f"{self.day.isoformat()}:baseline", self.pf.baseline)
+            return got, px, (u.commission or 0.0) + (u.tax or 0.0), ""
+        finally:
+            asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
+
     async def save_config(self, arg) -> dict:
         sv = self.saver
         if sv is None:
@@ -2696,7 +2738,7 @@ class Engine:
         """계좌의 보유 종목 평가액 (봇이 산 것 · 장기 모으기 · 그 밖에 직접 산 것). 운용 금액 제안의 '내 자산'에 쓴다."""
         bot = set(self.pf.positions)
         saver = {i["symbol"] for i in (self.saver.view().get("basket") or [])} if self.saver is not None else set()
-        out = {"stock_value": 0.0, "stock_bot": 0.0, "stock_saver": 0.0, "stock_other": 0.0, "stock_n": 0,
+        out = {"stock_value": 0.0, "stock_bot": 0.0, "stock_saver": 0.0, "stock_trend": 0.0, "stock_other": 0.0, "stock_n": 0,
                "stock_holds": {}, "stock_at": self.clock.now().isoformat(),   # 종목별 (수량, 지금가, 평균단가): 전체 자산 기록용
                "stock_cash": self.account.get("buying_power")}                 # 같은 순간의 현금 (보유와 짝을 맞춰 입출금 추정이 흔들리지 않게)
         for h in holds:
@@ -2706,7 +2748,8 @@ class Engine:
             out["stock_holds"][h.symbol] = (h.qty, h.last_price or h.avg_price, h.avg_price)
             out["stock_value"] += v
             out["stock_n"] += 1
-            key = "stock_bot" if h.symbol in bot else ("stock_saver" if h.symbol in saver else "stock_other")
+            key = ("stock_bot" if h.symbol in bot else "stock_saver" if h.symbol in saver
+                   else "stock_trend" if h.symbol in self.trend_syms else "stock_other")
             out[key] += v
         return out
 
@@ -2715,7 +2758,7 @@ class Engine:
         if self.mode == "live":
             held = sum((p.last_price or p.avg_price) * p.qty for p in self.pf.positions.values())
             keep = (bp + held) * float(getattr(self.s.risk, "cash_keep_pct", 0.0) or 0.0) if self.s.risk.capital_max else 0.0
-            bp = max(0.0, bp - float(self.cash_reserve() or 0.0) - keep)   # 동전주 실거래 몫 · 남겨 둘 현금(자동일 때)은 빼고
+            bp = max(0.0, bp - float(self.cash_reserve() or 0.0) - float(self.trend_reserve() or 0.0) - keep)   # 동전주·중기 추세 몫 · 남겨 둘 현금은 빼고
             return bp + held
         return bp
 

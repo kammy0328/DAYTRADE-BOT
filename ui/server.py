@@ -210,6 +210,8 @@ class UIServer:
         self.app.router.add_post("/api/ask", self.ask_api)
         self.app.router.add_get("/api/lane", self.lane_api)
         self.app.router.add_post("/api/lane", self.lane_api)
+        self.app.router.add_get("/api/trend", self.trend_api)
+        self.app.router.add_post("/api/trend", self.trend_api)
         self.app.router.add_get("/api/penny", self.penny_api)
         self.app.router.add_post("/api/penny", self.penny_api)
         self.app.router.add_get("/api/advice", self.advice_api)
@@ -452,6 +454,25 @@ class UIServer:
         if r.get("ok"):
             asyncio.ensure_future(pl.ensure())
         return web.json_response(r)
+
+    async def trend_api(self, req: web.Request) -> web.Response:
+        """중기 추세 (국내·미국): 상태 (GET) · 총자산 중 쓸 몫 (POST {m, share})."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        tr = getattr(self, "trend", None)
+        if tr is None:
+            return web.json_response({"ok": False, "msg": "토스 연결 뒤에 켜집니다"})
+        if req.method == "GET":
+            return web.Response(text=_dumps({m: tr.view(m) for m in ("KR", "US")}), content_type="application/json")
+        body = await req.json()
+        try:
+            share = float(body.get("share"))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
+        m = str(body.get("m") or "KR").upper()
+        if m not in ("KR", "US"):
+            return web.json_response({"ok": False, "msg": "시장을 알 수 없습니다"})
+        return web.json_response(tr.set_share(m, share))
 
     async def upbit_api(self, req: web.Request) -> web.Response:
         """설정 > 업비트: 상태 · 키 저장(Windows 암호화) · 연결 확인."""

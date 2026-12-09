@@ -133,7 +133,9 @@
     const lane = stockView && S.market.endsWith("_N") ? (S.states[S.market] || {}).lane : null;
     lt.hidden = !lane;
     if (lane) {
-      lt.textContent = lane.mode === "live" ? "실거래" : "가상 매매";
+      const sh = lane.share ? ` · 총자산 ${Math.round(lane.share * 100)}%` : "";
+      const t = (lane.mode === "live" ? "실거래" : "가상 매매") + sh;
+      if (lt.textContent !== t) lt.textContent = t;
       lt.className = "lane-tag" + (lane.mode === "live" ? " live" : "");
       lt.title = lane.text || "";
     }
@@ -259,7 +261,7 @@
       au.classList.toggle("busy", !!s.auto.tuning);
     }
     const notes = [];
-    if (s.lane && s.lane.text) notes.push(s.lane.text);
+    // 12-09: 동전주 탭 상태 문구를 안내 줄에 늘 띄우면 탭에 들어올 때마다 줄이 생겨 화면이 37px 밀렸다 → 위쪽 '가상 매매' 표시로
     const dc0 = s.auto && s.auto.doctor;
     if (dc0 && ["신호를 놓침", "체결 차이", "시장 국면"].includes(dc0.verdict)) notes.push(`자동 진단: ${dc0.verdict} → ${dc0.action}`);
     if (s.status) notes.push(s.status);
@@ -1627,6 +1629,61 @@
     }
   }
   setInterval(() => { if (S.view === "hold") svRefresh(); }, 2000);
+  // ------------------------------------------------------------ 중기 추세 (국내 · 미국)
+  const TRD = { at: 0, data: null, key: {} };
+  async function trendRefresh(force) {
+    if (!force && performance.now() - TRD.at < 10000) return;
+    TRD.at = performance.now();
+    const d = await fetch(`/api/trend?t=${T}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!d || d.ok === false) {
+      ["KR", "US"].forEach((m) => { $(`#tr${m}`).innerHTML = `<p class="muted">${escapeHtml((d && d.msg) || "토스 연결 뒤에 켜집니다")}</p>`; });
+      return;
+    }
+    TRD.data = d;
+    ["KR", "US"].forEach((m) => renderTrend(m, d[m]));
+  }
+  function renderTrend(m, v) {
+    const box = $(`#tr${m}`);
+    if (!v) return;
+    const key = JSON.stringify(v);
+    if (TRD.key[m] === key) return;
+    TRD.key[m] = key;
+    const krw = m === "KR";
+    const money = (x) => (x == null ? "-" : krw ? Math.round(x).toLocaleString("ko-KR") + "원" : "$" + Number(x).toLocaleString("en-US", { maximumFractionDigits: 2 }));
+    const live = v.mode === "live";
+    const val = live ? v.live_value : v.paper_value;
+    const base = live ? v.live_flow : v.paper_start;
+    const ret = base ? val / base - 1 : 0;
+    const head = `<div class="tr-head"><h2>${krw ? "국내" : "미국"} 중기 추세</h2><span class="sv-badge${live ? " on" : ""}">${live ? "실거래" : "가상"}</span>`
+      + `<button type="button" class="ver" data-tr-share="${m}">몫 ${Math.round((v.share || 0) * 100)}%</button></div>`;
+    const top = `<div class="tr-v">${money(val)}<small class="${cls(ret)}">${base ? pct(ret) : ""}</small></div>`
+      + `<p class="tr-why">${escapeHtml(v.why || "상태를 확인하는 중")}</p>`;
+    const rows = (v.items || []).map((i) => {
+      const cash = i.above === null && i.gap === null;
+      const sig = cash ? "현금 대신" : i.above == null ? "계산 중" : `${i.above ? "위" : "아래"} ${pct(i.gap)}`;
+      const held = live ? i.live : i.paper;
+      return `<div class="tr-r"><b>${escapeHtml(i.name)}</b><span class="${i.above ? "on" : "off"}">${sig}</span>`
+        + `<span>${Math.round((i.weight || 0) * 100)}%</span><span>${held ? held.toLocaleString("ko-KR") + "주" : "-"}</span></div>`;
+    }).join("");
+    const list = `<div class="tr-list"><div class="tr-r h"><span>종목</span><span>월말 종가 vs ${v.ma}일 평균</span><span>목표</span><span>보유</span></div>${rows}</div>`;
+    const va = v.valid || {};
+    const valid = va.why ? `<p class="tr-valid">${va.ok ? "<b>긴 기간 검증 통과</b> · " : "<b>검증 미통과</b> · "}${escapeHtml(va.why.replace(/^검증 실패: /, ""))}</p>` : "";
+    const next = `다음 맞춤: ${v.next ? v.next.slice(0, 7) : "다음 달"} 첫 거래일 ${krw ? "09:30" : "10:00(현지)"} 이후`;
+    const note = `<p class="tr-note">${escapeHtml(v.note || "")}${v.note ? " · " : ""}${next}</p>`;
+    box.innerHTML = head + top + list + valid + note;
+  }
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-tr-share]");
+    if (!b) return;
+    const m = b.dataset.trShare;
+    const cur = Math.round((((TRD.data || {})[m] || {}).share || 0.1) * 100);
+    const v = prompt(`${m === "KR" ? "국내" : "미국"} 중기 추세에 총자산의 몇 %를 쓸까요? (2~50)`, String(cur));
+    if (v == null) return;
+    const r = await jsonPost("/api/trend", { m, share: Number(v) / 100 });
+    toast(r.msg || (r.ok ? "바꿨습니다" : "바꾸지 못했습니다"), !r.ok);
+    trendRefresh(true);
+  });
+  setInterval(() => { if (S.view === "hold") trendRefresh(); }, 2000);
   // 프로그램 제안 (수락·거절만): 전체 판단의 hold_plan 을 장기 탭 맨 위에
   let hpArm = null;
   function renderPlan(a) {
@@ -1887,12 +1944,14 @@
     const calm = reduceMotion();
     const held = [".runway", ".grid", ".lower"].map((q) => $(q)).filter(Boolean);
     held.forEach((x) => { x.style.minHeight = `${x.offsetHeight}px`; });         // 바꾸는 동안 높이 유지 (출렁임 방지)
-    setTimeout(() => held.forEach((x) => { x.style.minHeight = ""; }), 700);
+    const unhold = () => held.forEach((x) => { x.style.minHeight = ""; });
+    setTimeout(unhold, 700);                           // 중간에 또 바꿔도 결국 풀림
     if (!calm) { document.body.classList.add("sw-out"); await sleep(190); }   // 지금 화면이 밀려 나가는 동안 새 시장을 받아 온다
     const s = await snapP;
     if (seq !== switchSeq) return;                     // 그 사이 또 바꿨으면 이 결과는 버림
     clearView();
     if (s) applyLoaded(s); else await loadMarket();
+    unhold();                                          // 12-09: 새 화면이 아직 안 보일 때 제 높이로 (예전엔 0.7초 뒤에 툭 줄어 튀어 보였음)
     if (!calm) {
       document.body.classList.remove("sw-out"); document.body.classList.add("sw-in");
       void document.body.offsetWidth;
@@ -1957,6 +2016,7 @@
     boxes.forEach((x) => { x.style.minHeight = `${x.offsetHeight}px`; });
     if (!calm) { b.classList.add("sw-out"); await sleep(170); }
     await fill();
+    boxes.forEach((x) => { x.style.minHeight = ""; });   // 채운 뒤 바로 (보이기 전에) 제 높이로
     if (!calm) {
       b.classList.remove("sw-out"); b.classList.add("sw-in");
       void b.offsetWidth;
@@ -2070,7 +2130,7 @@
     if (S.snap) renderTop(S.snap);
     if (v === "coin") { initCoinChart(); if (C.data) renderCoin(C.data, true); pollCoin(); }
     if (v === "dash") { initDashChart(); if (D.data) renderDash(D.data, true); pollDash(); }
-    if (v === "hold") { initHoldChart(); H.key = ""; svDisarm(); svDirty = false; svRefresh(true); pollPlan(); }
+    if (v === "hold") { initHoldChart(); H.key = ""; svDisarm(); svDirty = false; svRefresh(true); pollPlan(); TRD.key = {}; trendRefresh(true); }
     if (lane) { L.data = null; pollLane(); }
     void b.offsetWidth;
     requestAnimationFrame(() => b.classList.remove("view-in"));

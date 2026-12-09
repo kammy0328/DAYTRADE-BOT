@@ -843,8 +843,29 @@ body.coin-on .bar-mid .chip, body.dash-on .bar-mid .chip { display: none; }
 /* ======================================================================
    장기 탭 (대기 자금 모으기): 단타와 따로 집계
    ====================================================================== */
-.hold { grid-row: 2 / 7; grid-column: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) minmax(170px, 27vh);
-  transition: opacity .25s ease, transform .3s var(--ease); }
+.hold { grid-row: 2 / 7; grid-column: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(300px, 1fr) auto minmax(170px, 27vh);
+  overflow-y: auto; transition: opacity .25s ease, transform .3s var(--ease); }
+/* 중기 추세 (국내 · 미국 나란히) */
+.trend-row { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
+.trend-row .panel:first-child { border-right: 1px solid var(--line); }
+.hold .trend { overflow: visible; }
+.tr-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.tr-head h2 { margin: 0; }
+.tr-head .ver { margin-left: auto; }
+.tr-v { font-size: 26px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.tr-v small { font-size: 13px; font-weight: 500; margin-left: 8px; }
+.tr-why { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; margin: 4px 0 10px; }
+.tr-list { display: grid; gap: 2px; margin: 0 0 10px; }
+.tr-r { display: grid; grid-template-columns: minmax(0, 1.6fr) 1fr .6fr .8fr; gap: 10px; align-items: center; font-size: 12.5px;
+  padding: 6px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.tr-r.h { color: var(--ink-3); font-size: 11.5px; }
+.tr-r > :not(:first-child) { text-align: right; }
+.tr-r b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-r .on { color: var(--ink); }
+.tr-r .off { color: var(--ink-3); }
+.tr-valid { font-size: 12px; color: var(--ink-2); line-height: 1.6; margin: 0; }
+.tr-valid b { color: var(--ink); font-weight: 600; }
+.tr-note { font-size: 12px; color: var(--ink-3); margin: 6px 0 0; }
 body.hold-on .sit, body.hold-on .runway, body.hold-on .notice, body.hold-on .grid, body.hold-on .lower { display: none; }
 body.hold-on .bar-mid .chip { display: none; }
 body.view-in .hold { opacity: 0; transform: translateX(18px); transition: none; }
@@ -865,7 +886,8 @@ body.view-in .hold { opacity: 0; transform: translateX(18px); transition: none; 
 .dt-hold { cursor: pointer; transition: border-color .25s; } .dt-hold:hover { border-color: var(--line-2); }
 .kind.long { background: transparent; border: 1px solid var(--line-2); color: var(--ink-2); }
 .drow.is-hold { border-top: 1px dashed var(--line-2); margin-top: 6px; }
-@media (max-width: 1100px) { .hold { display: block; } .dash-top.hold-top, .hold-mid, .hold-low { grid-template-columns: 1fr; } .hold .chart { height: 280px; } .dash-top { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 1100px) { .hold { display: block; } .dash-top.hold-top, .hold-mid, .hold-low, .trend-row { grid-template-columns: 1fr; }
+  .trend-row .panel:first-child { border-right: 0; border-bottom: 1px solid var(--line); } .hold .chart { height: 280px; } .dash-top { grid-template-columns: 1fr 1fr; } }
 
 /* 드래그로 글자가 선택되지 않게 (입력 칸만 예외) */
 html, body, body * { -webkit-user-select: none; user-select: none; }
@@ -1231,7 +1253,9 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .as-fx .fx-now { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .as-fx .up { color: var(--up); } .as-fx .down { color: var(--down); }
 /* 탭 사이 화면 전환: 나가는 화면은 탭 방향으로 살짝 밀리며 사라지고, 들어오는 화면은 반대쪽에서 들어온다 */
-.sit, .notice { transition: opacity .2s ease, transform .3s var(--ease); }
+.sit { transition: opacity .2s ease, transform .3s var(--ease); }
+/* 안내 줄이 장중에 생기거나 없어질 때 아래 화면이 툭 밀리지 않게 높이도 부드럽게 (탭 전환 중에는 sw-in 이 꺼서 바로 제자리) */
+.notice { transition: opacity .2s ease, transform .3s var(--ease), grid-template-rows .35s var(--ease), padding .35s var(--ease), border-width .35s; }
 body.vw-out .sit, body.vw-out .runway, body.vw-out .notice, body.vw-out .grid, body.vw-out .lower,
 body.vw-out .coin, body.vw-out .dash, body.vw-out .hold { opacity: 0; transform: translateX(calc(var(--dir, 1) * -18px)); }
 body.view-in .coin, body.view-in .dash, body.view-in .hold { transform: translateX(calc(var(--dir, 1) * 18px)); }
@@ -1481,11 +1505,11 @@ body.sub-off .bar-sub { height: 0; opacity: 0; border-top-color: transparent; po
 /* ======================================================================
    12-09: 나타날 때 툭 튀어나오지 않게 (숨김 → 보임, 새로 그린 칸). 사라질 때는 바로
    ====================================================================== */
-.panel, .hp-card, .cand-sum, .today-card, .lane-tag, .rv-m, .xp-sum, .set-sec, .notice-in, .al-btns {
+.panel, .hp-card, .cand-sum, .today-card, .rv-m, .xp-sum, .set-sec, .notice-in, .al-btns {
   transition-property: opacity, translate; transition-duration: .3s; transition-timing-function: cubic-bezier(.2, .8, .2, 1);
 }
 @starting-style {
-  .panel, .hp-card, .cand-sum, .today-card, .lane-tag, .rv-m, .xp-sum, .set-sec, .notice-in, .al-btns { opacity: 0; translate: 0 5px; }
+  .panel, .hp-card, .cand-sum, .today-card, .rv-m, .xp-sum, .set-sec, .notice-in, .al-btns { opacity: 0; translate: 0 5px; }
 }
 /* 펼치기(판단 근거 등): 내용이 부드럽게 */
 details[open] > :not(summary) { animation: logIn .25s ease; }
@@ -1493,7 +1517,7 @@ details[open] > :not(summary) { animation: logIn .25s ease; }
 .bar .seg button:active, .nav-dash:active { scale: .97; }
 .bar .seg button, .nav-dash { transition: color .2s, scale .12s; }
 @media (prefers-reduced-motion: reduce) {
-  .panel, .hp-card, .cand-sum, .today-card, .lane-tag, .rv-m, .xp-sum, .set-sec, .notice-in, .al-btns { transition: none; }
+  .panel, .hp-card, .cand-sum, .today-card, .rv-m, .xp-sum, .set-sec, .notice-in, .al-btns { transition: none; }
   details[open] > :not(summary) { animation: none; }
 }
 #runSec .set-row { grid-template-columns: 1fr auto; }

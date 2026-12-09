@@ -424,6 +424,8 @@ class Runner:
         self.cand_engines: dict[str, Engine] = {}     # 후보 전략 페이퍼 (자동 판단 표의 2등을 실시간으로)
         from execution.penny_lane import PennyLanes
         self.penny = self.ui.penny = PennyLanes(self, DATA_DIR)   # 동전주 탭 (국내·미국): 가상 매매 → 조건 통과 시 실거래
+        from execution.trend import TrendSleeves
+        self.trend = self.ui.trend = TrendSleeves(self, DATA_DIR)  # 중기 추세 (국내·미국): 가상 → 검증·조건 통과 시 실거래
         from execution.advisor import Advisor
         self.advisor = Advisor(DATA_DIR, self)                    # 자산 배분 판단 (Claude)
         self.ui.on_advice = self.handle_advice
@@ -490,6 +492,7 @@ class Runner:
         self.crypto.start()
         self.ui.extras = self._extras
         alloc_task = asyncio.create_task(self._alloc_loop())
+        trend_task = asyncio.create_task(self._trend_loop())
         while True:
             switched = await self._session(mode, secrets)
             if not switched:
@@ -498,6 +501,7 @@ class Runner:
         upd_task.cancel()
         sum_task.cancel()
         alloc_task.cancel()
+        trend_task.cancel()
         if self._sum_notifier is not None:
             await self._sum_notifier.close()
         await self.coin.stop()
@@ -505,6 +509,24 @@ class Runner:
         await self.coin_fut_eth.stop()
         await self.crypto.stop()
         await self.ui.stop()
+
+    async def _trend_loop(self) -> None:
+        """중기 추세: 1분마다 (일봉·검증은 안에서 몇 시간·일주일마다). 실거래·페이퍼가 켜진 실행에서만."""
+        await asyncio.sleep(120)                      # 엔진이 시세·잔고·총자산을 받은 뒤부터
+        while True:
+            try:
+                eng = getattr(self, "engines", {}) or {}
+                if eng and getattr(self, "_shared", None) is not None:
+                    for m, e in eng.items():
+                        if m in ("KR", "US"):
+                            e.trend_reserve = (lambda m=m: self.trend.reserve(m))
+                            e.trend_syms = self.trend.symbols(m)
+                    await self.trend.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("중기 추세 점검 실패", exc_info=True)
+            await asyncio.sleep(60)
 
     async def _alloc_loop(self) -> None:
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
@@ -998,6 +1020,16 @@ class Runner:
             rows.append({"k": "장기 모으기", "busy": False,
                          "t": (f"다음 매수: 거래일 10시 이후 · 하루 {int(v['amount']):,}원 · {names}" if v["on"]
                                else "멈춤 (장기 투자 탭에서 다시 시작)")})
+        tr = getattr(self, "trend", None)
+        for m in (("KR", "US") if tr is not None and getattr(self, "_shared", None) is not None else ()):
+            try:
+                v = tr.view(m)
+            except Exception:  # noqa: BLE001
+                continue
+            held = [i["name"] for i in v["items"] if (i["live"] if v["mode"] == "live" else i["paper"])]
+            rows.append({"k": f"{'국내' if m == 'KR' else '미국'} 중기 추세", "busy": False,
+                         "t": (f"{'실거래' if v['mode'] == 'live' else '가상'} · " + (" · ".join(held) if held else "아직 없음")
+                               + f" · 다음 맞춤 {v['next'][:7]} 첫 거래일")})
         pl = getattr(self, "penny", None)
         for m, e in ((getattr(pl, "engines", None) or {}).items() if pl is not None else []):
             c = getattr(e, "collected", None) or {}
