@@ -188,3 +188,35 @@ def test_ask_json_reads_tool_answer_and_trailing_commas(tmp_path):
                     {"content": [{"type": "text", "text": '{"summary": "끝"}'}], "usage": {}, "stop_reason": "end_turn"}])
     assert asyncio.run(c.ask_json("s", "u", max_tokens=100)) == {"summary": "끝"}
     assert c._session.bodies[1]["max_tokens"] == 200                      # 잘리면 두 배로 다시
+
+
+def test_ask_json_retries_without_forced_tool(tmp_path):
+    """12-09 화면: 'HTTP 400: tool_choice: type "tool" and "any" are not supported for this model.' → 강제 없이 다시."""
+    import asyncio
+    from intel.claude_api import Claude
+
+    class R:
+        def __init__(self, status, data): self.status, self.data = status, data
+        async def json(self, content_type=None): return self.data
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class S:
+        closed = False
+        def __init__(self, replies): self.replies, self.bodies = replies, []
+        def post(self, url, json=None, headers=None):
+            import copy
+            self.bodies.append(copy.deepcopy(json))
+            st, d = self.replies.pop(0)
+            return R(st, d)
+        async def close(self): pass
+
+    c = Claude("sk-test", tmp_path / "u.json", daily_usd=0)
+    err = {"error": {"message": 'tool_choice: type "tool" and "any" are not supported for this model.'}}
+    ok = {"content": [{"type": "tool_use", "name": "answer", "input": {"targets": []}}], "usage": {}}
+    c._session = S([(400, err), (200, ok)])
+    assert asyncio.run(c.ask_json("s", "u", schema={"type": "object"})) == {"targets": []}
+    assert "tool_choice" in c._session.bodies[0] and "tool_choice" not in c._session.bodies[1]
+    c._session = S([(200, {"content": [{"type": "text", "text": '{"targets": [1]}'}], "usage": {}})])
+    assert asyncio.run(c.ask_json("s", "u", schema={"type": "object"})) == {"targets": [1]}   # 다음부터는 처음부터 강제 없이
+    assert "tool_choice" not in c._session.bodies[0]

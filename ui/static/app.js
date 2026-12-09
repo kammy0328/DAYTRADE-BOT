@@ -2765,6 +2765,8 @@
   }
   setInterval(() => { if (S.view === "dash") pollDash(); }, 3000);
   setInterval(() => { if (S.view !== "dash" && $("#lock").hidden) fetch(`/api/overview?t=${T}`).then((r) => (r.ok ? r.json() : null)).then((d) => d && renderAlloc(d.alloc)).catch(() => {}); }, 60000);
+  // 자산 배분 판단(Claude) 알림도 어느 화면에서든 (12-09: 대시보드를 열어야만 떴다)
+  setInterval(() => { if (S.view !== "dash" && $("#lock").hidden) pollAdvice(true); }, 60000);
   $("#dHoldCard").addEventListener("click", () => showView("hold"));
   $("#dHoldCard").addEventListener("keydown", (e) => { if (e.key === "Enter") showView("hold"); });
   function initCoinChart() {

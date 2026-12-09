@@ -19,9 +19,17 @@ log = logging.getLogger("telegram")
 # 알림 종류별 머리 아이콘 (휴대폰 알림 목록에서 한눈에 구분되게)
 ICON = {
     "SUMMARY": "📊", "WEEKLY": "🗓", "BRIEF": "🔔", "REPORT": "📋", "COMPARE": "🔍",
-    "ALLOC": "💰", "ASSET": "📉", "SAVE": "🪙", "ARM": "▶️", "HALT": "⏯",
-    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏸", "FILL_GAP": "⚖️", "LANE": "📈",
+    "ALLOC": "💰", "ASSET": "📉", "SAVE": "🌱", "ARM": "▶️", "HALT": "⏸",
+    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏳", "FILL_GAP": "⚖️", "LANE": "🚀",
+    # 경고: 종류마다 다른 그림 (예전엔 모두 ⚠️ 라 휴대폰 알림 목록에서 구분이 안 됨)
+    "IP_BLOCKED": "🚫", "TOKEN": "🔑", "WS_DOWN": "📡", "CLOCK": "⏰", "SAFE_MODE": "🛡", "REJECT_PAUSE": "⛔",
+    "SELFCHECK": "🧰", "WAKE": "💤", "ODD_FILL": "❓", "STALL": "🐢",
 }
+# 꼬리표·소제목 그림 (시장·구역을 한눈에)
+WHO_ICON = {"국내": "🇰🇷", "미국": "🇺🇸", "코인": "🪙", "장기": "🌱"}
+SEC_ICON = {"실거래": "💵", "가상 매매": "🧪", "장기 모으기": "🌱", "데이터 품질": "🩺", "전체 자산": "🏦", "환율": "💱",
+            "세금 참고": "🧾", "AI 주간 진단": "🤖", "손절 사후 분석": "🔎"}
+_SIGNED = re.compile(r"(오늘|합계: 오늘|이번 주 투자|투자) ([+-])[\d,]+원")
 WARN = {"IP_BLOCKED", "TOKEN", "WS_DOWN", "CLOCK", "SAFE_MODE", "REJECT_PAUSE", "SELFCHECK", "WAKE", "ODD_FILL", "STALL"}
 # 기본은 꼭 필요한 것만: 하루 요약(16:10)·주간 리포트·실거래 전환·자금 이동·장애 경고·사용자 명령 응답.
 # 아래 종류는 '자세한 알림'을 켰을 때만 (12-09: 알림이 너무 많고 복잡하다는 요청)
@@ -52,18 +60,26 @@ def render(kind: str, text: str, mode: str, market_label: str = "") -> str:
                 head, lines = head[:i], [head[:i], rest]
                 break
     icon = ICON.get(kind) or ("⚠️" if kind in WARN else "•")
-    out = [f"{icon} <b>{html.escape(head)}</b>", f"<i>단타봇 · {html.escape(' · '.join(x for x in (who, tag) if x))}</i>"]
+    w_icon = next((v for k, v in WHO_ICON.items() if who and who.startswith(k)), "")
+    out = [f"{icon} <b>{html.escape(head)}</b>",
+           f"<i>{w_icon + ' ' if w_icon else ''}단타봇 · {html.escape(' · '.join(x for x in (who, tag) if x))}</i>"]
     body = lines[1:]
     if body:
         out.append("")
     for ln in body:
         e = html.escape(ln)
+        m2 = _SIGNED.search(ln)
+        mark = ("🟢 " if m2.group(2) == "+" else "🔴 ") if m2 else ""        # 번 줄·잃은 줄을 색으로
         if re.fullmatch(r"\[[^\]]{1,30}\]", ln.strip()):
-            out.append(f"<b>▍{html.escape(ln.strip()[1:-1])}</b>")
+            name = ln.strip()[1:-1]
+            si = next((v for k, v in SEC_ICON.items() if name.startswith(k)), "▍")
+            out.append(f"<b>{si}{'' if si == '▍' else ' '}{html.escape(name)}</b>")
         elif ln.startswith("- "):
             out.append("• " + e[2:])
         elif ln.startswith("합계"):
-            out.append(f"<b>{e}</b>")
+            out.append(f"{mark}<b>{e}</b>")
+        elif mark:
+            out.append(mark + e)
         elif re.match(r"^[^:\s<>&][^:<>&]{0,11}: ", ln):         # "전략: ..." → 굵은 이름 + 내용
             k, v = ln.split(": ", 1)
             out.append(f"<b>{html.escape(k)}</b>  {html.escape(v)}")

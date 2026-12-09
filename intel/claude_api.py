@@ -108,8 +108,12 @@ class Claude:
         body = {"model": model, "max_tokens": max_tokens, "system": system,
                 "messages": [{"role": "user", "content": user}]}
         if schema is not None:
-            body["tools"] = [{"name": "answer", "description": "판단 결과를 이 형식으로 낸다", "input_schema": schema}]
-            body["tool_choice"] = {"type": "tool", "name": "answer"}
+            body["tools"] = [{"name": "answer", "description": "판단 결과를 이 형식으로 낸다 (반드시 이 도구로 답한다)",
+                              "input_schema": schema}]
+            body["system"] = system + "\n\n답은 반드시 answer 도구를 한 번 호출해서 낸다."
+            # 12-09: 이 모델은 tool_choice 'tool'(강제)을 받지 않아 HTTP 400 → 'auto' 로 (도구를 쓰라고 지시하고, 글로 와도 읽는다)
+            if not getattr(self, "_no_forced_tool", False):
+                body["tool_choice"] = {"type": "tool", "name": "answer"}
         headers = {"x-api-key": self.key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         for attempt in range(3):
             try:
@@ -133,6 +137,10 @@ class Claude:
                         return out
                     err = (data.get("error") or {}).get("message") if isinstance(data, dict) else ""
                     self.last_error = f"HTTP {r.status}: {err or ''}"[:160]
+                    if r.status == 400 and "tool_choice" in str(err) and "tool_choice" in body and attempt < 2:
+                        self._no_forced_tool = True           # 강제 도구 호출을 못 쓰는 모델: 빼고 바로 다시
+                        body.pop("tool_choice", None)
+                        continue
                     if r.status in (429, 500, 502, 503, 529) and attempt < 2:
                         await asyncio.sleep(2 * (attempt + 1))
                         continue
