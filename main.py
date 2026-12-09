@@ -662,6 +662,15 @@ class Runner:
                 logging.getLogger("main").info("운용 금액을 모두 자동으로 맞췄습니다 (단타·동전주·코인·장기 모으기)")
             return
         sv = getattr(eng.get("KR"), "saver", None)
+        if sv is not None and sv.st.get("auto") and not _env("SAVER_AUTO_ON", False, bool):
+            # 12-09: '직접 정하기'를 없애고 완전 자동으로. 12:23 에 잘못 뜬 '장기 모으기 끄기' 제안 때문에 꺼 둔 것을 한 번 다시 켬
+            # (이후 사용자가 '멈추기'를 누르면 그대로 둠)
+            sv.ensure_auto_basket()
+            if not sv.st.get("on"):
+                sv.configure(on=True)
+                logging.getLogger("main").info("장기 모으기를 자동 계획으로 다시 켰습니다 (지수·금 세 종목 똑같이)")
+            sv.save()
+            set_env_value(_ENV, "SAVER_AUTO_ON", "1")
         total = (getattr(getattr(self, "assets", None), "now_view", None) or {}).get("total")
         if sv is None or not sv.st.get("auto") or not total:
             return

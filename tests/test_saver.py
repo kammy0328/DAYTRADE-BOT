@@ -201,3 +201,26 @@ async def test_auto_flag_off_when_amount_changed(eng):
     assert eng.saver.view()["auto"] is True
     await eng.command("save_config", {"amount": 5000})
     assert eng.saver.view()["auto"] is False
+
+
+def test_auto_saver_uses_three_way_basket_and_keeps_history():
+    """12-09: '직접 정하기' 삭제 → 자동이면 지수·금 세 종목 똑같이. 이미 모은 종목 기록은 남긴다."""
+    from execution.saver import PRESETS, Saver
+
+    class DB:
+        def __init__(self):
+            self.kv = {}
+
+        def kv_get(self, k, d=None):
+            return self.kv.get(k, d)
+
+        def kv_set(self, k, v):
+            self.kv[k] = v
+    sv = Saver(DB())
+    sv.configure(symbol="069500", amount=20_000)
+    sv.st["basket"][0]["shares"] = 3
+    sv.configure(on=True, auto=True)
+    act = {i["symbol"]: round(i["weight"], 4) for i in sv.st["basket"] if i["weight"] > 0}
+    assert set(act) == set(PRESETS) and len(set(act.values())) == 1
+    assert next(i for i in sv.st["basket"] if i["symbol"] == "069500")["shares"] == 3
+    assert sv.st["on"] and not sv.ensure_auto_basket()          # 이미 세 종목이면 그대로

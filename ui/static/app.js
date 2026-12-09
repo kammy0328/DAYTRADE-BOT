@@ -1555,39 +1555,20 @@
       body: JSON.stringify({ cmd: "save_config", arg, market: "KR" }) });
     return r.json();
   }
-  function svForm() {
-    const sel = $("#svSym").value, amount = Number(String($("#svAmt").value).replace(/[^0-9]/g, ""));
-    const v = svState() || { presets: [] };
-    if (sel === "mix3") return { basket: v.presets.map(([c, n]) => ({ symbol: c, name: n, weight: 1 })), amount };
-    return { symbol: sel === "custom" ? $("#svCustom").value.trim().toUpperCase() : sel, amount };
-  }
+  // 12-09: '직접 정하기' 삭제 → 종목·금액은 프로그램이 정한다 (지수·금 세 종목 똑같이, 하루 금액은 자산 배분 목표로 자동)
+  function svForm() { return { auto: true }; }
   function svRefresh(force) {
     const v = svState();
     if (!v) { $("#svHint").textContent = "국내 시장 엔진이 시작되면 쓸 수 있습니다."; $("#svBtn").disabled = true; return; }
     $("#svBtn").disabled = false;
-    const sel = $("#svSym");
-    if (!sel.options.length || force) {
-      sel.innerHTML = '<option value="mix3">지수·금 세 종목 똑같이</option>' + v.presets.map(([c, n]) => `<option value="${c}">${escapeHtml(n)}만 (${c})</option>`).join("") + '<option value="custom">직접 입력</option>';
-    }
-    if (force || !svDirty) {
-      const act = (v.basket || []).filter((i) => i.weight > 0);
-      const preset = v.presets.some(([c]) => c === v.symbol);
-      const mix = act.length > 1;
-      sel.value = mix ? "mix3" : preset ? v.symbol : "custom";
-      $("#svCustom").value = mix || preset ? "" : v.symbol;
-      $("#svCustomRow").hidden = mix || preset;
-      $("#svAmt").value = Number(v.amount).toLocaleString("ko-KR");
-      svDirty = false;
-    }
     const live = S.states.KR.mode === "live";
     $("#svBadge").textContent = v.on ? (live ? "켜짐 · 실제 매수" : "켜짐 · 가상") : "꺼짐";
     $("#svBadge").className = "sv-badge" + (v.on ? " on" : "");
     $("#svKind").textContent = live ? "실거래" : "가상";
     renderHold(v);
-    $("#svHint").textContent = v.on ? (v.note || "다음 거래일 10시 이후에 삽니다") : live ? "켜면 실제 계좌에서 매 거래일 자동으로 매수합니다." : "페이퍼에서는 가상으로만 삽니다. 실거래에서는 따로 켜야 합니다.";
+    $("#svHint").textContent = v.on ? (v.note || "다음 거래일 10시 이후에 삽니다") : "멈춰 있습니다. 다시 시작하면 매 거래일 자동으로 삽니다.";
     $("#svHint").className = "muted set-hint";
-    if (!svArm) { $("#svBtn").textContent = v.on ? "끄기" : "켜기"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
-    $("#svSave").hidden = !svDirty;
+    if (!svArm) { $("#svBtn").textContent = v.on ? "멈추기" : "다시 시작"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
   }
   function svDisarm() { clearTimeout(svArm); svArm = null; }
   const H = { chart: null, val: null, inv: null, key: "" };
@@ -1650,8 +1631,8 @@
     const card = $("#hpCard");
     card.hidden = !it;
     const v = svState();
-    $("#hpNow").textContent = v ? (v.on ? `지금 계획: 매 거래일 ${Math.round(v.amount).toLocaleString("ko-KR")}원 · ${(v.basket || []).filter((i) => i.weight > 0).map((i) => `${i.name} ${Math.round(i.weight * 100)}%`).join(" · ")}`
-      + (v.plan_from ? " (프로그램 제안 수락)" : " (직접 정함)") : "지금 계획: 꺼져 있음") : "";
+    $("#hpNow").textContent = v ? (v.on ? `지금 계획 (자동): 매 거래일 ${Math.round(v.amount).toLocaleString("ko-KR")}원 · ${(v.basket || []).filter((i) => i.weight > 0).map((i) => `${i.name} ${Math.round(i.weight * 100)}%`).join(" · ")}`
+      : "지금 계획: 멈춤 (다시 시작을 누르면 자동 계획으로 삽니다)") : "";
     if (!it) return;
     card.dataset.k = JSON.stringify(it.action.arg);
     $("#hpTitle").textContent = it.title; $("#hpDetail").textContent = it.detail;
@@ -1684,10 +1665,6 @@
     await fetch(`/api/alloc?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "hold_plan", decline: true }) });
     $("#hpCard").hidden = true; S.hpItem = null; pollPlan();
   });
-  ["input", "change"].forEach((ev) => ["#svSym", "#svCustom", "#svAmt"].forEach((id) => $(id).addEventListener(ev, () => {
-    svDirty = true; $("#svCustomRow").hidden = $("#svSym").value !== "custom"; $("#svSave").hidden = false; svDisarm(); svRefresh();
-  })));
-  $("#svAmt").addEventListener("blur", () => { const n = Number(String($("#svAmt").value).replace(/[^0-9]/g, "")); if (n) $("#svAmt").value = n.toLocaleString("ko-KR"); });
   async function svSend(arg) {
     const r = await svApi(arg).catch(() => ({ ok: false, msg: "연결 오류" }));
     if (!r.ok) { $("#svHint").textContent = r.msg || "저장하지 못했습니다"; $("#svHint").className = "muted set-hint warn"; return false; }
@@ -1696,14 +1673,13 @@
     svRefresh(true);
     return true;
   }
-  $("#svSave").addEventListener("click", () => svSend(svForm()));
   $("#svBtn").addEventListener("click", async () => {
     const v = svState(), b = $("#svBtn");
     if (!v) return;
     if (v.on) { svDisarm(); return svSend({ on: false }); }
     const live = S.states.KR.mode === "live", f = svForm();
     if (live && !svArm) {                       // 실거래: 한 번 더 눌러야 켜짐
-      b.textContent = `한 번 더 누르면 매 거래일 ${f.amount.toLocaleString("ko-KR")}원씩 실제로 삽니다`;
+      b.textContent = `한 번 더 누르면 매 거래일 ${Math.round(v.amount).toLocaleString("ko-KR")}원씩 실제로 삽니다`;
       b.classList.add("armed");
       svArm = setTimeout(() => { svArm = null; b.classList.remove("armed"); svRefresh(); }, 5000);
       return;
@@ -2265,7 +2241,7 @@
     if (tab) { let dot = tab.querySelector(".adot"); if (!dot) { dot = document.createElement("i"); dot.className = "adot"; tab.appendChild(dot); } dot.hidden = !S.allocN; dot.title = `자금 배분 제안 ${S.allocN}건`; }
     allocToast(items);
     S.allocAuto = !!(a && a.auto_sweep);
-    $("#alAuto").textContent = S.allocAuto ? "장기 계획 제안: 자동 수락" : "장기 계획 제안: 직접 수락";
+    $("#alAuto").hidden = true;                 // 12-09: 장기 모으기는 완전 자동 (제안 수락 방식 없음)
     $("#alAuto").classList.toggle("on", S.allocAuto);
     $("#alloc").hidden = !items.length && !S.allocAuto;
     const box = $("#allocList"), key = JSON.stringify(items.map((i) => [i.key, i.title, i.detail, i.why]));
@@ -3175,10 +3151,14 @@
       setTimeout(refreshMarkets, fast ? 3000 : 30000);
     };
     setTimeout(refreshMarkets, 3000);
-    // 장이 열려 있는 시장을 먼저 보여준다
+    // 12-09: 켤 때 장중(또는 장 시작 준비 중)인 시장을 먼저 보여준다 (국내장 시간엔 국내, 미국장 시간엔 미국).
+    // 둘 다 장 밖이면 마지막에 보던 시장
     let saved = null;
     try { saved = localStorage.getItem("dtb.market"); } catch (e) { /* 저장소 없음 */ }
-    S.market = (S.markets.find((m) => m.market === saved) || S.markets.find((m) => m.open) || S.markets[0]).market;
+    const mains = S.markets.filter((m) => !m.market.endsWith("_N"));
+    const SESSION = ["PREOPEN", "OPENING", "TRADING", "NO_NEW_ENTRY", "LIQUIDATION", "CLOSING_AUCTION"];
+    const now = mains.find((m) => m.open) || mains.find((m) => SESSION.includes(m.phase));
+    S.market = (now || S.markets.find((m) => m.market === saved) || mains[0] || S.markets[0]).market;
     S.noBumpUntil = performance.now() + 2000;
     await loadMarket();
     renderTabs();

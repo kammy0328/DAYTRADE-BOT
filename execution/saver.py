@@ -102,11 +102,22 @@ class Saver:
             if not (len(sym) == 6 and sym.isalnum()):
                 return {"ok": False, "msg": "종목 코드는 6자리입니다 (예: 069500)"}
             self.set_basket([(sym, name or PRESETS.get(sym, sym), 1.0)])
+        if st.get("auto") and basket is None and symbol is None:
+            self.ensure_auto_basket()
         if on is not None:
             st["on"] = bool(on)
             st["note"] = "" if st["on"] else "꺼져 있음"
         self.save()
         return {"ok": True}
+
+    def ensure_auto_basket(self) -> bool:
+        """자동일 때 종목은 지수·금 세 종목 똑같이 (12-09 연구: 3년 넘게 손실 없음·최대 하락 가장 작음). 바꿨으면 True.
+        이미 모은 종목의 기록(모은 돈·매수)은 set_basket 이 그대로 둔다."""
+        act = {i["symbol"] for i in self.st["basket"] if i["weight"] > 0}
+        if act == set(PRESETS) and len({round(i["weight"], 6) for i in self.st["basket"] if i["weight"] > 0}) == 1:
+            return False
+        self.set_basket([(c, n, 1.0) for c, n in PRESETS.items()])
+        return True
 
     def reset(self) -> dict:
         """모은 기록만 지운다 (실제 주식은 건드리지 않음). 직접 판 뒤에 쓴다."""
