@@ -57,9 +57,13 @@ class _Hold:
 
 
 class PaperBroker(TradingClient):
-    def __init__(self, settings, clock, cash: float | None = None, participation: float = 0.5):
+    def __init__(self, settings, clock, cash: float | None = None, participation: float = 0.5, through_full: bool = False):
         self.s = settings
         self.clock = clock
+        # 실시간 페이퍼: 내 지정가보다 '넘어선' 가격에 체결이 찍히면 (값·시간 우선이라) 내 주문은 이미 다 체결된 것.
+        # 12-10: 미국 실시간 틱은 1~2주짜리 체결이 많아 SH 40주 매수가 1주씩만 차서 페이퍼·후보 비교가 틀어졌다.
+        # 리플레이(분봉에서 만든 틱)는 예전 방식 그대로 (표 비교가 섞이지 않게)
+        self.through_full = through_full
         self.cash = float(cash if cash is not None else settings.risk.capital)
         self.participation = participation
         self.commission_rate = settings.risk.commission_rate
@@ -110,12 +114,16 @@ class PaperBroker(TradingClient):
             else:
                 lim = po.price or 0
                 if po.side == Side.BUY:
-                    if t.price < lim or (po.fresh and t.price <= lim):
+                    if self.through_full and t.price < lim:
+                        px, q = min(lim, t.price), po.remaining
+                    elif t.price < lim or (po.fresh and t.price <= lim):
                         px, q = min(lim, t.price), min(po.remaining, avail)
                     elif t.price == lim:
                         px, q = lim, min(po.remaining, max(1, avail // 2))
                 else:
-                    if t.price > lim or (po.fresh and t.price >= lim):
+                    if self.through_full and t.price > lim:
+                        px, q = max(lim, t.price), po.remaining
+                    elif t.price > lim or (po.fresh and t.price >= lim):
                         px, q = max(lim, t.price), min(po.remaining, avail)
                     elif t.price == lim:
                         px, q = lim, min(po.remaining, max(1, avail // 2))

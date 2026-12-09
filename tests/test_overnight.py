@@ -127,3 +127,20 @@ def test_demote_when_main_not_live(tmp_path):
     s.st["mode"] = "live"
     asyncio.run(s.tick())
     assert s.st["mode"] == "paper" and "실거래가 아님" in s.st["why"]
+
+
+def test_live_paper_fills_whole_order_when_price_trades_through_limit():
+    """12-10: 미국 실시간 틱이 1~2주짜리라 SH 40주 지정가 매수가 1주만 찼다. 내 값보다 낮게 체결이 찍히면 다 찬 것."""
+    from broker.paper_broker import PaperBroker
+    from config.settings import Settings
+    from core.models import OrderType, Side, Tick
+    s = Settings()
+    s.market = "US"
+    s.apply_market_defaults()
+    clock = SimpleNamespace(now=lambda: datetime(2026, 12, 9, 11, 35))
+    for through, want in ((True, 40), (False, 1)):
+        pb = PaperBroker(s, clock, cash=10_000, through_full=through)
+        oid = asyncio.run(pb.place_order("c1", "SH", Side.BUY, 40, OrderType.LIMIT, 34.26))
+        pb.orders[oid].fresh = False
+        pb.on_market_tick(Tick(symbol="SH", price=34.25, volume=2, ts=clock.now()))
+        assert pb.holdings["SH"].qty == want

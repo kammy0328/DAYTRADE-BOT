@@ -93,7 +93,7 @@ class Engine:
         if md is not None:
             # 외부 주입 (시장 리플레이, 국내·미국 공유 토스 클라이언트)
             self.md = md
-            self.trading = trading or PaperBroker(settings, clock)
+            self.trading = trading or PaperBroker(settings, clock, through_full=True)   # 실시간 페이퍼 (리플레이는 trading 을 직접 줌)
         elif self.mode == "demo":
             # 데모는 화면·흐름 시연용: 신호가 자주 나오도록 거래량 조건만 완화 (실전 설정에는 영향 없음)
             settings.strategy.vol_mult = min(settings.strategy.vol_mult, 1.6)
@@ -106,7 +106,7 @@ class Engine:
         elif self.mode == "paper":
             self.md = TossClient(settings, is_peak=self._is_peak, is_market_hours=self._is_market_hours,
                                  trading_enabled=False)
-            self.trading = PaperBroker(settings, clock)
+            self.trading = PaperBroker(settings, clock, through_full=True)
         else:
             self.md = TossClient(settings, is_peak=self._is_peak, is_market_hours=self._is_market_hours,
                                  trading_enabled=True)
