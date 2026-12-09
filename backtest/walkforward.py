@@ -69,6 +69,8 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
               "inv_vwap": {"regime.inverse_max_vwap_ext": 0.001},
               "rvol2_staged_inv_vwap": {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged", "regime.inverse_max_vwap_ext": 0.001},
               "inv_off": {"regime.inverse_symbols": []},
+              # 12-09 실거래 인버스 3번 모두 손실(-5,614 · -288 · -13,965) → 지금 1등 전략에서 인버스만 뺀 것과 직접 비교
+              "rvol2_staged_inv_off": {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged", "regime.inverse_symbols": []},
               # 인버스를 1시간 넘게 들었는데 ±0.3% 안이면 정리 / 인버스 비중을 일반 종목(40%)보다 낮게·높게
               "inv_tc60": {"regime.inverse_max_hold_min": 60},
               "inv_w20": {"regime.inverse_weight": 0.2},

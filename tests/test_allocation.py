@@ -269,3 +269,15 @@ def test_plan_change_needs_stable_amount_and_not_same_day(tmp_path, monkeypatch)
     orig = sv.view
     sv.view = lambda: {**orig(), "plan_from": "plan:" + al_mod.time.strftime("%Y-%m-%d")}
     assert not any(i["key"] == "hold_plan" for i in a.check({"KR": kr}))       # 오늘 수락한 계획은 오늘 다시 안 바꿈
+
+
+def test_no_turn_off_suggestion_when_capital_auto(tmp_path):
+    """12-09 버그: 운용 금액 '자동'이면 단타 = 주문가능 전부로 계산돼 '쉬는 돈 없음 → 장기 모으기 끄기'를 제안했다."""
+    kr = Eng("KR", "live", 5_959_172, 5_959_172, saver=Saver(on=True, amount=12_000, basket=THREE))
+    kr.s.risk.capital_max = True
+    a = Allocator(tmp_path)
+    for _ in range(3):
+        assert not any(i["key"] == "hold_plan" for i in a.check({"KR": kr}))
+    kr2 = Eng("KR", "live", 2_000_000, 5_949_777, saver=Saver(on=True, amount=12_000, basket=THREE))
+    kr2.saver.st["auto"] = True                                  # 하루 금액 자동이면 계획 제안도 없음
+    assert not any(i["key"] == "hold_plan" for i in Allocator(tmp_path).check({"KR": kr2}))

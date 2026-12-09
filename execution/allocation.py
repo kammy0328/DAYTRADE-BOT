@@ -407,7 +407,12 @@ class Allocator:
 
     def _judge_plan(self, kr, sv, kr_bp: float) -> dict | None:
         """장기 모으기 계획 = 바구니(지수·금 세 종목 똑같이) + 하루 금액(쉬는 돈을 1년에 나눔 + 단타 수익 덜어 둘 몫)."""
-        cap = float(kr.s.risk.capital) if not kr.s.risk.capital_max else kr_bp
+        if sv.st.get("auto") or kr.s.risk.capital_max:
+            # 12-09 버그: 운용 금액 '자동'(주문가능 따라감)이면 단타 = 주문가능 전부로 계산돼 '쉬는 돈 없음 → 모으기 끄기'를
+            # 제안했다. 자동일 때는 현금 10% 를 따로 남기고 장기 모으기 하루 금액도 자동으로 정하므로 이 제안을 내지 않는다
+            self.state.pop("plan_pending", None)
+            return None
+        cap = float(kr.s.risk.capital)
         buffer = max(PLAN_BUFFER_MIN, kr_bp * PLAN_BUFFER_PCT)
         idle = kr_bp - cap - buffer - getattr(self, "_us_need_krw", 0.0)
         sw = self._sweep(kr)
