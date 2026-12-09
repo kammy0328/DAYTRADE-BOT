@@ -119,8 +119,14 @@
     // 코인은 토스에 코인 주문이 없어 항상 가상 매매라 '코인 페이퍼' 표시만 (누를 수 없음)
     const stockView = groupOf() === "stock";
     const seg = !!(base && base.mode === "live") && stockView && !S.market.endsWith("_N");
-    m.hidden = false;
+    // 12-09: 실거래 중이면 왼쪽 모드 버튼(실행 모드 바꾸기)과 오른쪽 '실거래 | 페이퍼 | 후보'(보기 전환)에 '실거래'가 두 번 보여
+    // 헷갈렸다 → 실거래 중엔 왼쪽 버튼을 숨기고 실행 모드는 설정에서 바꾼다. 페이퍼·데모로 돌 때만 왼쪽에 경고처럼 보인다
+    m.hidden = gmode === "live";
     m.disabled = false;
+    $("#runNow").textContent = gmode === "live" ? "지금 실거래 (실제 계좌로 주문)" : `지금 ${MODE[gmode]} (실제 주문 없음)`;
+    $("#runBadge").textContent = MODE[gmode];
+    $("#runBadge").className = "sv-badge" + (gmode === "live" ? " on" : "");
+    $("#runSwitch").textContent = gmode === "live" ? "페이퍼로 바꾸기" : "실거래로 바꾸기";
     $("#mseg").hidden = !seg;
     // 동전주 탭: 전환 대신 지금 상태 (가상 매매 / 실거래) 와 실거래 조건
     const lt = $("#laneTag");
@@ -1113,6 +1119,7 @@
     }
     location.reload();
   }
+  $("#runSwitch").addEventListener("click", () => $("#mode").click());
   $("#mode").addEventListener("click", () => {
     const toLive = S.mode !== "live";
     $("#modeTitle").textContent = toLive ? "실거래로 전환할까요?" : "페이퍼로 전환할까요?";
