@@ -137,6 +137,7 @@ class RegimeSettings:
     enabled: bool = True
     indices: list = field(default_factory=lambda: ["KOSPI", "KOSDAQ"])
     index_drop_lock: float = -0.015   # 전일 대비 -1.5% 이하 신규 매수 잠금
+    min_lock_s: int = 0               # 한 번 잠기면 이 시간(초)은 풀지 않음 (0 = 바로 풀림). 12-09: -1.5% 근처에서 20분에 20번 넘게 잠김·해제
     ma_period_5m: int = 20
     below_ma_bars: int = 3            # 5분봉 20이평 하회 연속 N봉이면 잠금
     rth_only: bool = True             # 5분봉 이평은 정규장 봉만으로 (미국 프리마켓의 얇은 흔들림으로 개장 후 잠기지 않게.

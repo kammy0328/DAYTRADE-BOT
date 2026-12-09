@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -405,6 +406,30 @@ class Engine:
         if not self._is_market_hours():
             self._today_pick = self.s.wf_pick or self._default_pick()
         self.log("info", f"자동 판단 적용: {self.auto_label()}")
+
+    def _follow_peer(self) -> None:
+        """페이퍼(실거래 옆 가상 매매)는 실거래와 같은 전략으로. 12-09: 실거래는 아침 자동 판단으로 '거래량 2배부터'로
+        바뀌었는데 페이퍼는 새벽에 켜질 때 읽은 기본 전략(거래량 3배) 그대로라, 같은 카페24 신호(거래량 2.7배)를
+        실거래는 사고 페이퍼는 막았다. 후보·동전주 탭은 자기 전략이 따로라 제외. 보유·주문이 없을 때만 바꾼다."""
+        peer = getattr(self, "peer", None)
+        if (not self.shadow or peer is None or getattr(self, "variant", "") in ("cand", "penny")
+                or peer.s.wf_pick == self.s.wf_pick and peer.s.wf_trade == self.s.wf_trade):
+            return
+        if self.pf.positions or self.om.active_orders():
+            return
+        keep = {"capital": self.s.risk.capital, "capital_max": False, "tax_exempt": set(self.s.risk.tax_exempt),
+                "commission_rate": self.s.risk.commission_rate}     # 페이퍼 가상 운용 금액·수수료율은 그대로
+        for sec in ("strategy", "risk", "scanner", "regime"):
+            getattr(self.s, sec).__dict__.update(copy.deepcopy(vars(getattr(peer.s, sec))))
+        self.s.risk.__dict__.update(keep)
+        self.s.wf_pick, self.s.wf_trade = peer.s.wf_pick, peer.s.wf_trade
+        self._sync_inverse()
+        self.strategy = make_strategy(self.s)
+        self._tick_strategy = getattr(self.strategy, "tick_driven", False)
+        self._apply_auto_hold()
+        self._profile_dirty = False
+        self._today_pick = self.s.wf_pick or self._default_pick()
+        self.log("info", f"실거래와 같은 전략으로 맞춤: {self.auto_label()}")
 
     def _maybe_start_tune(self, reason: str) -> None:
         if self.tuner is None or (self._tune_task and not self._tune_task.done()):
@@ -1700,6 +1725,7 @@ class Engine:
                 path = write_day_report(self)
                 if path:
                     self.log("info", "오늘 매매 보고서를 만들었습니다 (기록 칸의 '보고서' 버튼)", "report")
+        self._guard("페이퍼 전략 맞추기", self._follow_peer)
         self._guard("개장 전 브리핑", lambda: self._maybe_brief(now))
         await self._guard_async("경제 일정 정리", lambda: self._event_flatten(now))
         # 시작 직후·미뤄 둔 자동 판단: 모든 시장이 장외일 때 (10분마다 확인)
@@ -2217,15 +2243,20 @@ class Engine:
                 except BrokerError as e:
                     sv.skip(day, f"주문가능금액 조회 실패 ({e.code}), 잠시 뒤 다시 시도", done=False)
                     return
+            asks = {}
+            for it in list(sv.active()):
+                asks[it["symbol"]] = await self._saver_price(it["symbol"])
+            want = sv.pooled_plan({k: v for k, v in asks.items() if v})
+            pool = sum(max(0.0, float(i["carry"])) for i in sv.active())
             for it in list(sv.active()):
                 sym = it["symbol"]
-                ask = await self._saver_price(sym)
+                ask = asks.get(sym)
                 if not ask:
                     notes.append(f"{it['name']} 가격 없음")
                     continue
-                qty = sv.plan(sym, ask)
+                qty = want.get(sym, 0)
                 if qty <= 0:
-                    notes.append(f"{it['name']} 1주({fmt_px(sym, ask)})까지 모으는 중")
+                    notes.append(f"{it['name']} 모으는 중 (1주 {fmt_px(sym, ask)})")
                     continue
                 if bp is None:                                            # 페이퍼·데모: 가상 체결
                     sv.filled(day, sym, qty, ask, qty * ask * 0.00015)
@@ -2250,7 +2281,7 @@ class Engine:
                     self.journal.write(now, "save_buy", s=sym, qty=got, px=px)
                 elif why:
                     notes.append(f"{it['name']} {why}")
-            sv.skip(day, f"{day} " + (" · ".join(notes) if notes else "살 것 없음"))
+            sv.skip(day, f"{day} " + (" · ".join(notes) if notes else "살 것 없음") + f" · 모은 돈 {round(pool):,}원")
         except Exception as e:  # noqa: BLE001
             log.exception("saver: %r", e)
             sv.skip(day, f"오류로 오늘은 건너뜀: {e!r}")

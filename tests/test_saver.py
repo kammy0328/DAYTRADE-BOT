@@ -130,17 +130,37 @@ def test_near_miss_recorded_and_signal_unchanged(settings):
 
 
 async def test_basket_splits_daily_amount(eng):
-    """바구니: 하루 금액을 비율대로 나눠 종목마다 1주가 되면 산다."""
+    """바구니: 모은 돈을 한 통으로 보고 목표 비율보다 가장 모자란 종목부터 1주씩 (12-09)."""
     basket = [{"symbol": "114800", "weight": 2}, {"symbol": "069500", "weight": 1}]
     assert (await eng.command("save_config", {"on": True, "amount": 3000, "basket": basket}))["ok"]
     await eng._saver_tick()
-    # 114800: 2,000원 → 1,305원 1주 / 069500(가짜 시세 1,305원): 1,000원 → 아직 못 삼
-    assert eng.trading.placed == [("114800", Side.BUY, 1, "MARKET")]
+    # 3,000원 통: 114800(목표 2,000원) 먼저 1주, 남은 돈으로 069500(목표 1,000원) 1주 — 둘 다 1,305원
+    assert sorted(eng.trading.placed) == sorted([("114800", Side.BUY, 1, "MARKET"), ("069500", Side.BUY, 1, "MARKET")])
     v = eng.saver.view()
-    assert v["shares"] == 1 and abs(next(i for i in v["basket"] if i["symbol"] == "069500")["carry"] - 1000) < 1e-6
-    eng.clock._now += timedelta(days=1)
-    await eng._saver_tick()
-    assert ("069500", Side.BUY, 1, "MARKET") in eng.trading.placed and len(eng.saver.view()["series"]) == 2
+    assert v["shares"] == 2 and sum(i["carry"] for i in v["basket"]) < 400
+
+
+def test_pooled_plan_waits_for_most_needed():
+    from execution.saver import Saver
+
+    class DB:
+        def __init__(self): self.kv = {}
+        def kv_get(self, k, d=None): return self.kv.get(k, d)
+        def kv_set(self, k, v): self.kv[k] = v
+    sv = Saver(DB())
+    sv.set_basket([("069500", "KODEX 200", 1), ("360750", "TIGER 미국S&P500", 1), ("411060", "ACE KRX금현물", 1)])
+    asks = {"069500": 82505, "360750": 23740, "411060": 22390}
+    bought = []
+    for day in range(1, 61):
+        sv.fund(f"d{day}")
+        for s, q in sv.pooled_plan(asks).items():
+            sv.filled(f"d{day}", s, q, asks[s])
+            bought.append((day, s))
+    first = {s: next(d for d, x in bought if x == s) for s in asks}
+    assert first["411060"] <= 4 and first["360750"] <= 7 and first["069500"] <= 20     # 예전(하루 1만원): 7·8·25일
+    inv = {i["symbol"]: i["invested"] for i in sv.st["basket"]}
+    tot = sum(inv.values())
+    assert all(0.25 <= v / tot <= 0.42 for v in inv.values())                      # 비율은 1/3 근처
 
 
 def test_legacy_single_symbol_migrates(settings):

@@ -217,3 +217,48 @@ async def test_detail_only_kinds_are_quiet_by_default(settings):
     n.detail = True
     await n.send("REPORT", "마감", 0)
     assert len(n.sent) == 2
+
+
+def test_paper_follows_live_strategy(settings, clock):
+    """12-09: 실거래는 아침에 '거래량 2배부터'로 바뀌었는데 페이퍼는 기본(3배) 그대로라 같은 신호를 페이퍼만 막았다."""
+    import copy as _c
+    from engine import Engine
+    settings.mode = "demo"
+    live = Engine(settings, clock=clock)
+    ps = _c.deepcopy(settings)
+    paper = Engine(ps, clock=clock, shadow=True)
+    try:
+        paper.peer = live
+        paper.s.risk.capital = 358_000
+        live.s.wf_pick, live.s.scanner.min_rvol = "rvol2", 2.0
+        paper._follow_peer()
+        assert paper.s.wf_pick == "rvol2" and paper.s.scanner.min_rvol == 2.0
+        assert paper.s.risk.capital == 358_000                      # 가상 운용 금액은 그대로
+        live.s.scanner.min_rvol = 3.0                              # 깊은 복사: 실거래 값을 바꿔도 페이퍼는 안 따라 바뀜
+        assert paper.s.scanner.min_rvol == 2.0
+    finally:
+        live.db.close()
+        paper.db.close()
+
+
+async def test_regime_lock_holds_minimum_time(settings, clock):
+    """시장 필터 3분 유지 후보: -1.5% 근처에서 잠김·해제가 1분마다 바뀌지 않게."""
+    from market_data.regime_filter import RegimeFilter
+    class MD:
+        async def get_index_prices(self, syms):
+            return {}
+    rf = RegimeFilter(settings, md=MD(), candles=None, clock=clock)
+    rf.r.min_lock_s = 180
+    reasons = iter(["KOSPI -1.55% 급락", "", "", "", ""])
+    rf.evaluate = lambda: next(reasons)
+    rf.indices = {}
+
+    async def step(sec):
+        clock.advance(sec)
+        await rf.update()
+        return rf.lock_reason
+    assert "급락" in await step(1)
+    assert "급락" in await step(60)          # 1분 뒤 풀릴 조건이어도 유지
+    assert "급락" in await step(60)
+    assert await step(70) == ""              # 3분 넘으면 풀림
+    rf.r.min_lock_s = 0

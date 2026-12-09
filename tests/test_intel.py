@@ -156,3 +156,35 @@ def test_ai_propose_saves_and_merges_into_candidates(tmp_path, monkeypatch):
 def test_ai_propose_ignores_bad_answers(tmp_path, monkeypatch, bad):
     monkeypatch.setattr(ac, "DATA_DIR", tmp_path)
     assert asyncio.run(ac.propose("US", FakeClaude(bad), {}, {}, {}, {}, today="2026-12-08")) == []
+
+
+def test_ask_json_reads_tool_answer_and_trailing_commas(tmp_path):
+    """12-09: 자산 배분 답을 JSON 으로 못 읽던 문제 → 도구 형식(schema)으로 받고, 글로 와도 끝 쉼표는 봐준다."""
+    import asyncio
+    from intel.claude_api import Claude, parse_json
+    assert parse_json('설명\n{"a": [1, 2,], "b": 1,}\n') == {"a": [1, 2], "b": 1}
+
+    class R:
+        def __init__(self, data): self.data, self.status = data, 200
+        async def json(self, content_type=None): return self.data
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class S:
+        closed = False
+        def __init__(self, replies): self.replies, self.bodies = replies, []
+        def post(self, url, json=None, headers=None):
+            self.bodies.append(json)
+            return R(self.replies.pop(0))
+        async def close(self): pass
+
+    c = Claude("sk-test", tmp_path / "u.json", daily_usd=0)
+    c._session = S([{"content": [{"type": "tool_use", "name": "answer", "input": {"targets": [{"bucket": "현금", "pct": 100}]}}],
+                     "usage": {"input_tokens": 10, "output_tokens": 5}, "stop_reason": "tool_use"}])
+    out = asyncio.run(c.ask_json("s", "u", schema={"type": "object"}))
+    assert out == {"targets": [{"bucket": "현금", "pct": 100}]}
+    assert c._session.bodies[0]["tool_choice"]["name"] == "answer"
+    c._session = S([{"content": [{"type": "text", "text": '{"summary": "잘'}], "usage": {}, "stop_reason": "max_tokens"},
+                    {"content": [{"type": "text", "text": '{"summary": "끝"}'}], "usage": {}, "stop_reason": "end_turn"}])
+    assert asyncio.run(c.ask_json("s", "u", max_tokens=100)) == {"summary": "끝"}
+    assert c._session.bodies[1]["max_tokens"] == 200                      # 잘리면 두 배로 다시

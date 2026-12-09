@@ -113,6 +113,28 @@ class Saver:
         it = self.item(sym)
         return int(it["carry"] // (ask * 1.003)) if it and ask and ask > 0 else 0
 
+    def pooled_plan(self, asks: dict[str, float]) -> dict[str, int]:
+        """모은 돈을 한 통으로 보고, 목표 비율보다 '몇 주어치' 가장 모자란 종목부터 1주씩 산다.
+        12-09: 하루 9,000원을 셋으로 나눠 종목마다 1주 값이 찰 때까지 기다리니 KODEX 200(8만원대)은 28일, 나머지도 8일 동안
+        아무것도 안 샀다 → 통으로 모으면 3일째부터 사고, 비율은 몇 주 안에 1/3씩으로 맞춰진다 (가장 모자란 종목을 못 사면 기다림)."""
+        act = [i for i in self.active() if asks.get(i["symbol"])]
+        pool = sum(max(0.0, float(i["carry"])) for i in self.active())
+        inv = {i["symbol"]: float(i["invested"]) for i in act}
+        out: dict[str, int] = {}
+        for _ in range(50):
+            if not act:
+                break
+            tot = sum(inv.values()) + pool
+            px = {i["symbol"]: asks[i["symbol"]] * 1.003 for i in act}
+            gap = {i["symbol"]: i["weight"] * tot - inv[i["symbol"]] for i in act}
+            k = max(gap, key=lambda s: gap[s] / px[s])
+            if gap[k] < px[k] * 0.5 or pool < px[k]:
+                break
+            out[k] = out.get(k, 0) + 1
+            inv[k] += px[k]
+            pool -= px[k]
+        return out
+
     def skip(self, day: str, note: str, done: bool = True) -> None:
         self.st["note"] = note
         if done:
@@ -126,7 +148,16 @@ class Saver:
         cost = qty * px + fees
         it["shares"] = int(it["shares"]) + qty
         it["invested"] = float(it["invested"]) + cost
+        rest = cost - max(0.0, float(it["carry"]))
         it["carry"] = max(0.0, float(it["carry"]) - cost)
+        for o in sorted(self.active(), key=lambda i: -float(i["carry"])):    # 모자란 만큼은 다른 종목 몫에서 (통으로 모으기)
+            if rest <= 0:
+                break
+            if o is it:
+                continue
+            take = min(rest, max(0.0, float(o["carry"])))
+            o["carry"] = float(o["carry"]) - take
+            rest -= take
         it["px"] = px
         self.st["buys"] = (self.st["buys"] + [[day, qty, px, sym]])[-600:]
         self.save()

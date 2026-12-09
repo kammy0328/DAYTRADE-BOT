@@ -132,6 +132,15 @@ class PennyLanes:
             return False
         return bool(body.get("proven"))
 
+    def _proof_note(self, m: str) -> str:
+        """검증을 못 넘은 이유 (자동 판단이 남긴 한 줄): 예) 성적 쌓는 중 (2/20거래일)."""
+        from config.settings import DATA_DIR
+        try:
+            body = json.loads((DATA_DIR / f"active_params_{m.lower()}_penny.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        return str(body.get("why") or "")[:140]
+
     async def start(self, m: str, live: bool = False):
         from config.settings import load_settings
         from broker.toss_client import REQ_PRIO
@@ -210,7 +219,8 @@ class PennyLanes:
         if x["mode"] == "paper":
             if not tuning:                                            # 계산 중엔 반쪽 결과로 정하지 않는다
                 ok, why = promote_check(self._proven(m), self._live_ok(m), x.get("demoted_at"), today)
-                x["why"] = why
+                note = self._proof_note(m) if not ok and self._live_ok(m) else ""
+                x["why"] = f"{why} · {note}" if note else why
                 if ok:
                     x.update(mode="live", since=today, bad=0)
                     log.warning("%s 동전주 탭을 실거래로 올립니다: %s", m, why)

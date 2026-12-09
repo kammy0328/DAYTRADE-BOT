@@ -35,10 +35,12 @@ def parse_json(text: str):
     for opener, closer in (("{", "}"), ("[", "]")):
         i, j = text.find(opener), text.rfind(closer)
         if 0 <= i < j:
-            try:
-                return json.loads(text[i:j + 1])
-            except ValueError:
-                continue
+            chunk = text[i:j + 1]
+            for cand in (chunk, re.sub(r",\s*([}\]])", r"\1", chunk)):     # 끝 쉼표가 붙어 와도
+                try:
+                    return json.loads(cand)
+                except ValueError:
+                    continue
     return None
 
 
@@ -92,8 +94,9 @@ class Claude:
 
     # ------------------------------------------------------------------ 호출
     async def ask_json(self, system: str, user: str, model: str = MODEL_FAST, max_tokens: int = 600,
-                       purpose: str = "") -> object | None:
-        """JSON 답을 기대하는 질문. 키 없음·예산 초과·오류면 None (매매는 영향 없음)."""
+                       purpose: str = "", schema: dict | None = None) -> object | None:
+        """JSON 답을 기대하는 질문. 키 없음·예산 초과·오류면 None (매매는 영향 없음).
+        schema 를 주면 도구 호출 형식으로 받아 API 가 JSON 모양을 보장한다 (12-09: 자산 배분 답을 JSON 으로 못 읽던 문제)."""
         if not self.ready:
             self.last_error = "Claude API 키 없음"
             return None
@@ -104,6 +107,9 @@ class Claude:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
         body = {"model": model, "max_tokens": max_tokens, "system": system,
                 "messages": [{"role": "user", "content": user}]}
+        if schema is not None:
+            body["tools"] = [{"name": "answer", "description": "판단 결과를 이 형식으로 낸다", "input_schema": schema}]
+            body["tool_choice"] = {"type": "tool", "name": "answer"}
         headers = {"x-api-key": self.key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         for attempt in range(3):
             try:
@@ -112,11 +118,18 @@ class Claude:
                     if r.status == 200:
                         usage = data.get("usage") or {}
                         self._add_usage(model, int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), purpose)
-                        text = "".join(c.get("text", "") for c in data.get("content") or [] if c.get("type") == "text")
+                        blocks = data.get("content") or []
+                        tool = next((c.get("input") for c in blocks if c.get("type") == "tool_use"), None)
+                        text = "".join(c.get("text", "") for c in blocks if c.get("type") == "text")
                         self.last_error = ""
-                        out = parse_json(text)
+                        out = tool if isinstance(tool, (dict, list)) else parse_json(text)
                         if out is None:
-                            self.last_error = "답을 JSON 으로 읽지 못함"
+                            cut = data.get("stop_reason") == "max_tokens"
+                            self.last_error = "답이 길어 중간에 잘림" if cut else "답을 JSON 으로 읽지 못함"
+                            log.warning("Claude %s: %s · 답 앞부분 %r", purpose or "ask_json", self.last_error, text[:200])
+                            if cut and attempt < 2:
+                                body["max_tokens"] = int(body["max_tokens"] * 2)
+                                continue
                         return out
                     err = (data.get("error") or {}).get("message") if isinstance(data, dict) else ""
                     self.last_error = f"HTTP {r.status}: {err or ''}"[:160]

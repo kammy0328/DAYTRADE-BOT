@@ -53,6 +53,8 @@ LABELS = {
     "rvol2": "모멘텀 돌파 (거래량 2배부터)",
     "inv_cool15": "모멘텀 돌파 (인버스 판 뒤 15분 쉼)",
     "rvol2_pb": "눌림 재돌파 (거래량 2배부터)",
+    "lock3": "기본 · 시장 필터 3분 유지",
+    "rvol2_staged_lock3": "거래량 2배 + 단계별 청산 · 시장 필터 3분 유지",
     "mom_wide": "모멘텀 돌파 (급등주 등락 20%까지)",
     "inv_strict": "모멘텀 돌파 (인버스는 지수 -1% 이상일 때만)",
     "mom_bull": "모멘텀 돌파 + 상승장 지수 ETF 보유",
@@ -527,7 +529,8 @@ def _decide_lane(self, mat: dict[str, dict[str, float]]) -> dict:
                f"신뢰도 {v['conf'] * 100:.0f}%) → 실거래 후보")
     elif len(keys) < LANE_MIN_DAYS or not st:
         pick, proven = default, False
-        why = f"성적 쌓는 중 ({len(keys)}/{MIN_DAYS}거래일). 기본 후보로 가상 매매만 합니다"
+        why = (f"성적 쌓는 중 ({len(keys)}/{MIN_DAYS}거래일, 토스가 동전주 지난 분봉을 며칠치만 줘서 매일 쌓는 중). "
+               f"기본 후보로 가상 매매만 합니다")
     else:
         pick, proven = max(st, key=lambda k: st[k]["sum"]), False
         v = st[pick]
@@ -535,7 +538,7 @@ def _decide_lane(self, mat: dict[str, dict[str, float]]) -> dict:
                f"신뢰도 {v['conf'] * 100:.0f}%). 가상 매매로만 기록을 쌓습니다")
     pv = st.get(pick) or {}
     write_active(self.market, pick, pv.get("sum", 0.0), len(keys), "next", lane=self.lane,
-                 extra={"proven": proven, "replay_mdd": pv.get("mdd", 0.0), "conf": pv.get("conf", 0.0)})
+                 extra={"proven": proven, "replay_mdd": pv.get("mdd", 0.0), "conf": pv.get("conf", 0.0), "why": why})
     self.last_result = {"pick": pick, "label": label(pick), "trade": True, "proven": proven, "days": len(keys),
                         "ranking": ranking, "why": why}
     self.status = f"다음 거래일: {label(pick)} · {why}"

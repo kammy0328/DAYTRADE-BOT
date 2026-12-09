@@ -10,7 +10,7 @@ class FakeClaude:
     def __init__(self, out):
         self.out, self.calls = out, []
 
-    async def ask_json(self, system, user, model, max_tokens, purpose):
+    async def ask_json(self, system, user, model, max_tokens, purpose, schema=None):
         self.calls.append(json.loads(user.split("\n", 1)[1]))
         return self.out
 

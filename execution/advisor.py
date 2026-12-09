@@ -38,6 +38,23 @@ JSON 형식:
  "watch": ["지켜볼 것 한 줄"]}"""
 
 
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "targets": {"type": "array", "items": {"type": "object", "properties": {
+            "bucket": {"type": "string"}, "pct": {"type": "number"}, "why": {"type": "string"}},
+            "required": ["bucket", "pct", "why"]}},
+        "moves": {"type": "array", "items": {"type": "object", "properties": {
+            "from": {"type": "string"}, "to": {"type": "string"}, "krw": {"type": "number"},
+            "urgency": {"type": "string"}, "why": {"type": "string"}},
+            "required": ["from", "to", "krw", "urgency", "why"]}},
+        "watch": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["summary", "targets", "moves", "watch"],
+}
+
+
 def _now_kst() -> datetime:
     return datetime.now(KST)
 
@@ -186,7 +203,7 @@ class Advisor:
             facts = await self.facts()
             from intel.claude_api import MODEL_SMART
             res = await claude.ask_json(SYSTEM, "지금 상태 (JSON):\n" + json.dumps(facts, ensure_ascii=False, default=str),
-                                        MODEL_SMART, 1800, "advisor")
+                                        MODEL_SMART, 3000, "advisor", schema=SCHEMA)
             if not isinstance(res, dict) or not res.get("targets"):
                 self.error = getattr(claude, "last_error", "") or "판단을 읽지 못했습니다"
                 self.st["at"] = time.time() - EVERY_S + 1800     # 30분 뒤 다시

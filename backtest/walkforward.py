@@ -83,6 +83,10 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             # 더 긴 기간에서 다시 겨루게 한다 (자동 판단 신뢰도 80%를 넘을 때만 바뀜)
             "rvol2": {"scanner.min_rvol": 2.0},
             "rvol2_pb": {"strategy.name": "pullback", "scanner.min_rvol": 2.0},
+            # 12-09 국내: 지수가 -1.5% 근처를 오가며 시장 필터가 09:00~09:21 사이 20번 넘게 잠김·해제.
+            # 한 번 잠기면 3분은 유지 → 리플레이로 지금 1등(거래량 2배 + 단계별 청산)과 기본에 각각 붙여 겨룬다
+            "lock3": {"regime.min_lock_s": 180},
+            "rvol2_staged_lock3": {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged", "regime.min_lock_s": 180},
             **missed_candidates.active(market),          # 막힌 신호가 자꾸 올랐던 조건만 한 단계 낮춘 후보
             **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
 

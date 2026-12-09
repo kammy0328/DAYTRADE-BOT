@@ -49,6 +49,7 @@ class RegimeFilter:
         self.clock = clock
         self.indices = {sym: IndexState(sym) for sym in self.r.indices}
         self.lock_reason = ""
+        self._locked_at: datetime | None = None
         self.symbol_cooldown: dict[str, datetime] = {}
         self._last_candle_sync: datetime | None = None
         self._last_display: datetime | None = None
@@ -108,7 +109,14 @@ class RegimeFilter:
                     log.warning("지수 분봉 실패 %s: %s", sym, e)
         if need_candles:
             self._last_candle_sync = now
-        self.lock_reason = self.evaluate()
+        reason = self.evaluate()
+        hold = int(getattr(self.r, "min_lock_s", 0) or 0)
+        if reason and not self.lock_reason:
+            self._locked_at = now
+        elif not reason and self.lock_reason and hold and self._locked_at is not None \
+                and (now - self._locked_at).total_seconds() < hold:
+            reason = self.lock_reason                 # 잠긴 지 얼마 안 됐으면 유지 (잠김·해제가 1분마다 바뀌지 않게)
+        self.lock_reason = reason
 
     def _rebuild_5m(self, st: IndexState, bars: list[dict], now: datetime) -> None:
         agg: dict[datetime, float] = {}
