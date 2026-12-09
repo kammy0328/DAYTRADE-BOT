@@ -426,6 +426,8 @@ class Runner:
         self.penny = self.ui.penny = PennyLanes(self, DATA_DIR)   # 동전주 탭 (국내·미국): 가상 매매 → 조건 통과 시 실거래
         from execution.trend import TrendSleeves
         self.trend = self.ui.trend = TrendSleeves(self, DATA_DIR)  # 중기 추세 (국내·미국): 가상 → 검증·조건 통과 시 실거래
+        from execution.overnight import OvernightSleeve
+        self.overnight = self.ui.overnight = OvernightSleeve(self, DATA_DIR)   # 밤사이 보유 (국내 KODEX 200)
         from execution.advisor import Advisor
         self.advisor = Advisor(DATA_DIR, self)                    # 자산 배분 판단 (Claude)
         self.ui.on_advice = self.handle_advice
@@ -522,11 +524,12 @@ class Runner:
                             e.trend_reserve = (lambda m=m: self.trend.reserve(m))
                             e.trend_syms = self.trend.symbols(m)
                     await self.trend.tick()
+                    await self.overnight.tick()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
                 logging.getLogger("main").warning("중기 추세 점검 실패", exc_info=True)
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)                   # 밤사이 보유는 단일가 몇 분 안에 주문해야 해서 30초마다
 
     async def _alloc_loop(self) -> None:
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz

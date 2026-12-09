@@ -2328,7 +2328,7 @@ class Engine:
         finally:
             self._test_busy = False
             # 매도 체결이 잔고 조회에 반영될 시간을 준 뒤 대조 제외를 푼다
-            asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
+            asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))   # noqa: B023
 
     # ------------------------------------------------------------------ 대기 자금 모으기 (기본 꺼짐)
     SAVER_DEMO_PX = {"069500": 58_000.0, "360750": 24_500.0, "411060": 31_000.0}
@@ -2456,7 +2456,8 @@ class Engine:
         finally:
             asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
 
-    async def lane_trade(self, sym: str, side: str, qty: int, ref_px: float, tag: str = "trd") -> tuple[int, float, float, str]:
+    async def lane_trade(self, sym: str, side: str, qty: int, ref_px: float, tag: str = "trd",
+                         wait_s: float = 30.0) -> tuple[int, float, float, str]:
         """중기 추세 실거래 시장가 1건 (매수·매도). (체결 수량, 평균가, 수수료+세금, 실패 이유).
         산 수량은 단타 봇이 팔지 않는 보유분(baseline)에 넣고, 판 수량은 뺀다."""
         if not isinstance(self.trading, TossClient) or self.mode != "live":
@@ -2471,7 +2472,7 @@ class Engine:
             except BrokerError as e:
                 self.log("warn", f"중기 추세 주문 거부: {sym} {e.code} {e.message}", "save")
                 return 0, 0.0, 0.0, f"주문 거부 {e.code}"
-            u, st = await self._await_order(oid)
+            u, st = await self._await_order(oid, timeout=wait_s)   # 단일가 주문은 단일가가 끝날 때까지 기다림
             got = int(getattr(u, "filled_qty", 0) or 0) if u else 0
             if st != OrderState.FILLED:
                 try:

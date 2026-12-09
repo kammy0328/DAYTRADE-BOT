@@ -1641,6 +1641,32 @@
     }
     TRD.data = d;
     ["KR", "US"].forEach((m) => renderTrend(m, d[m]));
+    if (d.ON) renderOvernight(d.ON);
+  }
+  function renderOvernight(v) {
+    const box = $("#trON");
+    const key = JSON.stringify(v);
+    if (TRD.key.ON === key) return;
+    TRD.key.ON = key;
+    const live = v.mode === "live";
+    const won = (x) => Math.round(x || 0).toLocaleString("ko-KR") + "원";
+    const ret = v.paper_start ? v.paper_value / v.paper_start - 1 : 0;
+    const head = `<div class="tr-head"><h2>밤사이 보유</h2><span class="sv-badge${live ? " on" : ""}">${live ? "실거래" : "가상"}</span>`
+      + `<button type="button" class="ver" data-tr-share="ON">몫 ${Math.round((v.share || 0) * 100)}%</button></div>`;
+    const top = live
+      ? `<div class="tr-v">${won(v.live_pnl)}<small>실거래 누적 손익</small></div>`
+      : `<div class="tr-v">${won(v.paper_value)}<small class="${cls(ret)}">${v.paper_start ? pct(ret) : ""}</small></div>`;
+    const sg = v.sig || {};
+    const sig = sg.above == null ? "오늘 15:21 에 판단" : `${sg.day} 150일 평균 ${sg.above ? "위" : "아래"} ${pct(sg.gap)}`;
+    const rows = `<div class="tr-list"><div class="tr-r h"><span>종목</span><span>신호</span><span>왕복</span><span>보유</span></div>`
+      + `<div class="tr-r"><b>${escapeHtml(v.name)}</b><span class="${sg.above ? "on" : "off"}">${escapeHtml(sig)}</span>`
+      + `<span>${v.trips || 0}번</span><span>${(live ? v.live_qty : v.paper_qty) ? (live ? v.live_qty : v.paper_qty) + "주" : "-"}</span></div></div>`;
+    const recent = (v.trades || []).filter((t) => t[3] === "SELL").slice(0, 5)
+      .map((t) => `${t[0].slice(5)} ${t[6] == null ? "" : pct(t[6])}`).join(" · ");
+    const va = v.valid || {};
+    const valid = va.why ? `<p class="tr-valid">${va.ok ? "<b>검증 통과</b> · " : "<b>검증 미통과</b> · "}${escapeHtml(va.why.replace(/^검증 실패: /, ""))}</p>` : "";
+    box.innerHTML = head + top + `<p class="tr-why">${escapeHtml(v.why || "상태를 확인하는 중")}</p>` + rows + valid
+      + `<p class="tr-note">${escapeHtml(v.note || "15:21~15:27 종가 단일가에 사서 다음 날 시가에 팝니다")}${recent ? " · 최근 " + recent : ""}</p>`;
   }
   function renderTrend(m, v) {
     const box = $(`#tr${m}`);
@@ -1677,7 +1703,9 @@
     if (!b) return;
     const m = b.dataset.trShare;
     const cur = Math.round((((TRD.data || {})[m] || {}).share || 0.1) * 100);
-    const v = prompt(`${m === "KR" ? "국내" : "미국"} 중기 추세에 총자산의 몇 %를 쓸까요? (2~50)`, String(cur));
+    const what = m === "ON" ? "밤사이 보유에 총자산의 몇 %를 쓸까요? (5~90, 낮에는 단타가 같은 돈을 씁니다)"
+      : `${m === "KR" ? "국내" : "미국"} 중기 추세에 총자산의 몇 %를 쓸까요? (2~50)`;
+    const v = prompt(what, String(cur));
     if (v == null) return;
     const r = await jsonPost("/api/trend", { m, share: Number(v) / 100 });
     toast(r.msg || (r.ok ? "바꿨습니다" : "바꾸지 못했습니다"), !r.ok);

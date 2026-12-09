@@ -462,9 +462,18 @@ class UIServer:
         tr = getattr(self, "trend", None)
         if tr is None:
             return web.json_response({"ok": False, "msg": "토스 연결 뒤에 켜집니다"})
+        ov = getattr(self, "overnight", None)
         if req.method == "GET":
-            return web.Response(text=_dumps({m: tr.view(m) for m in ("KR", "US")}), content_type="application/json")
+            d = {m: tr.view(m) for m in ("KR", "US")}
+            if ov is not None:
+                d["ON"] = ov.view()
+            return web.Response(text=_dumps(d), content_type="application/json")
         body = await req.json()
+        if str(body.get("m") or "").upper() == "ON" and ov is not None:
+            try:
+                return web.json_response(ov.set_share(float(body.get("share"))))
+            except (TypeError, ValueError):
+                return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
         try:
             share = float(body.get("share"))
         except (TypeError, ValueError):

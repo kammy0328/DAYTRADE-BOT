@@ -846,8 +846,8 @@ body.coin-on .bar-mid .chip, body.dash-on .bar-mid .chip { display: none; }
 .hold { grid-row: 2 / 7; grid-column: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(300px, 1fr) auto minmax(170px, 27vh);
   overflow-y: auto; transition: opacity .25s ease, transform .3s var(--ease); }
 /* 중기 추세 (국내 · 미국 나란히) */
-.trend-row { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
-.trend-row .panel:first-child { border-right: 1px solid var(--line); }
+.trend-row { display: grid; grid-template-columns: 1fr 1fr 1fr; border-bottom: 1px solid var(--line); }
+.trend-row .panel:not(:last-child) { border-right: 1px solid var(--line); }
 .hold .trend { overflow: visible; }
 .tr-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
 .tr-head h2 { margin: 0; }
@@ -887,7 +887,7 @@ body.view-in .hold { opacity: 0; transform: translateX(18px); transition: none; 
 .kind.long { background: transparent; border: 1px solid var(--line-2); color: var(--ink-2); }
 .drow.is-hold { border-top: 1px dashed var(--line-2); margin-top: 6px; }
 @media (max-width: 1100px) { .hold { display: block; } .dash-top.hold-top, .hold-mid, .hold-low, .trend-row { grid-template-columns: 1fr; }
-  .trend-row .panel:first-child { border-right: 0; border-bottom: 1px solid var(--line); } .hold .chart { height: 280px; } .dash-top { grid-template-columns: 1fr 1fr; } }
+  .trend-row .panel:not(:last-child) { border-right: 0; border-bottom: 1px solid var(--line); } .hold .chart { height: 280px; } .dash-top { grid-template-columns: 1fr 1fr; } }
 
 /* 드래그로 글자가 선택되지 않게 (입력 칸만 예외) */
 html, body, body * { -webkit-user-select: none; user-select: none; }
