@@ -527,3 +527,28 @@ async def test_penny_collect_only_for_lanes_after_close(data_dir, monkeypatch):
     assert await t.collect_today() == 0                               # 장 끝나기 전엔 안 함
     monkeypatch.setattr(t, "session_done", lambda: True)
     assert await t.collect_today() == 2 and got == {"n": 2, "include_today": True}
+
+
+async def test_window_does_not_grow_backwards_on_restart(data_dir, monkeypatch):
+    """시세 묶음이 여유로 더 받은 오래된 날은 계산하지 않는다 (재시작마다 비교 기간이 뒤로 늘던 문제)."""
+    keys = _keys(30)
+    body = {"market": "KR", "v": at.MATRIX_VERSION, "penalty": 0, "settled": True,
+            "matrix": {"mom_base": {d: 0.0 for d in keys[2:]}}, "detail": {}}      # 기존 표: 28일
+    (data_dir / "wf_matrix_kr.json").write_text(json.dumps(body))
+    seen = []
+
+    def rep(market, ov, ds, days, **kw):
+        seen.extend(d.isoformat() for d in days)
+        return {d.isoformat(): 0.001 for d in days}
+    monkeypatch.setattr(at, "_replay_blocking", rep)
+    monkeypatch.setattr(at, "candidates", lambda m, lane="": {"mom_base": {}, "new": {"scanner.min_rvol": 2.0}})
+
+    async def build(n, **kw):
+        return FakeDS(keys)                       # 새 후보 때문에 기간 + 2일을 받음
+    t = at.AutoTuner(cs.Settings())
+    t._dataset = build
+    monkeypatch.setattr(t, "session_done", lambda: True)
+    await t.run()
+    saved = json.loads((data_dir / "wf_matrix_kr.json").read_text())["matrix"]
+    assert keys[0] not in seen and keys[1] not in seen
+    assert len(saved["new"]) == 28 and len(saved["mom_base"]) == 28

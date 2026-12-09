@@ -523,6 +523,10 @@ class AutoTuner:
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n, include_today=done)
             days: list[date] = ds.days()
+            if len(have) >= MIN_DAYS and window:
+                # 12-09: 시세 묶음은 여유로 2일 더 받는데, 그 오래된 날까지 계산하면 비교 기간이 재시작마다 뒤로 2일씩 늘어
+                # 다 끝난 후보도 다시 '미완료'가 됐다 (오늘 업데이트 5번에 38일 → 43일). 기간은 앞으로만(새 날짜) 늘린다
+                days = [d for d in days if d.isoformat() >= window[0]]
             plan = {nm: [d for d in days if d.isoformat() not in mat.get(nm, {})] for nm in cands}
             left = sum(len(v) for v in plan.values())        # 남은 리플레이 날짜 수 (남은 시간 계산용)
             self.progress = {"done": 0, "total": sum(1 for v in plan.values() if v), "left_days": left, "eta_s": None,
