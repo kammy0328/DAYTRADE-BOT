@@ -269,6 +269,27 @@ class TrendSleeves:
         v = sum(int(q) * float(x["px"].get(s) or 0.0) for s, q in b["holds"].items())
         return v + (float(b.get("cash") or 0.0) if (mode or x["mode"]) == "paper" else 0.0)
 
+    def min_live(self, m: str) -> float:
+        """실거래 최소 몫: 정해 둔 최소와 '세 종목을 1/3씩 1주 이상' 살 수 있는 금액 중 큰 것.
+        12-10: 미국은 QQQM 1주가 약 $267 라 몫 $600 이면 1/3($200)로 1주도 못 사 나스닥 몫이 비었다."""
+        x = self.book(m)
+        px = [float(x["px"].get(s) or 0) for s, _n, _y in UNIV[m]["risk"]]
+        need = max(px) * len(px) * 1.01 if px and all(px) else 0.0
+        return max(MIN_LIVE[m], need)
+
+    def short_why(self, m: str, bud: float) -> str:
+        """몫이 모자랄 때 이유 (12-10: '미국 주문가능 $900 인데 왜 모자라냐' → 몫이 어디서 나오는지 함께 적음)."""
+        x = self.book(m)
+        unit = (lambda v: f"{v:,.0f}원") if m == "KR" else (lambda v: f"${v:,.0f}")
+        nv = getattr(getattr(self.r, "assets", None), "now_view", None) or {}
+        main = (getattr(self.r, "engines", {}) or {}).get(m)
+        dt = getattr(getattr(getattr(main, "s", None), "risk", None), "capital", None)
+        txt = (f"이 기능 몫은 총자산 {float(nv.get('total') or 0):,.0f}원의 {x['share'] * 100:.0f}% = {unit(bud)} 이고, "
+               f"세 종목을 1/3씩 1주 이상 사려면 {unit(self.min_live(m))} 이 필요해 가상 매매만 합니다")
+        if dt:
+            txt += f" (주문가능 중 {unit(float(dt))} 은 {'국내' if m == 'KR' else '미국'} 단타 운용 금액)"
+        return txt + ". 몫을 올리면 단타 운용 금액이 그만큼 줄어듭니다"
+
     def reserve(self, m: str) -> float:
         """메인 단타 실거래가 남겨 둘 돈: 실거래 중이면 몫 중 아직 ETF 로 안 바꾼 만큼."""
         x = self.book(m)
@@ -476,9 +497,8 @@ class TrendSleeves:
                 why = "메인 단타가 실거래가 아니라 가상 매매만 합니다"
             elif days < PAPER_DAYS:
                 why = f"가상 매매 {days}/{PAPER_DAYS}거래일 (지나면 실거래)"
-            elif bud < MIN_LIVE[m]:
-                why = (f"이 기능 몫이 {bud:,.0f}{'원' if m == 'KR' else '달러'}로 최소 "
-                       f"{MIN_LIVE[m]:,.0f}{'원' if m == 'KR' else '달러'}보다 적어 가상 매매만 합니다")
+            elif bud < self.min_live(m):
+                why = self.short_why(m, bud)
             elif x.get("demoted_at") and _weekdays_between(x["demoted_at"], tk) < COOLDOWN_DAYS:
                 why = f"실거래에서 내려온 지 {_weekdays_between(x['demoted_at'], tk)}거래일 (10일 뒤 다시 봅니다)"
             else:
@@ -495,7 +515,7 @@ class TrendSleeves:
             reason = "메인 단타가 실거래가 아님"
         elif int(x.get("bad") or 0) >= 2:
             reason = "긴 기간 검증이 두 번 연속 실패"
-        elif bud and bud < MIN_LIVE[m] * 0.5:
+        elif bud and bud < self.min_live(m) * 0.5:
             reason = "이 기능 몫이 최소 금액의 절반 아래"
         if reason:
             x["mode"] = "paper"
@@ -620,7 +640,7 @@ class TrendSleeves:
                 "paper_started": pb.get("started"), "live_value": lv, "live_flow": lb.get("flow") or 0.0,
                 "live_since": lb.get("since"), "rebal": (lb if x["mode"] == "live" else pb).get("rebal"),
                 "next": nxt.isoformat(), "trades": x["trades"][-40:][::-1], "hist": x["hist"][-400:],
-                "min_live": MIN_LIVE[m], "ma": MA_DAYS}
+                "min_live": self.min_live(m), "ma": MA_DAYS}
 
     def set_share(self, m: str, share: float) -> dict:
         if not 0.02 <= share <= 0.5:

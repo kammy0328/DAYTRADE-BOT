@@ -169,7 +169,7 @@ def test_no_promotion_when_validation_fails_or_budget_small(tmp_path):
     x["paper"]["started"] = "2025-12-01"
     x["valid"] = {"ok": True, "why": "통과", "at": 1}
     asyncio.run(tr.tick())
-    assert x["mode"] == "paper" and "최소" in x["why"]
+    assert x["mode"] == "paper" and "1주 이상" in x["why"]
     x["valid"] = {"ok": False, "why": "검증 실패: 테스트", "at": 1}
     tr.r.assets.now_view["total"] = 50_000_000
     asyncio.run(tr.tick())
@@ -235,3 +235,16 @@ def test_short_data_retries_soon_and_full_history_uses_daily_url(tmp_path):
         aiohttp.ClientSession = orig
     assert calls == ["US"]                                      # 'rule' 이 없으면 바로 다시 검증
     assert tr.book("US")["bad"] == 0                            # 자료 부족은 실패 횟수에 안 넣음
+
+
+def test_min_live_covers_one_share_of_each_and_explains_budget(tmp_path):
+    """12-10: 미국 몫 $541 · 최소 $600 이었지만 QQQM($267) 1/3 몫이 1주도 안 됐다 → 최소를 세 종목 1주씩으로."""
+    eng = FakeEngine(mode="live")
+    eng.s = SimpleNamespace(risk=SimpleNamespace(capital=810.19))
+    r = SimpleNamespace(engines={"US": eng}, assets=SimpleNamespace(now_view={"total": 7_157_622}), _shared=None)
+    tr = T.TrendSleeves(r, tmp_path)
+    x = tr.book("US")
+    x["px"] = {"SPYM": 85.25, "QQQM": 267.5, "IEFA": 94.5, "SHY": 81.2}
+    assert tr.min_live("US") == pytest.approx(267.5 * 3 * 1.01)
+    why = tr.short_why("US", 541.0)
+    assert "$541" in why and "$811" in why and "$810" in why and "단타" in why
