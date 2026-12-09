@@ -86,6 +86,11 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             # 12-09 국내: 지수가 -1.5% 근처를 오가며 시장 필터가 09:00~09:21 사이 20번 넘게 잠김·해제.
             # 한 번 잠기면 3분은 유지 → 리플레이로 지금 1등(거래량 2배 + 단계별 청산)과 기본에 각각 붙여 겨룬다
             "lock3": {"regime.min_lock_s": 180},
+            # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
+            "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
+            "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%
+            "plock2": {"risk.daily_profit_lock_pct": 0.02},                    # 하루 +2% 벌면 그날 신규 매수 멈춤
+            "loss15": {"risk.daily_loss_limit": 0.015},                        # 하루 손실 한도 -2.5% → -1.5%
             "rvol2_staged_lock3": {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged", "regime.min_lock_s": 180},
             **missed_candidates.active(market),          # 막힌 신호가 자꾸 올랐던 조건만 한 단계 낮춘 후보
             **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
