@@ -340,3 +340,40 @@ def test_chart_payload_has_tick(settings, clock):
         assert e.chart("114800")["tick"] == 1
     finally:
         e.db.close()
+
+
+async def test_inverse_waits_for_pullback_to_vwap(settings, clock):
+    """후보 '인버스는 VWAP 근처로 눌릴 때만': 12-09 처럼 VWAP 1,255 보다 0.4% 위(1,260)면 사지 않고 기다린다."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from core.clock import Phase
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        r = e.s.regime
+        r.inverse_symbols, r.inverse_mode, r.inverse_wait_min = ["114800"], "hold", 15
+        r.inverse_cooldown_min, r.inverse_min_drop, r.inverse_max_vwap_ext = 0, 0.0, 0.001
+        e.regime.lock_reason = "KOSPI 5분봉 20이평 5봉 하회"
+        e._lock_since = clock.now() - timedelta(minutes=20)
+        e.phase = Phase.TRADING
+        e._past_entry_window = lambda: False
+        e.risk.manual_pause = False
+        e.candles.series["114800"] = SimpleNamespace(vwap=1255.0, seeded=True, atr=lambda n=14: 2.0)
+        px = {"v": 1260.0}
+        e.last_price = lambda s: px["v"]
+        tried = []
+
+        async def fake_try(sig):
+            tried.append(sig.price)
+        e._try_entry = fake_try
+        await e._inverse_hold_tick()
+        assert tried == []                                  # VWAP +0.4% → 기다림
+        px["v"] = 1256.0
+        await e._inverse_hold_tick()
+        assert tried == [1256.0]                            # +0.08% → 삼
+        r.inverse_max_vwap_ext, e._inv_try_at, px["v"] = 0.0, None, 1260.0
+        await e._inverse_hold_tick()
+        assert tried == [1256.0, 1260.0]                    # 지금 기본(0 = 안 봄)은 그대로 산다
+    finally:
+        e.db.close()

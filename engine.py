@@ -1418,13 +1418,16 @@ class Engine:
             ch = [i.change for i in self.regime.indices.values() if i.price]
             if not ch or min(ch) > -r.inverse_min_drop:
                 return
-        self._inv_try_at = now
         sym = inv[0]
         ser = self.candles.series.get(sym)
         px = self.last_price(sym)
         atr = ser.atr(14) if ser is not None and ser.seeded else None
         if not px or not atr:
             return
+        ext = float(getattr(r, "inverse_max_vwap_ext", 0.0) or 0.0)
+        if ext > 0 and ser is not None and ser.vwap and px > ser.vwap * (1 + ext):
+            return                                   # 이미 많이 오른 뒤라 VWAP 근처로 눌릴 때까지 기다림
+        self._inv_try_at = now
         sig = EntrySignal(sym, px, px - r.inverse_trail_atr * atr,
                           f"하락장 대응 인버스 (시장 필터 {r.inverse_wait_min}분 이상 잠금: {self.regime.lock_reason})", 0.0, atr)
         await self._try_entry(sig)
@@ -1612,8 +1615,8 @@ class Engine:
 
     async def _sync_catastrophe(self, symbol: str) -> None:
         await asyncio.sleep(0.6)  # 연속 체결 이벤트 묶기
-        if not self.s.risk.catastrophe_stop:
-            return
+        if not self.s.risk.catastrophe_stop or (self.shadow and not getattr(self, "lane_live", False)):
+            return                # 12-09: 후보 페이퍼가 1주씩 체결될 때마다 '서버측 비상 손절 등록' (가상 매매라 필요 없음)
         p = self.pf.positions.get(symbol)
         if self.om.active_order(symbol) and (not p or self.om.active_order(symbol).purpose == Purpose.ENTRY):
             # 진입 체결 진행 중이면 끝난 뒤 다시

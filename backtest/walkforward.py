@@ -64,7 +64,11 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
               # 조금 못 미쳐 후보로만 둔다
               "mom_bull": {"regime.bull_symbols": ["069500"], "regime.bull_exit_on_weak": False},
               # 12-08 실제: 인버스를 트레일링 스톱으로 판 지 4초 만에 다시 사서 30초 뒤 시장 회복으로 정리. 판 뒤 15분 쉬는 것과 비교
-              "inv_cool15": {"regime.inverse_cooldown_min": 15}} if market == "KR"
+              "inv_cool15": {"regime.inverse_cooldown_min": 15},
+              # 12-09: 인버스를 잠금 15분 뒤 단기 꼭대기(VWAP +0.4%)에서 삼 → VWAP +0.1% 안으로 눌릴 때만 / 인버스 아예 안 씀
+              "inv_vwap": {"regime.inverse_max_vwap_ext": 0.001},
+              "rvol2_staged_inv_vwap": {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged", "regime.inverse_max_vwap_ext": 0.001},
+              "inv_off": {"regime.inverse_symbols": []}} if market == "KR"
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
                    "mom_morning": {"strategy.entry_window_end": "11:30"}})
