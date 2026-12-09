@@ -116,3 +116,17 @@ def test_sanity_flags_all_zero_matrix():
     ok = {**zero, "pb_default": {**zero["pb_default"], days[3]: {"trades": 2}}}
     assert AutoTuner.sanity(ok, mat) == ""
     assert AutoTuner.sanity(zero, {k: {d: 0.0 for d in days[:3]} for k in mat}) == ""   # 자료가 짧으면 판단 안 함
+
+
+def test_decide_waits_when_pick_itself_is_not_reliable(data_dir):
+    """고른 전략 자신의 이익도 우연일 수 있으면(신뢰도 80% 미만) 관망 — 실제 돈은 쉬고 가상·후보는 계속."""
+    from backtest.auto_tune import DEFAULT, AutoTuner
+    from config.settings import load_settings
+    t = AutoTuner(load_settings("paper", market="US"))
+    keys = [f"2026-11-{d:02d}" for d in range(1, 29)]
+    noisy = [0.01 if i % 2 else -0.0098 for i in range(28)]        # 거의 0 근처에서 출렁
+    res = t.decide({DEFAULT: dict(zip(keys, noisy))})
+    assert res["trade"] is False and "관망" in res["why"]
+    steady = [0.002 if i % 4 else -0.001 for i in range(28)]
+    res = t.decide({DEFAULT: dict(zip(keys, steady))})
+    assert res["trade"] is True and res["pick"] == DEFAULT

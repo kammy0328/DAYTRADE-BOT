@@ -57,6 +57,9 @@ LABELS = {
     "inv_vwap": "기본 · 인버스는 VWAP 근처로 눌릴 때만",
     "rvol2_staged_inv_vwap": "거래량 2배 + 단계별 청산 · 인버스는 눌릴 때만",
     "inv_off": "기본 · 하락장 인버스 안 씀",
+    "inv_tc60": "기본 · 인버스 1시간 본전이면 정리",
+    "inv_w20": "기본 · 인버스 비중 20%",
+    "inv_w60": "기본 · 인버스 비중 60%",
     "pos1": "기본 · 한 번에 1종목",
     "pos3": "기본 · 3종목까지 (종목당 30%)",
     "plock2": "기본 · 하루 +2% 벌면 매수 멈춤",
@@ -426,6 +429,18 @@ class AutoTuner:
         return ""
 
     @staticmethod
+    def self_confidence(mat: dict, k: str, keys: list[str]) -> tuple[float, int]:
+        """전략 하나의 날짜별 결과를 2,000번 다시 뽑아 합계가 + 인 비율, 거래한 날 수."""
+        import random
+        vals = [mat.get(k, {}).get(d, 0.0) for d in keys]
+        nd = sum(1 for v in vals if abs(v) > 1e-12)
+        if not vals or nd == 0:
+            return 0.0, nd
+        rng = random.Random(7)
+        n = len(vals)
+        return sum(1 for _ in range(2000) if sum(rng.choice(vals) for _ in range(n)) > 0) / 2000, nd
+
+    @staticmethod
     def confidence(mat: dict, k: str, keys: list[str]) -> tuple[float, int]:
         """기본 대비 후보의 날짜별 차이를 2,000번 다시 뽑아 합계가 + 인 비율 (같은 입력이면 같은 값)."""
         import random
@@ -475,6 +490,14 @@ class AutoTuner:
                 why = f"최근 {len(keys)}일 모든 전략 손실 (기본 {base * 100:+.2f}%) → 관망"
             else:
                 why = f"최근 {len(keys)}일 기본 전략 {base * 100:+.2f}%, 뚜렷하게 나은 후보 없음 → 유지"
+            if pick is not None:
+                # 12-09: 고른 전략 자신도 '이익이 우연이 아닌지' 본다 (미국: 36일 +2.7% 처럼 약할 때 실제 돈을 넣지 않게).
+                # 날짜별 결과를 2,000번 다시 뽑아 합계가 + 인 비율이 80% 미만이거나 거래한 날이 8일 미만이면 관망
+                sc, nd = self.self_confidence(mat, pick, keys)
+                if sc < CONF_MIN or nd < CONF_MIN_DAYS:
+                    why = (f"{why} · 그런데 {label(pick)} 자체의 이익도 우연일 수 있어 (신뢰도 {sc * 100:.0f}%, 거래한 날 {nd}일) "
+                           f"→ 관망 (가상 매매·후보는 계속, 나아지면 자동으로 다시 매매)")
+                    pick = None
         write_active(self.market, pick, sums.get(pick, 0.0) if pick else 0.0, len(keys), "next")
         self.last_result = {"pick": pick, "label": label(pick), "trade": pick is not None, "days": len(keys),
                             "ranking": ranking, "why": why}

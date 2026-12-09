@@ -218,11 +218,13 @@ class RiskManager:
             stop = min(stop, entry - sig.atr * r.min_stop_atr)
         return float(round_to_tick(stop, "down", sec_type))
 
-    def size(self, price: float, stop: float, buying_power: float) -> int:
+    def size(self, price: float, stop: float, buying_power: float, weight: float | None = None) -> int:
         if price <= 0:
             return 0
         r = self.r
         t = self.tier()
+        if weight:                                   # 인버스처럼 따로 정한 비중
+            t = {**t, "weight": float(weight)}
         caps = {"종목당 비중": self.capital * t["weight"], "1회 주문 한도": t["max_order"], "주문가능 현금": buying_power * 0.98}
         limit_by = min(caps, key=caps.get)
         budget = caps[limit_by]
@@ -254,10 +256,18 @@ class RiskManager:
         buf = self.r.breakeven_buffer_pct or (self.pf.roundtrip_cost_pct(p.symbol) + 0.0002)
         return float(round_to_tick(p.avg_price * (1 + buf), "up", sec_type))
 
-    def _evaluate_hold(self, p: Position, price: float, sec_type: str, atr: float | None) -> ExitSignal | None:
-        """하락장 인버스 보유: 타임컷·부분익절 없이 고점에서 ATR×k 아래로 따라 올라가는 스톱만.
-        (잠금 해제·장 마감 정리는 엔진이 따로 함)"""
+    def _evaluate_hold(self, p: Position, price: float, sec_type: str, atr: float | None,
+                       now: datetime | None = None) -> ExitSignal | None:
+        """하락장 인버스 보유: 부분익절 없이 고점에서 ATR×k 아래로 따라 올라가는 스톱.
+        inverse_max_hold_min 을 정하면 그 시간 넘게 본전 근처(±band)일 때 정리 (잠금 해제·장 마감 정리는 엔진이 따로 함)"""
         p.last_price = price
+        g = self.s.regime
+        mx = int(getattr(g, "inverse_max_hold_min", 0) or 0)
+        if (mx > 0 and now is not None and p.symbol in (g.inverse_symbols or []) and p.avg_price
+                and (now - p.entry_time).total_seconds() >= mx * 60
+                and abs(price / p.avg_price - 1) < float(getattr(g, "inverse_flat_band", 0.003) or 0.0)):
+            return ExitSignal(p.symbol, ExitReason.TIME_CUT, p.qty,
+                              f"인버스 {mx}분 보유했지만 본전 근처 ({(price / p.avg_price - 1) * 100:+.2f}%) → 정리")
         if price > p.peak_price:
             p.peak_price = price
         k = self.s.regime.bull_trail_atr if p.symbol in (self.s.regime.bull_symbols or []) else self.s.regime.inverse_trail_atr
@@ -318,7 +328,7 @@ class RiskManager:
         if p.qty <= 0 or p.exiting:
             return None
         if p.symbol in self.hold_symbols:
-            return self._evaluate_hold(p, price, sec_type, atr)
+            return self._evaluate_hold(p, price, sec_type, atr, now)
         if r.exit_mode == "staged":
             p.last_price = price
             if price > p.peak_price:

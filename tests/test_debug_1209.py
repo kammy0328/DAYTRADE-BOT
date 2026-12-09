@@ -377,3 +377,28 @@ async def test_inverse_waits_for_pullback_to_vwap(settings, clock):
         assert tried == [1256.0, 1260.0]                    # 지금 기본(0 = 안 봄)은 그대로 산다
     finally:
         e.db.close()
+
+
+def test_inverse_time_cut_and_weight(settings, clock):
+    from datetime import timedelta
+    from core.models import ExitReason, Position
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        g = e.s.regime
+        g.inverse_symbols, g.inverse_max_hold_min, g.inverse_flat_band = ["114800"], 60, 0.003
+        p = Position("114800", "KODEX 인버스", 1893, 1260.0, clock.now() - timedelta(minutes=61))
+        e.risk.hold_symbols = {"114800"}
+        sig = e.risk.evaluate(p, 1261.0, clock.now(), "ETF", 2.0)
+        assert sig is not None and sig.reason == ExitReason.TIME_CUT                  # 1시간 +0.08% → 정리
+        p2 = Position("114800", "KODEX 인버스", 1893, 1260.0, clock.now() - timedelta(minutes=30))
+        assert e.risk.evaluate(p2, 1261.0, clock.now(), "ETF", 2.0) is None            # 30분은 아직
+        p3 = Position("114800", "KODEX 인버스", 1893, 1260.0, clock.now() - timedelta(minutes=90))
+        assert e.risk.evaluate(p3, 1270.0, clock.now(), "ETF", 2.0) is None            # +0.8% 로 움직이면 보유
+        e.risk.r.capital = 10_000_000
+        base = e.risk.size(1260.0, 1259.0, 50_000_000)            # 비중이 정하는 수량 (기본 40%)
+        half = e.risk.size(1260.0, 1259.0, 50_000_000, weight=0.2)
+        assert base > 0 and abs(half - base / 2) <= 1
+    finally:
+        e.db.close()

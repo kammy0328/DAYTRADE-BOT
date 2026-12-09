@@ -68,7 +68,11 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
               # 12-09: 인버스를 잠금 15분 뒤 단기 꼭대기(VWAP +0.4%)에서 삼 → VWAP +0.1% 안으로 눌릴 때만 / 인버스 아예 안 씀
               "inv_vwap": {"regime.inverse_max_vwap_ext": 0.001},
               "rvol2_staged_inv_vwap": {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged", "regime.inverse_max_vwap_ext": 0.001},
-              "inv_off": {"regime.inverse_symbols": []}} if market == "KR"
+              "inv_off": {"regime.inverse_symbols": []},
+              # 인버스를 1시간 넘게 들었는데 ±0.3% 안이면 정리 / 인버스 비중을 일반 종목(40%)보다 낮게·높게
+              "inv_tc60": {"regime.inverse_max_hold_min": 60},
+              "inv_w20": {"regime.inverse_weight": 0.2},
+              "inv_w60": {"regime.inverse_weight": 0.6}} if market == "KR"
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
                    "mom_morning": {"strategy.entry_window_end": "11:30"}})

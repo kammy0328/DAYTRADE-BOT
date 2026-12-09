@@ -1532,7 +1532,9 @@ class Engine:
         stop = self.risk.initial_stop(sig, sig.price, sec)
         if sym in self.risk.hold_symbols and sig.stop_hint:
             stop = float(round_to_tick(sig.stop_hint, "down", sec))     # 인버스 보유: ATR×k 스톱
-        qty = self.risk.size(sig.price, stop, bp)
+        g = self.s.regime
+        w = float(getattr(g, "inverse_weight", 0.0) or 0.0) if sym in (g.inverse_symbols or []) else 0.0
+        qty = self.risk.size(sig.price, stop, bp, weight=w or None)
         if qty < 1:
             why0 = getattr(self.risk, 'last_size_why', '') or '자금/리스크 한도'
             self.log("info", f"{name} 진입 수량 0: {why0}", "signal")

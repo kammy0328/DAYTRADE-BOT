@@ -158,6 +158,10 @@ class RegimeSettings:
     # hold: 인버스 가격이 자기 VWAP 보다 이만큼 넘게 위면 사지 않고 눌릴 때까지 기다림 (0 = 안 봄).
     # 12-09 실제: 잠금 15분 뒤 20분 사이 1,254 → 1,260 로 오른 꼭대기 근처(VWAP 1,255 의 +0.4%)에서 삼
     inverse_max_vwap_ext: float = 0.0
+    # hold: 인버스를 이 시간(분) 넘게 들었는데 손익이 ±inverse_flat_band 안이면 정리 (지수가 옆으로만 갈 때, 0 = 안 함)
+    inverse_max_hold_min: int = 0
+    inverse_flat_band: float = 0.003
+    inverse_weight: float = 0.0            # hold: 인버스 한 번에 넣는 비중 (운용 금액 대비, 0 = 일반 종목과 같음)
     # 상승장 대응: 모든 지수가 당일 bull_min_up 이상 오르고 5분봉이 20이평 위에 bull_above_bars 봉 넘게 머무는 상태가
     # bull_wait_min 분 이어지면 지수 ETF 를 사서 보유 (고점 - 1분 ATR×k 스톱, 시장 잠금이나 강세가 꺾이면 정리). 비우면 끔
     bull_symbols: list = field(default_factory=list)
