@@ -1566,7 +1566,7 @@
     $("#svBadge").className = "sv-badge" + (v.on ? " on" : "");
     $("#svKind").textContent = live ? "실거래" : "가상";
     renderHold(v);
-    $("#svHint").textContent = v.on ? (v.note || "다음 거래일 10시 이후에 삽니다") : "멈춰 있습니다. 다시 시작하면 매 거래일 자동으로 삽니다.";
+    $("#svHint").textContent = v.on ? (v.note || "다음 거래일 10시 이후에 삽니다") : "";      // 멈춤 안내는 위 '지금 계획'에 한 번만
     $("#svHint").className = "muted set-hint";
     if (!svArm) { $("#svBtn").textContent = v.on ? "멈추기" : "다시 시작"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
   }
@@ -1597,7 +1597,7 @@
     $("#hvAvg").textContent = has && !multi ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩${v.auto ? " (자동)" : ""}`;
     const todayBuys = (v.buys || []).filter((b) => b[0] === v.done_day);
     $("#hvToday").textContent = !v.on ? "꺼져 있음" : todayBuys.length ? `${todayBuys.reduce((a, b) => a + b[1], 0)}주 매수` : v.done_day ? `오늘은 모으기만 (모은 돈 ${won0(v.carry)})` : "매수 대기";
-    $("#hvCarry").textContent = v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "켜면 다음 거래일부터 삽니다";
+    $("#hvCarry").textContent = v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "다시 시작하면 다음 거래일부터 삽니다";
     const buys = v.buys || [];
     $("#hvCount").textContent = buys.length ? `${v.n}회` : "";
     $("#hvNoBuys").hidden = buys.length > 0;
@@ -1882,6 +1882,9 @@
     renderTabs();                                      // 알약은 바로 움직이고
     const snapP = fetch(`/api/snapshot?t=${T}&m=${vk(m)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     const calm = reduceMotion();
+    const held = [".runway", ".grid", ".lower"].map((q) => $(q)).filter(Boolean);
+    held.forEach((x) => { x.style.minHeight = `${x.offsetHeight}px`; });         // 바꾸는 동안 높이 유지 (출렁임 방지)
+    setTimeout(() => held.forEach((x) => { x.style.minHeight = ""; }), 700);
     if (!calm) { document.body.classList.add("sw-out"); await sleep(190); }   // 지금 화면이 밀려 나가는 동안 새 시장을 받아 온다
     const s = await snapP;
     if (seq !== switchSeq) return;                     // 그 사이 또 바꿨으면 이 결과는 버림
@@ -1929,12 +1932,34 @@
       }
       S.pv[m] = v;
       try { localStorage.setItem("dtb.pv", JSON.stringify(S.pv)); } catch (e) { /* 저장소 없음 */ }
-      const s = await fetch(`/api/snapshot?t=${T}&m=${vk(m)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-      if (m !== S.market) return;
-      clearView();
-      if (s) applyLoaded(s); else await loadMarket();
-      renderTabs();
+      // 12-09: 실거래 ↔ 페이퍼 ↔ 후보 를 바꾸면 화면을 비웠다 다시 채우는 사이 높이가 줄었다 늘어 '화면이 변하는 것처럼' 보였다
+      // → 시장 바꾸기와 같은 밀려 나가고 들어오는 전환 + 바꾸는 동안 높이 유지
+      const order = ["live", "paper", "cand"];
+      document.body.style.setProperty("--dir", order.indexOf(v) > order.indexOf(cur) ? 1 : -1);
+      requestAnimationFrame(() => movePill(false, "#mseg"));
+      const snapP = fetch(`/api/snapshot?t=${T}&m=${vk(m)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      await swapStock(async () => {
+        const s = await snapP;
+        if (m !== S.market) return;
+        clearView();
+        if (s) applyLoaded(s); else await loadMarket();
+        renderTabs();
+      });
     } finally { pvBusy = false; }
+  }
+  // 주식 화면 내용 바꾸기: 나가는 전환 → 바꿈 → 들어오는 전환. 바꾸는 동안 각 칸의 높이를 붙잡아 아래가 출렁이지 않게
+  async function swapStock(fill) {
+    const calm = reduceMotion(), b = document.body;
+    const boxes = [".runway", ".grid", ".lower"].map((q) => $(q)).filter(Boolean);
+    boxes.forEach((x) => { x.style.minHeight = `${x.offsetHeight}px`; });
+    if (!calm) { b.classList.add("sw-out"); await sleep(170); }
+    await fill();
+    if (!calm) {
+      b.classList.remove("sw-out"); b.classList.add("sw-in");
+      void b.offsetWidth;
+      requestAnimationFrame(() => b.classList.remove("sw-in"));
+    }
+    setTimeout(() => boxes.forEach((x) => { x.style.minHeight = ""; }), 450);
   }
   // 전체 탭에서 전략 줄을 눌렀을 때: 그 시장의 실거래 또는 페이퍼 화면으로
   async function openMarket(m, v) {

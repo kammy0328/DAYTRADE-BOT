@@ -21,7 +21,7 @@ from broker.toss_client import TossClient
 from config.settings import Settings
 from core.clock import Clock, MarketSchedule, Phase, SimClock
 from core.events import EventBus
-from core.market import fmt_money, fmt_px, is_kr_symbol
+from core.market import fmt_money, fmt_px
 from core.models import (BROKER_STATUS_MAP, Candle, EntrySignal, ExitReason, OrderState, OrderType, Position,
                          Purpose, Side, Tick, new_client_id)
 from core.ticks import round_to_tick
@@ -2788,10 +2788,14 @@ class Engine:
         p["trades"] = [t for t in self.db.trades_for_day(day) if t["symbol"] == sym]
         p["name"], p["en"] = self.scanner.name(sym), self.scanner.en_name(sym)
         try:                                            # 차트 가격표 옆 '1틱' 표시용 (호가 단위)
-            from core.ticks import tick_size
+            from core.ticks import is_us, tick_size
             last = (p.get("bars") or [{}])[-1].get("c") or self.last_price(sym) or 0
-            p["tick"] = tick_size(float(last), self.scanner.security_type(sym)) if last else None
-            p["tick_text"] = (f"{p['tick']:,.0f}원" if is_kr_symbol(sym) else f"${p['tick']:g}") if p["tick"] else None
+            kr = self.s.market == "KR"                  # 종목 코드 모양이 아니라 이 엔진의 시장으로 (데모 국내 종목이 '$0.01'로 나옴)
+            st = self.scanner.security_type(sym)
+            if kr and is_us(st):
+                st = "STOCK"
+            p["tick"] = tick_size(float(last), st) if last else None
+            p["tick_text"] = (f"{p['tick']:,.0f}원" if kr else f"${p['tick']:g}") if p["tick"] else None
         except Exception:  # noqa: BLE001
             p["tick"] = None
         return p
