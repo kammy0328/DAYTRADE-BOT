@@ -322,3 +322,21 @@ def test_auto_capital_keeps_cash(settings, clock):
         assert "현금 10% 남김" in (setattr(e.s.risk, "capital_max", True) or e._capital_auto())
     finally:
         e.db.close()
+
+
+def test_chart_payload_has_tick(settings, clock):
+    """차트 현재가 옆 '1틱' 표시: 국내 23,400원 → 50원, ETF 1,259원 → 1원 (호가 단위)."""
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        e.candles.chart_payload = lambda s: {"symbol": s, "bars": [{"c": 23400.0}], "vwap": None}
+        e.db.fills_for_symbol = lambda d, s: []
+        e.db.trades_for_day = lambda d: []
+        p = e.chart("042000")
+        assert p["tick"] == 50 and p["tick_text"] == "50원"
+        e.candles.chart_payload = lambda s: {"symbol": s, "bars": [{"c": 1259.0}], "vwap": None}
+        e.scanner.security_type = lambda s: "ETF"
+        assert e.chart("114800")["tick"] == 1
+    finally:
+        e.db.close()

@@ -664,6 +664,27 @@
                                      lastValueVisible: false, crosshairMarkerVisible: false });
   }
   const OFF = () => (S.snap && S.snap.utc_offset != null ? S.snap.utc_offset : 9 * 3600);  // 차트는 시장 현지 시각
+  // 현재가 옆: 1틱(호가 단위)이 얼마인지 · 지금 1분봉이 닫히기까지 남은 시간 (12-09 요청)
+  function chartTag() {
+    const el = $("#chTag");
+    if (!el) return;
+    const b = S.lastBar;
+    if (!S.candle || !S.chart || !b) { el.hidden = true; return; }
+    const y = S.candle.priceToCoordinate(b.close);
+    const now = Date.now() / 1000;
+    const live = b.time - OFF() >= Math.floor(now / 60) * 60 - 60;      // 지금 만들어지는 봉이면 남은 시간
+    const parts = [];
+    if (S.tick) parts.push(`1틱 ${S.tickText || money(S.tick)}${b.close ? ` (${(S.tick / b.close * 100).toFixed(2)}%)` : ""}`);
+    if (live) { const left = 60 - Math.floor(now % 60); parts.push(`봉 마감 0:${String(left % 60).padStart(2, "0")}`); }
+    if (y == null || !parts.length) { el.hidden = true; return; }
+    let w = 56;
+    try { w = S.chart.priceScale("right").width(); } catch (e) { /* 이전 버전 */ }
+    el.textContent = parts.join(" · ");
+    el.style.right = `${w + 4}px`;
+    el.style.top = `${Math.round(y) - 22}px`;               // 현재가 선 바로 위 (가격표와 겹치지 않게)
+    el.hidden = false;
+  }
+  setInterval(chartTag, 1000);
   function setChart(p) {
     if (!S.candle || !p || p.symbol !== S.selected) return;
     const note = $("#chartNote");
@@ -684,7 +705,9 @@
     S.candle.setData(bars);
     S.vwap.setData(p.bars.map((b) => ({ time: b.t + OFF(), value: b.vw })));
     S.lastBar = bars.length ? { ...bars[bars.length - 1] } : null;
+    S.tick = p.tick || null; S.tickText = p.tick_text || null;
     setMarks(p, bars);
+    chartTag();
     if (S.fitFor !== p.symbol) {
       S.fitFor = p.symbol;
       const ts = S.chart.timeScale();
