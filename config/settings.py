@@ -195,6 +195,9 @@ class StrategySettings:
 class RiskSettings:
     capital: float = 10_000_000.0        # 운용자금(원). 일일 손실 한도·비중 계산 기준
     capital_max: bool = False         # True 면 운용 금액 = 토스 주문가능 전액 (조회할 때마다 따라감)
+    # 자동(capital_max)일 때 늘 남겨 둘 현금: 계좌(현금 + 봇 보유 평가액)의 10%. 장기 모으기 매수·수수료·세금·
+    # 급한 출금용 완충. 단타는 매일 현금으로 돌아오니 크게 둘수록 수익만 줄어 10% 로 둔다 (12-09)
+    cash_keep_pct: float = 0.10
     use_account_equity: bool = False  # True면 매수가능금액+봇 포지션 평가액을 기준으로
     daily_loss_limit: float = 0.025   # -2.5% 도달 시 킬 스위치
     daily_profit_lock_pct: float = 0.0  # 당일 순손익이 +x% 이상이면 신규 진입 중단(번 돈 지키기, 0=미사용)
@@ -477,6 +480,7 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
                 _apply_env_section(getattr(s, sec), sec)
             _apply_env_section(getattr(s, sec), f"{s.market}_{sec}")
     s.mode = mode or _env("BOT_MODE", s.mode)
+    s.risk.cash_keep_pct = max(0.0, min(0.5, _env("CASH_KEEP_PCT", s.risk.cash_keep_pct, float)))
     s.notify.detail = _env("NOTIFY_DETAIL", s.notify.detail, bool)
     s.notify.missed_alerts = s.notify.detail
     s.intel.materials = _env("AI_MATERIALS", s.intel.materials, bool)

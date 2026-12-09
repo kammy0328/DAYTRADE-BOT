@@ -262,3 +262,63 @@ async def test_regime_lock_holds_minimum_time(settings, clock):
     assert "급락" in await step(60)
     assert await step(70) == ""              # 3분 넘으면 풀림
     rf.r.min_lock_s = 0
+
+
+async def test_server_stop_cancelled_after_exit_and_resized_after_partial(settings, clock, monkeypatch):
+    """실거래 안전: 팔고 나면 서버측 비상 손절을 지운다 (남아 있으면 나중에 같은 종목을 사용자가 들고 있을 때 팔 수 있음)."""
+    import asyncio
+    from core.models import Position
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        calls = []
+
+        class T:
+            async def place_stop_conditional(self, cid, sym, qty, trig, exp):
+                calls.append(("place", sym, qty, trig))
+                return f"C{len(calls)}"
+
+            async def cancel_conditional(self, cid):
+                calls.append(("cancel", cid))
+        e.trading = T()
+        e.s.risk.catastrophe_stop = True
+        monkeypatch.setattr(asyncio, "sleep", _nosleep)
+        e.pf.positions["042000"] = Position("042000", "카페24", 50, 23400.0, clock.now())
+        await e._sync_catastrophe("042000")
+        assert calls[0][:3] == ("place", "042000", 50) and calls[0][3] < 23400 * 0.97
+        e.pf.positions["042000"].qty = 20                            # 분할 매도 → 수량 맞춰 다시 등록
+        await e._sync_catastrophe("042000")
+        assert calls[1] == ("cancel", "C1") and calls[2][:3] == ("place", "042000", 20)
+        del e.pf.positions["042000"]                                  # 전량 매도
+        await e._sync_catastrophe("042000")
+        assert calls[3] == ("cancel", "C3") and "042000" not in e._cat_ids
+    finally:
+        e.db.close()
+
+
+_real_sleep = __import__("asyncio").sleep
+
+
+async def _nosleep(*a, **k):
+    await _real_sleep(0)
+
+
+def test_auto_capital_keeps_cash(settings, clock):
+    """자동 운용 금액은 계좌의 10% 를 현금으로 남긴다 (장기 모으기·수수료·출금 완충). 직접 정한 금액엔 적용 안 함."""
+    from core.models import Position
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        e.mode = "live"
+        e.cash_reserve = lambda: 0.0
+        e.s.risk.capital_max, e.s.risk.cash_keep_pct = True, 0.10
+        assert abs(e._avail_capital(1_000_000) - 900_000) < 1e-6
+        e.pf.positions["A"] = Position("A", "가", 10, 10_000.0, clock.now())       # 보유 10만원 포함 계좌 110만원
+        assert abs(e._avail_capital(1_000_000) - (1_100_000 * 0.9)) < 1e-6
+        e.s.risk.capital_max = False
+        assert abs(e._avail_capital(1_000_000) - 1_100_000) < 1e-6
+        assert "현금 10% 남김" in (setattr(e.s.risk, "capital_max", True) or e._capital_auto())
+    finally:
+        e.db.close()

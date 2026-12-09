@@ -2592,8 +2592,10 @@ class Engine:
     def _avail_capital(self, bp: float) -> float:
         """봇이 굴릴 수 있는 최대 금액: 실거래는 주문가능 + 봇이 산 종목 평가액, 페이퍼는 실제 주문가능."""
         if self.mode == "live":
-            bp = max(0.0, bp - float(self.cash_reserve() or 0.0))      # 동전주 탭 실거래 몫은 빼고
-            return bp + sum((p.last_price or p.avg_price) * p.qty for p in self.pf.positions.values())
+            held = sum((p.last_price or p.avg_price) * p.qty for p in self.pf.positions.values())
+            keep = (bp + held) * float(getattr(self.s.risk, "cash_keep_pct", 0.0) or 0.0) if self.s.risk.capital_max else 0.0
+            bp = max(0.0, bp - float(self.cash_reserve() or 0.0) - keep)   # 동전주 실거래 몫 · 남겨 둘 현금(자동일 때)은 빼고
+            return bp + held
         return bp
 
     def _apply_capital_cap(self, bp: float) -> None:
@@ -2615,7 +2617,8 @@ class Engine:
     def _capital_auto(self) -> str:
         """화면 '자동' 표시: 단타는 주문가능 전액 따라감, 동전주는 총자산 비율(직접 정하지 않았을 때)."""
         if self.s.risk.capital_max:
-            return "주문가능 전액을 따라감"
+            k = float(getattr(self.s.risk, "cash_keep_pct", 0.0) or 0.0)
+            return f"주문가능을 따라감 · 현금 {k * 100:.0f}% 남김" if k > 0 else "주문가능 전액을 따라감"
         if self.variant == "penny" and not self.db.kv_get("lane_manual_capital"):
             return "총자산의 5%를 따라감"
         return ""
@@ -2636,7 +2639,8 @@ class Engine:
             set_env_value(ENV_PATH, mkey, "true")
             self.s.risk.capital = self._avail_capital(bp)
             self._apply_capital_cap(bp)
-            self.log("info", f"운용 금액을 '주문가능 전액'으로 정했습니다 (지금 {fmt_money(self.market, self.s.risk.capital)}, 조회할 때마다 따라감)")
+            self.log("info", f"운용 금액을 자동으로 정했습니다: 주문가능에서 현금 {self.s.risk.cash_keep_pct * 100:.0f}% 를 남긴 금액 "
+                             f"(지금 {fmt_money(self.market, self.s.risk.capital)}, 조회할 때마다 따라감)")
             return {"ok": True}
         amount = float(amount)
         if not amount or amount <= 0:

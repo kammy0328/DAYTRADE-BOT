@@ -1762,6 +1762,7 @@ class Runner:
 
     def _thread(self) -> None:
         asyncio.set_event_loop(self.loop)
+        self.loop.set_exception_handler(_loop_errors)
         try:
             self.loop.run_until_complete(self._main())
         except Exception:
@@ -1852,6 +1853,16 @@ class Runner:
                 pass
         except KeyboardInterrupt:
             self.request_stop()
+
+
+def _loop_errors(loop, ctx) -> None:
+    """끝난 작업의 예외 처리: 종료·재연결 중 닫히는 연결에 쓰려다 난 오류는 정상 (12-09 업데이트 종료 때 ERROR 로 찍힘)."""
+    exc = ctx.get("exception")
+    name = type(exc).__name__ if exc else ""
+    if name in ("ClientConnectionResetError", "ConnectionResetError", "CancelledError") or "closing transport" in str(exc or ""):
+        logging.getLogger("main").debug("연결 종료 중 오류 무시: %r", exc)
+        return
+    loop.default_exception_handler(ctx)
 
 
 def main() -> None:
