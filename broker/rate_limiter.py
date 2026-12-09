@@ -44,6 +44,16 @@ class RateLimiter:
         self._seq = itertools.count()
         self.learned: dict[str, float] = {}
         self.stats: dict[str, int] = {}
+        # 12-09: 하루 429(한도 초과) 151회 → 429 가 난 그룹은 속도를 15%씩 낮추고(최저 40%), 1분 조용하면 분당 5%씩 되돌린다
+        self._adapt: dict[str, tuple[float, float]] = {}      # 그룹 → (배율, 마지막 429 시각)
+        self.hits429: dict[str, int] = {}
+
+    def _factor(self, group: str) -> float:
+        f, at = self._adapt.get(group, (1.0, 0.0))
+        if f >= 1.0:
+            return 1.0
+        calm_min = (time.monotonic() - at) / 60.0
+        return min(1.0, f + max(0.0, calm_min - 1.0) * 0.05)
 
     def _rate_for(self, group: str) -> float:
         if group.endswith(":shadow"):
@@ -51,7 +61,7 @@ class RateLimiter:
         base = self.learned.get(group, self._base.get(group, 1.0))
         if self._is_peak() and group in self._peak:
             base = min(base, self._peak[group])
-        return max(0.5, base * self._safety)
+        return max(0.5, base * self._safety * self._factor(group))
 
     def _bucket(self, group: str) -> _Bucket:
         b = self._buckets.get(group)
@@ -104,6 +114,12 @@ class RateLimiter:
             pass
 
     def penalize(self, group: str, retry_after_s: float) -> None:
+        now = time.monotonic()
+        self.hits429[group] = self.hits429.get(group, 0) + 1
+        self._adapt[group] = (max(0.4, self._factor(group) * 0.85), now)
         b = self._bucket(group)
-        b.blocked_until = max(b.blocked_until, time.monotonic() + max(0.5, retry_after_s))
+        b.blocked_until = max(b.blocked_until, now + max(0.5, retry_after_s))
         b.tokens = 0.0
+        sb = self._bucket(group + ":shadow")             # 페이퍼 몫은 더 오래 쉬게 해 실거래가 먼저 숨을 돌림
+        sb.blocked_until = max(sb.blocked_until, now + max(1.5, 3 * retry_after_s))
+        sb.tokens = 0.0

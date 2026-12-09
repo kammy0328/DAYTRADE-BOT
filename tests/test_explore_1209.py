@@ -437,3 +437,54 @@ def test_needs_today_after_close_only(data_dir, monkeypatch):
     assert t.needs_today() == (today.weekday() < 5)             # 평일 마감 뒤 오늘 칸이 없으면 채움
     t.save({"mom_base": {prev: 0.0, today.isoformat(): 0.001}})
     assert not t.needs_today()
+
+
+def test_rate_limiter_slows_group_after_429_and_recovers(monkeypatch):
+    import broker.rate_limiter as rl
+    t = {"now": 1000.0}
+    monkeypatch.setattr(rl.time, "monotonic", lambda: t["now"])
+    lim = rl.RateLimiter({"MARKET_DATA": 10.0}, safety=1.0)
+    assert lim._rate_for("MARKET_DATA") == 10.0
+    lim.penalize("MARKET_DATA", 1.0)
+    assert lim._rate_for("MARKET_DATA") == pytest.approx(8.5) and lim.hits429 == {"MARKET_DATA": 1}
+    assert lim._bucket("MARKET_DATA:shadow").blocked_until >= 1003.0          # 페이퍼 몫이 더 오래 쉼
+    for _ in range(10):
+        lim.penalize("MARKET_DATA", 1.0)
+    assert lim._rate_for("MARKET_DATA") == pytest.approx(4.0)                  # 최저 40%
+    t["now"] += 61 + 60 * 12
+    assert lim._rate_for("MARKET_DATA") == pytest.approx(10.0)                 # 조용해지면 되돌아옴
+
+
+def test_replay_top_limits_ranking_and_series_are_shared():
+    from tests.test_market_replay import D, _ds
+    from backtest.market_replay import ReplayMarket
+    from types import SimpleNamespace
+    ds = _ds()
+    a = ReplayMarket(ds, SimpleNamespace(tz=None, now=lambda: None))
+    b = ReplayMarket(ds, SimpleNamespace(tz=None, now=lambda: None))
+    assert a.series is b.series                                               # 한 번만 만듦
+    uni = ds.universe[D]
+    a.day = D
+    a.top = 1
+    a._cut = lambda: datetime.combine(D, datetime.max.time()).replace(tzinfo=ds.bars[uni[0]][0]["t"].tzinfo)
+    got = asyncio.run(a.get_rankings())
+    assert {r.symbol for r in got} <= set(uni[:1])
+
+
+async def test_main_run_saves_in_chunks(data_dir, monkeypatch):
+    keys = _keys(20)
+    calls = []
+
+    def rep(market, ov, ds, days, **kw):
+        calls.append(len(days))
+        return {d.isoformat(): 0.001 for d in days}
+    monkeypatch.setattr(at, "_replay_blocking", rep)
+    monkeypatch.setattr(at, "candidates", lambda m, lane="": {"mom_base": {}})
+
+    async def build(n, **kw):
+        return FakeDS(keys)
+    t = at.AutoTuner(cs.Settings())
+    t._dataset = build
+    monkeypatch.setattr(t, "session_done", lambda: True)
+    await t.run()
+    assert calls == [8, 8, 4]

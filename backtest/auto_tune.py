@@ -41,6 +41,8 @@ KEEP_DAYS = LOOKBACK + 2
 # 여러 후보 중 1등이 기본보다 나은 게 '후보를 많이 겨뤄서 생긴 운'일 확률 (한센 SPA, 후보 수 보정).
 # 이보다 크면 교체하지 않는다. 12-09 표: 국내 1등 8% (교체 유지), 미국 1등 27% (기본으로)
 SPA_MAX = 0.20
+UNIVERSE_WIDE = 250    # 리플레이용으로 받는 종목 수 (후보 성적은 상위 150 기준, u250_* 만 250 전부)
+CHUNK_DAYS = 8         # 이만큼 계산할 때마다 저장 (업데이트·재시작 때 잃는 계산을 줄임)
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
 # v2: 1.1.17~1.1.20 은 리플레이 엔진이 '정지' 상태로 시작해 거래 0회로 기록됨 → 다시 계산
 
@@ -64,6 +66,8 @@ LABELS = {
     "b2s_trail_wide": "거래량 2배 + 단계별 청산 · 트레일 넓게",
     "b2s_tp2r": "거래량 2배 + 단계별 청산 · 1차 목표 2R",
     "b2s_runner": "거래량 2배 + 단계별 청산 · 1차 30%만 팔고 길게",
+    "u250_base": "기본 · 리플레이 종목 250개 (검증용: 150개와 차이)",
+    "u250_b2s": "거래량 2배 + 단계별 청산 · 리플레이 종목 250개 (검증용)",
     "b2s_am_w": "거래량 2배 + 단계별 청산 · 오전만",
     "b2s_pos3": "거래량 2배 + 단계별 청산 · 3종목까지",
     "b2s_both": "거래량 2배 + 단계별 청산 · 돌파 + VWAP 회복",
@@ -425,7 +429,9 @@ class AutoTuner:
             return await build_from_toss(self.s, self.market, n_days, top_n=80, progress=lambda *_: None, cli=self.cli,
                                          include_today=include_today, band=(sc.min_price, sc.max_price or 1e18),
                                          min_amount=sc.min_trading_amount * 0.5)
-        return await build_from_toss(self.s, self.market, n_days, progress=lambda *_: None,
+        # 12-09: 하루 전체 거래대금 상위 150개만 받으면 장 초반 급등 후 꺼진 종목이 빠져 돌파 전략이 좋게 나올 수 있다 →
+        # 250개를 받아 두고, 기존 후보는 상위 150(replay_top)만 써서 예전 성적과 그대로 비교, u250_* 후보로 차이를 잰다
+        return await build_from_toss(self.s, self.market, n_days, top_n=UNIVERSE_WIDE, progress=lambda *_: None,
                                      cli=self.cli, include_today=include_today)
 
     async def run(self) -> dict:
@@ -503,15 +509,16 @@ class AutoTuner:
                 kw = {"busy": self.busy, "on_wait": _wait_note} if self.busy is not None else {}
                 if self.lane:
                     kw["lane"] = self.lane
-                per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, todo, **kw)
                 drow = detail.setdefault(name, {})
-                for d, v in per_day.items():
-                    if isinstance(v, dict):
-                        row[d] = v["ret"]
-                        drow[d] = {"trades": v.get("trades"), "slip": v.get("slip")}
-                    else:
-                        row[d] = v
-                self.save(mat, detail, pen)
+                for c0 in range(0, len(todo), CHUNK_DAYS):     # 나눠 계산·저장: 업데이트로 꺼져도 최대 몇 분만 다시
+                    per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, todo[c0:c0 + CHUNK_DAYS], **kw)
+                    for d, v in per_day.items():
+                        if isinstance(v, dict):
+                            row[d] = v["ret"]
+                            drow[d] = {"trades": v.get("trades"), "slip": v.get("slip")}
+                        else:
+                            row[d] = v
+                    self.save(mat, detail, pen)
             del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김
             lock.release()
             got = False

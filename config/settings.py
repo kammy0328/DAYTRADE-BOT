@@ -115,6 +115,7 @@ class ScheduleSettings:
 class ScannerSettings:
     interval_s: int = 20
     watch_slots: int = 20             # WS 구독 슬롯 (보유 종목은 별도로 항상 유지)
+    replay_top: int = 150             # 리플레이 전용: 그날 거래대금(하루 전체) 상위 몇 종목을 장중 순위에 넣을지 (실전엔 영향 없음)
     min_price: int = 1000             # 동전주 제외
     max_price: float = 0.0            # 이 가격보다 비싸면 제외 (0 = 상한 없음). 동전주 탭이 가격대를 나눌 때
     min_trading_amount: int = 5_000_000_000   # 당일 거래대금 최소 50억

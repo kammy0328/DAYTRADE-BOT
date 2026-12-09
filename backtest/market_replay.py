@@ -48,6 +48,15 @@ class ReplayDataset:
     def days(self) -> list[date]:
         return sorted(self.universe)
 
+    def series_cache(self) -> tuple[dict, dict]:
+        """종목별 시세 묶음(누적 거래대금·시각 색인)을 한 번만 만든다. 12-09: 리플레이 하루마다 전체 기간·전 종목을 다시
+        만들었다 (40일 150종목이면 하루 계산마다 1~2초 낭비). 읽기만 하므로 같은 묶음의 모든 계산이 같이 쓴다."""
+        c = self.__dict__.get("_series")
+        if c is None:
+            c = ({s: _Series(b) for s, b in self.bars.items()}, {s: _Series(b) for s, b in self.index_bars.items()})
+            self.__dict__["_series"] = c
+        return c
+
 
 class _Series:
     """심볼 하나의 시간순 봉 + 누적 거래대금 (당일 기준) 인덱스."""
@@ -91,8 +100,9 @@ class ReplayMarket(MarketDataClient):
         self.on_orderbook = None
         self.on_reconnected = None
         self.subs: list[str] = []
-        self.series = {s: _Series(b) for s, b in ds.bars.items()}
-        self.iseries = {s: _Series(b) for s, b in ds.index_bars.items()}
+        self.series, iser = ds.series_cache()
+        self.top = 0                                   # 0 = 그날 유니버스 전부 (replay_day 가 설정값으로 정함)
+        self.iseries = iser
         self.day: date | None = None
 
     def _cut(self) -> datetime:
@@ -108,7 +118,8 @@ class ReplayMarket(MarketDataClient):
     async def get_rankings(self, kind="MARKET_TRADING_AMOUNT", count=100, exclude_caution=True, market="KR"):
         cut = self._cut()
         out = []
-        for sym in self.ds.universe.get(self.day, []):
+        uni = self.ds.universe.get(self.day, [])
+        for sym in (uni[:self.top] if self.top else uni):
             ser = self.series.get(sym)
             if not ser:
                 continue
@@ -207,6 +218,7 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
     clock = SimClock(start, manual=True)
     md = ReplayMarket(ds, clock)
     md.day = day
+    md.top = int(getattr(settings.scanner, "replay_top", 0) or 0)
     paper = PaperBroker(settings, clock, cash=settings.risk.capital, participation=0.3)
     settings.db_path = db_path
     eng = Engine(settings, clock, md=md, trading=paper)

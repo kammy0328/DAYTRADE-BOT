@@ -104,6 +104,9 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             "b2s_tp2r": {**_B2S, "risk.first_tp_r": 2.0},                       # 1차 목표를 손절폭의 2배로
             "b2s_runner": {**_B2S, "risk.first_tp_sell_ratio": 0.3},           # 1차 목표에서 30% 만 팔고 나머지는 추세
             # 12-09: 예전 'b2s_am'·'b2s_pm' 은 시간대 설정이 눌림 재돌파에서만 먹어 지금 1등과 똑같이 계산됐다 → 이름을 바꿔 다시 계산
+            # 리플레이 종목 목록 치우침 검증: 같은 전략을 그날 상위 250개로 (장중 순위는 그 시각까지의 거래대금)
+            "u250_base": {"scanner.replay_top": 250},
+            "u250_b2s": {**_B2S, "scanner.replay_top": 250},
             "b2s_am_w": {**_B2S, "strategy.trading_windows": [["09:05", "11:30"]] if market == "KR" else [["09:35", "12:00"]]},
             "b2s_pos3": {**_B2S, "risk.max_positions": 3, "risk.max_weight": 0.3},
             # 12-09 '아직 안 해 본 매매법': 코드에는 있지만 겨뤄 본 적 없는 방식들 (모두 지금 1등 위에)

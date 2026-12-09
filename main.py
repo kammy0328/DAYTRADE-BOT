@@ -1021,8 +1021,13 @@ class Runner:
             flags.append(f"보유 중 빈 1분봉 {miss}개")
         if sum(errs.values()) >= 20:
             flags.append(f"API 오류 {sum(errs.values())}회")
+        lim = getattr(getattr(sh, "limiter", None), "hits429", None) or {}
+        if sh is not None and lim:
+            rec["api_429_by_group"] = dict(lim)
+            sh.limiter.hits429 = {}
         if r429 >= 20:
-            flags.append(f"한도 초과 대기 {r429}회")
+            top = ", ".join(f"{g} {n}" for g, n in sorted(lim.items(), key=lambda x: -x[1])[:3])
+            flags.append(f"한도 초과 대기 {r429}회" + (f" ({top}, 그 뒤 자동으로 속도 낮춤)" if top else ""))
         if rec["clock_skew"] is not None and abs(rec["clock_skew"]) > 3:
             flags.append(f"PC 시계 {rec['clock_skew']:+.1f}초")
         rec["flags"] = flags
