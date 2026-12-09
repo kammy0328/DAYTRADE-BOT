@@ -551,7 +551,15 @@ class Runner:
                     if self.settings.mode in ("paper", "live") and self.settings.secrets.telegram_bot_token:
                         day = _dt.now(_tz(_td(hours=9))).date().isoformat()
                         fresh = self.alloc.new_for_today(day)
-                        lines = [f"- {i['title']}: {i['detail']}" for i in fresh] + [f"- {m}" for m in applied]
+                        # 바로 적용할 수 있는 제안(앱 안의 설정 변경)은 텔레그램에 수락·거절 버튼과 함께 하나씩 보낸다
+                        sent_btn = set()
+                        tg = getattr(self, "_tg", None)
+                        for it in fresh:
+                            if tg is not None and getattr(tg, "enabled", False) and (it.get("action") or {}).get("kind") == "cmd":
+                                if await self._propose_tg(tg, it):
+                                    sent_btn.add(it["key"])
+                        lines = ([f"- {i['title']}: {i['detail']}" for i in fresh if i["key"] not in sent_btn]
+                                 + [f"- {m}" for m in applied])
                         if lines:
                             from notify.telegram import Notifier
                             n = Notifier(self.settings, self.settings.mode)
@@ -572,6 +580,34 @@ class Runner:
                 await asyncio.sleep(3)
             except asyncio.TimeoutError:
                 pass
+
+    async def _propose_tg(self, tg, it: dict) -> bool:
+        """자금 배분 제안 하나를 텔레그램 버튼으로: 수락 = 화면의 수락과 같은 명령, 거절 = 30일 묻지 않음 / 3일 숨김."""
+        ac = it.get("action") or {}
+        why = "\n".join(f"• {w}" for w in (it.get("why") or [])[:3])
+        route = f"\n{it['from']} → {it['to']}" if it.get("from") and it.get("to") else ""
+        text = f"💰 자금 배분 제안: {it['title']}{route}\n\n{it.get('detail', '')}" + (f"\n\n{why}" if why else "")
+
+        async def accept() -> str:
+            e = (getattr(self, "engines", {}) or {}).get(ac.get("market"))
+            if e is None:
+                return "해당 시장 엔진이 꺼져 있어 적용하지 못했습니다"
+            r = await e.command(ac["cmd"], ac.get("arg"))
+            if not r.get("ok"):
+                return f"적용하지 못했습니다: {r.get('msg', '')}"
+            if ac.get("sweep") is not None:
+                self.alloc.mark_swept("KR", float(ac["sweep"]))
+            self.alloc.items = [i for i in self.alloc.items if i["key"] != it["key"]]
+            e.log("info", f"텔레그램에서 수락: {it['title']}", "alloc")
+            return f"적용했습니다: {it['title']}"
+
+        async def decline() -> str:
+            if ac.get("decline"):
+                self.alloc.decline(it["key"])
+                return f"거절했습니다 (30일 동안 다시 묻지 않음): {it['title']}"
+            self.alloc.dismiss(it["key"], 3)
+            return f"3일 동안 숨깁니다: {it['title']}"
+        return bool(await tg.propose(text, accept, decline, "거절 (30일)" if ac.get("decline") else "3일 숨기기"))
 
     def auto_all(self) -> dict:
         """운용 금액 모두 자동 (12-09 요청):

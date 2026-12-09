@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 
 import aiohttp
 
@@ -38,6 +39,8 @@ class TelegramControl:
         self._started = time.time()
         self._task: asyncio.Task | None = None
         self.enabled = bool(token and self.chat_id)
+        # 제안 수락·거절 버튼: id → {"accept": async () -> str, "decline": async () -> str, "until": 만료, "armed": 확인 대기}
+        self._props: dict[str, dict] = {}
 
     # ------------------------------------------------------------------ 수명
     def start(self) -> None:
@@ -88,17 +91,100 @@ class TelegramControl:
                     if self._offset is None:
                         self._offset = 0
                 upd = await self._api("getUpdates", offset=self._offset, timeout=25,
-                                      allowed_updates=["message"])
+                                      allowed_updates=["message", "callback_query"])
                 backoff = 2.0
                 for u in upd or []:
                     self._offset = u["update_id"] + 1
-                    await self.handle(u.get("message") or {})
+                    if u.get("callback_query"):
+                        await self.handle_button(u["callback_query"])
+                    else:
+                        await self.handle(u.get("message") or {})
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 — 네트워크 끊김 등: 잠깐 쉬고 다시
                 log.warning("텔레그램 수신 오류 %r", e)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
+
+    # ------------------------------------------------------------------ 제안 버튼 (수락·거절)
+    @staticmethod
+    def _kb(pid: str, armed: bool = False, decline_label: str = "거절") -> dict:
+        if armed:
+            return {"inline_keyboard": [[{"text": "✅ 정말 수락", "callback_data": f"y:{pid}"},
+                                         {"text": "취소", "callback_data": f"c:{pid}"}]]}
+        return {"inline_keyboard": [[{"text": "수락", "callback_data": f"a:{pid}"},
+                                     {"text": decline_label, "callback_data": f"d:{pid}"}]]}
+
+    async def propose(self, text: str, accept, decline, decline_label: str = "거절", ttl_s: float = 86400) -> str | None:
+        """수락·거절 버튼이 붙은 제안. accept/decline 은 결과 문구를 돌려주는 async 함수. 수락은 한 번 더 눌러야 실행."""
+        if not self.enabled:
+            return None
+        pid = uuid.uuid4().hex[:10]
+        now = time.monotonic()
+        self._props = {k: v for k, v in self._props.items() if v["until"] > now}
+        self._props[pid] = {"accept": accept, "decline": decline, "until": now + ttl_s, "armed": 0.0, "dl": decline_label}
+        try:
+            await self._api("sendMessage", chat_id=self.chat_id, text=text, disable_web_page_preview=True,
+                            reply_markup=self._kb(pid, decline_label=decline_label))
+        except Exception as e:  # noqa: BLE001
+            log.warning("텔레그램 제안 보내기 실패 %r", e)
+            self._props.pop(pid, None)
+            return None
+        return pid
+
+    async def _answer(self, cq: dict, text: str) -> None:
+        try:
+            await self._api("answerCallbackQuery", callback_query_id=cq.get("id"), text=text[:180])
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _set_kb(self, cq: dict, markup: dict | None) -> None:
+        m = cq.get("message") or {}
+        try:
+            await self._api("editMessageReplyMarkup", chat_id=self.chat_id, message_id=m.get("message_id"),
+                            reply_markup=markup or {"inline_keyboard": []})
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def handle_button(self, cq: dict) -> str | None:
+        """버튼 누름: 등록된 대화방에서 온 것만. 수락은 '정말 수락'을 60초 안에 한 번 더 눌러야 실행."""
+        chat = str(((cq.get("message") or {}).get("chat") or {}).get("id", ""))
+        if chat != self.chat_id:
+            return None
+        kind, _, pid = str(cq.get("data") or "").partition(":")
+        p = self._props.get(pid)
+        now = time.monotonic()
+        if p is None or p["until"] < now:
+            await self._answer(cq, "지난 제안입니다. 프로그램 대시보드에서 확인하세요")
+            await self._set_kb(cq, None)
+            return "만료"
+        if kind == "a":
+            p["armed"] = now + 60
+            await self._set_kb(cq, self._kb(pid, armed=True))
+            await self._answer(cq, "한 번 더 눌러야 적용됩니다 (60초)")
+            return "확인 대기"
+        if kind == "c":
+            p["armed"] = 0.0
+            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"]))
+            await self._answer(cq, "취소했습니다")
+            return "취소"
+        if kind == "y" and p["armed"] < now:
+            p["armed"] = 0.0
+            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"]))
+            await self._answer(cq, "시간이 지났습니다. 수락을 다시 눌러 주세요")
+            return "확인 만료"
+        fn = p["accept"] if kind == "y" else p["decline"] if kind == "d" else None
+        if fn is None:
+            return None
+        self._props.pop(pid, None)
+        await self._set_kb(cq, None)
+        try:
+            out = await fn()
+        except Exception as e:  # noqa: BLE001
+            out = f"적용하지 못했습니다: {e!r}"[:200]
+        await self._answer(cq, out)
+        await self.reply(("✅ " if kind == "y" else "🙅 ") + out)
+        return out
 
     # ------------------------------------------------------------------ 명령 처리
     async def handle(self, msg: dict) -> str | None:
