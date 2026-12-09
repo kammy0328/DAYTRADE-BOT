@@ -23,6 +23,7 @@ def test_shadow_paper_does_not_inherit_old_paper_mode_cash(settings, clock):
 def test_missed_alert_caps(settings, clock):
     from engine import Engine
     settings.mode = "demo"
+    settings.notify.missed_alerts = True          # 자세한 알림을 켠 경우 (기본은 꺼짐)
     e = Engine(settings, clock=clock)
     try:
         sent = []
@@ -183,3 +184,36 @@ def test_today_card(settings, clock, tmp_path, monkeypatch):
         assert c["signals"] == 0 and c["live"]["n"] == 0 and c["paper"] is None
     finally:
         e.db.close()
+
+
+def test_missed_alert_off_by_default(settings, clock):
+    from engine import Engine
+    from config.settings import NotifySettings
+    assert NotifySettings().missed_alerts is False and NotifySettings().detail is False
+    settings.mode = "demo"
+    e = Engine(settings, clock=clock)
+    try:
+        sent = []
+        e.notifier.fire = lambda k, m, throttle_s=0: sent.append((k, m))
+        e.mode, e.interactive = "live", True
+        e.risk.manual_pause = False
+        e.s.notify.missed_alerts = False
+        e._missed_alert("S0", "종목0", 1000, "RVOL 부족", {"rvol": 0.6})
+        assert sent == []
+    finally:
+        e.db.close()
+
+
+async def test_detail_only_kinds_are_quiet_by_default(settings):
+    from notify.telegram import Notifier
+    settings.secrets.telegram_bot_token, settings.secrets.telegram_chat_id = "1:x", "1"
+    n = Notifier(settings, "live")
+    n.enabled = False
+    for k in ("MISSED", "COMPARE", "REPORT", "BRIEF", "WAKE"):
+        assert await n.send(k, "x", 0) is False
+    assert n.sent == []
+    await n.send("KILL_SWITCH", "정지", 0)
+    assert len(n.sent) == 1
+    n.detail = True
+    await n.send("REPORT", "마감", 0)
+    assert len(n.sent) == 2

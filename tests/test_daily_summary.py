@@ -32,7 +32,7 @@ def test_format_groups_live_and_paper_and_counts_last_us_session():
     assert "모으기 · KODEX 200: 3주 · 넣은 돈 174,000원 · 평가 손익 +2,100원" in t
     assert "합계: 오늘 +9,100원 · 누적 +44,000원" in t                    # 장기 모으기 평가 손익은 단타 합계에 넣지 않는다
     assert t.index("[장기 모으기]") > t.index("[가상 매매]")
-    assert "[가상 매매]" in t and "코인 김프 헤지: 오늘 0원 · 아직 거래 없음" in t
+    assert "[가상 매매]" in t and "그 밖 1개: 오늘 거래 없음" in t and "김프" not in t     # 오늘 안 움직인 가상 매매는 한 줄로
 
 
 async def test_sends_once_per_day_after_1610(tmp_path):

@@ -270,7 +270,8 @@ class ExecutionSettings:
 class NotifySettings:
     telegram_enabled: bool = True
     daily_report: bool = True
-    missed_alerts: bool = True        # 실거래 매수 신호가 조건에 막히면 텔레그램 한 줄 (하루 최대 6통)
+    detail: bool = False              # 자세한 알림: 매수 보류·개장 브리핑·시장별 마감 리포트·실제 vs 리플레이·PC 깨어남
+    missed_alerts: bool = False       # 실거래 매수 신호가 조건에 막히면 텔레그램 한 줄 (자세한 알림을 켤 때만)
 
 
 @dataclass
@@ -475,6 +476,8 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
                 _apply_env_section(getattr(s, sec), sec)
             _apply_env_section(getattr(s, sec), f"{s.market}_{sec}")
     s.mode = mode or _env("BOT_MODE", s.mode)
+    s.notify.detail = _env("NOTIFY_DETAIL", s.notify.detail, bool)
+    s.notify.missed_alerts = s.notify.detail
     s.intel.materials = _env("AI_MATERIALS", s.intel.materials, bool)
     s.intel.candidates = _env("AI_CANDIDATES", s.intel.candidates, bool)
     s.intel.budget_usd = _env("AI_BUDGET_USD", s.intel.budget_usd, float)

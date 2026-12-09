@@ -351,3 +351,36 @@ async def test_us_ranking_amount_is_usd(settings):
     assert abs(us[0].amount - 1.66 * 1_530_000) < 1e-6
     kr = await c.get_rankings("TOP_GAINERS", 100, True, market="KR")
     assert kr[0].amount == 3_720_313_210                       # 국내는 그대로 (원화)
+
+
+def test_decide_lane_skips_leading_days_without_data(data_dir):
+    """앞쪽 날들에 분봉이 없어 모든 후보가 0 이면 그 날들은 세지 않는다 (12-09: 32일 중 2일만 자료)."""
+    from backtest.auto_tune import AutoTuner
+    from config.settings import load_settings
+    t = AutoTuner(load_settings("paper", market="KR", lane="penny"))
+    keys = [f"2026-11-{d:02d}" for d in range(1, 31)]
+    vals = [0.0] * 28 + [0.004, 0.003]
+    res = t.decide_lane(_mat(keys, {"pn_base": vals, "pn_wide": [0.0] * 28 + [0.001, 0.0]}))
+    assert res["days"] == 2 and not res["proven"] and "2/20" in res["why"]
+
+
+async def test_tuners_take_turns_and_release_on_error(data_dir):
+    """12-09: 국내·미국·동전주 자동 판단 4개가 같이 돌아 PC 가 1분 멈춤 → 시세 묶음·리플레이는 하나씩."""
+    import asyncio
+    from backtest import auto_tune as A
+    from config.settings import load_settings
+    a = A.AutoTuner(load_settings("paper", market="KR", lane="penny"))
+    b = A.AutoTuner(load_settings("paper", market="US", lane="penny"))
+    order = []
+
+    async def slow(n, who=None):
+        order.append(("start", who))
+        await asyncio.sleep(0.05)
+        order.append(("end", who))
+        raise RuntimeError("시세 실패")
+    a._dataset = lambda n: slow(n, "a")
+    b._dataset = lambda n: slow(n, "b")
+    r = await asyncio.gather(a.run(), b.run(), return_exceptions=True)
+    assert all(isinstance(x, RuntimeError) for x in r)
+    assert [x[0] for x in order] == ["start", "end", "start", "end"]       # 겹치지 않음
+    assert not A.heavy_lock().locked()                                      # 실패해도 풀림

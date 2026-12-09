@@ -322,6 +322,8 @@ class AutoTuner:
 
     async def run(self) -> dict:
         self.running = True
+        lock = heavy_lock()
+        got = False
         try:
             body = self._read()
             pen = self.penalty_ticks()
@@ -338,6 +340,10 @@ class AutoTuner:
             while self.busy is not None and self.busy():       # 시세 받기도 토스 API 를 많이 써서 장중엔 기다린다
                 self.status = "다른 시장이 장중이라 전략 계산을 잠시 멈췄습니다 (장이 끝나면 이어서)"
                 await asyncio.sleep(30)
+            if lock.locked():                     # 12-09: 미국·국내·동전주 계산 3개가 한꺼번에 돌아 PC 가 1분 멈춤 → 하나씩
+                self.status = "다른 전략 계산이 끝나면 이어서 합니다 (PC 부담을 줄이려고 하나씩)"
+            await lock.acquire()
+            got = True
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n)
             days: list[date] = ds.days()
@@ -367,6 +373,9 @@ class AutoTuner:
                     else:
                         row[d] = v
                 self.save(mat, detail, pen)
+            del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김
+            lock.release()
+            got = False
             mat = {k: v for k, v in self.load().items() if k in cands}
             res = self.decide_lane(mat) if self.lane else self.decide(mat)
             warn = self.sanity(detail, mat)
@@ -376,6 +385,8 @@ class AutoTuner:
                 log.warning("%s %s", self.market, self.status)
             return res
         finally:
+            if got:
+                lock.release()
             self.running = False
 
     def _ordered(self, cands: dict) -> dict:
@@ -501,6 +512,11 @@ def _decide_lane(self, mat: dict[str, dict[str, float]]) -> dict:
     from config.penny import DEFAULT_PICK
     default = DEFAULT_PICK.get(self.lane, "pn_base")
     keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+    # 12-09: 동전주 종목의 지난 분봉은 토스에서 최근 며칠치만 받을 수 있어, 앞쪽 날들은 모든 후보가 0건(자료 없음)이었다.
+    # 그 빈 날까지 '앞 절반'으로 치면 영원히 통과를 못 하고 기록도 부풀려진다 → 처음으로 거래가 있었던 날부터 센다.
+    first = next((i for i, d in enumerate(keys) if any(abs(row.get(d, 0.0)) > 1e-12 for row in mat.values())), len(keys))
+    if first:
+        keys = keys[first:]
     st = lane_stats(mat, keys)
     ranking = [(label(k), round(v["sum"] * 100, 2)) for k, v in sorted(st.items(), key=lambda x: -x[1]["sum"])[:5]]
     ok = {k: v for k, v in st.items() if lane_eligible(v, len(keys))}
@@ -544,10 +560,36 @@ def _hold(busy, on_wait=None, step: float = 15.0) -> None:
         on_wait(False)
 
 
+_HEAVY: dict[int, asyncio.Lock] = {}
+
+
+def heavy_lock() -> asyncio.Lock:
+    """시세 묶음 + 리플레이는 PC 를 많이 써서 한 번에 하나만 (국내·미국·동전주 자동 판단이 같이 돌지 않게). 이벤트 루프마다 하나."""
+    key = id(asyncio.get_running_loop())
+    if key not in _HEAVY:
+        _HEAVY.clear()
+        _HEAVY[key] = asyncio.Lock()
+    return _HEAVY[key]
+
+
+def _low_priority() -> None:
+    """리플레이 스레드는 윈도우에서 '낮음 이상' 우선순위로 (다른 프로그램·실시간 매매가 먼저)."""
+    import sys
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetThreadPriority(k.GetCurrentThread(), -1)        # THREAD_PRIORITY_BELOW_NORMAL
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_wait=None, lane: str = "") -> dict[str, float]:
     """별도 스레드의 별도 이벤트 루프에서 리플레이 (실시간 엔진·화면이 멈추지 않게). 하루 끝날 때마다 busy 를 확인."""
     import threading
     from backtest.market_replay import run_replay
+    _low_priority()
     th = threading.current_thread()
     old_name, th.name = th.name, f"replay-{market}"       # 로그 필터가 이 스레드의 가상 매매 기록을 거른다
 

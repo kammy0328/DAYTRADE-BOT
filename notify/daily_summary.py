@@ -159,18 +159,24 @@ def format_summary(ov: dict, now: datetime) -> str:
         if not rows:
             continue
         lines.append(f"\n[{title}]")
+        quiet = 0
         for r in rows:
             td = _recent(r, today)
             tot[kind][0] += td
             tot[kind][1] += r.get("cum") or 0.0
+            if kind == "paper" and abs(td) < 1 and not r.get("positions"):
+                quiet += 1                          # 가상 매매는 오늘 움직인 것만 한 줄씩 (알림을 짧게)
+                continue
             hold = f" · 보유 {r['positions']}" if r.get("positions") else ""
             if r["key"].endswith("_P"):
                 hold += " (페이퍼)"
             elif r["key"].endswith("_C"):
-                hold += " (후보 페이퍼)"
+                hold += " (후보)"
             cum = f"누적 {_won(r['cum'])} ({r['trades']}회)" if r.get("trades") else "아직 거래 없음"
             fx = " (환율 확인 중)" if r.get("fx_missing") else ""
             lines.append(f"{r['label']}: 오늘 {_won(td)}{hold} · {cum}{fx}")
+        if quiet:
+            lines.append(f"그 밖 {quiet}개: 오늘 거래 없음")
         lines.append(f"합계: 오늘 {_won(tot[kind][0])} · 누적 {_won(tot[kind][1])}")
     dq = [d for d in (ov.get("dq") or []) if d.get("flags") and d.get("day") in (today, (now - timedelta(days=1)).date().isoformat())]
     if dq:

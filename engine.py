@@ -1629,7 +1629,7 @@ class Engine:
             prev, self.phase = self.phase, ph
             self.log("info", f"장 상태: {ph.label}", "schedule")
             self.events.publish("phase", {"phase": ph.value, "label": ph.label})
-            if ph == Phase.PREOPEN and self._tune_task is not None and not self._tune_task.done():
+            if ph in (Phase.PREOPEN, Phase.OPENING, Phase.TRADING) and self._tune_task is not None and not self._tune_task.done():
                 # 장 직전까지 전략 비교가 안 끝났으면 멈춘다: 결과는 개장 전 준비 때만 적용되고,
                 # 계속 돌리면 장중 실시간 매매와 토스 API 를 나눠 쓰게 된다. 중간 결과는 남아 장 마감 뒤 이어서 계산
                 self._tune_task.cancel()
@@ -1703,7 +1703,9 @@ class Engine:
         self._guard("개장 전 브리핑", lambda: self._maybe_brief(now))
         await self._guard_async("경제 일정 정리", lambda: self._event_flatten(now))
         # 시작 직후·미뤄 둔 자동 판단: 모든 시장이 장외일 때 (10분마다 확인)
-        if self.tuner is not None and not self._is_market_hours() and self.clock.monotonic() > self._tune_check_at:
+        # 12-09: 08:40 에 멈춘 계산을 08:47 에 '장 마감 뒤 이어서'로 다시 켜 09:06(장중)까지 돌았다 → 장 시작 준비 중엔 안 켠다
+        if (self.tuner is not None and not self._is_market_hours() and self.phase in (Phase.CLOSED, Phase.AFTER)
+                and self.clock.monotonic() > self._tune_check_at):
             self._tune_check_at = self.clock.monotonic() + 600
             if (self._tune_wait or self._active_stale()) and not self.others_busy():
                 why, self._tune_wait = self._tune_wait or "시작", ""
@@ -1907,7 +1909,10 @@ class Engine:
                          f"시장 필터: {self.regime.lock_reason or '해제'}", "regime")
             inv = self._inverse()
             if inv and self.regime.lock_reason and not was:
-                self.log("info", f"하락장 대응: 인버스 ETF 감시 시작 ({', '.join(sorted(inv))})", "regime")
+                mono = self.clock.monotonic()          # 지수가 -1.5% 근처를 오가면 잠김·해제가 1분마다 바뀐다 → 30분에 한 번만
+                if mono - getattr(self, "_inv_watch_log", -1e9) >= 1800:
+                    self._inv_watch_log = mono
+                    self.log("info", f"하락장 대응: 인버스 ETF 감시 시작 ({', '.join(sorted(inv))})", "regime")
             if inv and was and not self.regime.lock_reason and (self.s.regime.inverse_exit_on_unlock
                                                                  or self.s.regime.inverse_mode == "hold"):
                 for sym in [s for s in inv if s in self.pf.positions]:

@@ -23,6 +23,9 @@ ICON = {
     "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏸", "FILL_GAP": "⚖️", "LANE": "📈",
 }
 WARN = {"IP_BLOCKED", "TOKEN", "WS_DOWN", "CLOCK", "SAFE_MODE", "REJECT_PAUSE", "SELFCHECK", "WAKE", "ODD_FILL", "STALL"}
+# 기본은 꼭 필요한 것만: 하루 요약(16:10)·주간 리포트·실거래 전환·자금 이동·장애 경고·사용자 명령 응답.
+# 아래 종류는 '자세한 알림'을 켰을 때만 (12-09: 알림이 너무 많고 복잡하다는 요청)
+DETAIL_ONLY = {"MISSED", "COMPARE", "REPORT", "BRIEF", "WAKE"}
 _LABEL = re.compile(r"^\[(국내|미국|코인|장기)[^\]]*\]\s*")
 
 
@@ -76,6 +79,7 @@ class Notifier:
         self.chat_id = settings.secrets.telegram_chat_id
         self.enabled = bool(settings.notify.telegram_enabled and self.token and self.chat_id)
         self.mode = mode
+        self.detail = bool(getattr(settings.notify, "detail", False))
         self._last: dict[str, float] = {}
         self._session: aiohttp.ClientSession | None = None
         self.sent: list[str] = []  # 최근 발송(테스트/UI 확인용)
@@ -85,6 +89,9 @@ class Notifier:
             await self._session.close()
 
     async def send(self, kind: str, text: str, throttle_s: float = 30.0) -> bool:
+        if kind in DETAIL_ONLY and not self.detail:
+            log.debug("(자세한 알림 꺼짐) %s %s", kind, text[:80])
+            return False
         now = time.monotonic()
         if throttle_s and now - self._last.get(kind, -1e9) < throttle_s:
             return False

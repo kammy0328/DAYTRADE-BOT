@@ -1314,6 +1314,7 @@
     $("#tgToken").placeholder = r.token ? `저장된 토큰 ${r.token} (바꿀 때만 입력)` : "123456789:ABC...";
     $("#tgChat").placeholder = r.chat ? `저장됨 ${r.chat}` : "";
     $("#tgTest").hidden = !r.enabled;
+    $("#tgDetail").checked = !!r.detail;
     $("#tgPw").closest(".set-row").hidden = !r.pw;               // 시작 암호는 Windows 암호화를 못 쓰는 PC 에서만
     if (!$("#tgHint").textContent) tgSay(r.enabled ? (r.mode === "demo" ? "데모 모드에서는 알림을 보내지 않습니다 (페이퍼·실거래에서 발송)" : "") : "");
   }
@@ -1331,6 +1332,10 @@
     b.disabled = false; $("#tgPw").value = "";
     if (r.ok) { $("#tgToken").value = ""; $("#tgChat").value = ""; }
     tgSay(r.msg, !r.ok); tgRefresh();
+  });
+  $("#tgDetail").addEventListener("change", async (ev) => {
+    const r = await tgPost({ action: "detail", on: ev.target.checked });
+    tgSay(r.ok ? (ev.target.checked ? "자세한 알림을 켰습니다" : "꼭 필요한 알림만 보냅니다") : r.msg, !r.ok);
   });
   $("#tgTest").addEventListener("click", async () => { const r = await tgPost({ action: "test" }); tgSay(r.ok ? "시험 메시지를 보냈습니다" : r.msg, !r.ok); });
 

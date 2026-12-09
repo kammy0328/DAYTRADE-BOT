@@ -1364,6 +1364,7 @@ class Runner:
             return {"ok": True, "enabled": bool(sec.telegram_bot_token and sec.telegram_chat_id),
                     "token": ts.mask(sec.telegram_bot_token), "chat": ts.mask(sec.telegram_chat_id),
                     "daily": bool(self.settings.notify.daily_report), "mode": self.settings.mode,
+                    "detail": bool(self.settings.notify.detail),
                     "pw": bool(getattr(getattr(self, "_gate", None), "needs_password", False))}
         if act == "find":
             token = str(body.get("token") or "").strip() or sec.telegram_bot_token
@@ -1372,6 +1373,20 @@ class Runner:
             if not (sec.telegram_bot_token and sec.telegram_chat_id):
                 return {"ok": False, "msg": "먼저 토큰과 chat id 를 저장하세요"}
             return await ts.send_test(sec.telegram_bot_token, sec.telegram_chat_id, "[단타봇] 시험 메시지: 연결이 정상입니다")
+        if act == "detail":                          # 자세한 알림 켜기/끄기 (설정 파일에 저장, 바로 적용)
+            on = bool(body.get("on"))
+            try:
+                set_env_value(ENV_PATH, "NOTIFY_DETAIL", "1" if on else "0")
+            except OSError as e:
+                return {"ok": False, "msg": f"저장 실패: {e}"}
+            for st in [self.settings, *self.settings_by_market.values()]:
+                st.notify.detail = st.notify.missed_alerts = on
+            for e in getattr(self, "engines", {}).values():
+                e.notifier.detail = on
+                e.s.notify.detail = e.s.notify.missed_alerts = on
+            if self._sum_notifier is not None:
+                self._sum_notifier.detail = on
+            return {"ok": True}
         if act != "save":
             return {"ok": False, "msg": "지원하지 않는 요청"}
         token = str(body.get("token") or "").strip() or sec.telegram_bot_token
@@ -1390,7 +1405,7 @@ class Runner:
                 await asyncio.get_running_loop().run_in_executor(None, gate.vault.unlock, pw)
             except VaultError as e:
                 return {"ok": False, "msg": f"시작 암호 확인 실패: {e}"}
-        sent = await ts.send_test(token, chat, "[단타봇] 텔레그램 알림을 연결했습니다. 체결·정지·하루 요약이 이 대화방으로 옵니다")
+        sent = await ts.send_test(token, chat, "[단타봇] 텔레그램 알림을 연결했습니다. 하루 요약·실거래 전환·이상 경고가 이 대화방으로 옵니다")
         if not sent["ok"]:
             return sent
         r = await gate.save_keys({"telegram_bot_token": token, "telegram_chat_id": chat}, pw)
