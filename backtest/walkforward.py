@@ -136,6 +136,13 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             "b2s_lb3": {**_B2S, "strategy.breakout_lookback": 3},              # 직전 3봉 고점 돌파
             "b2s_ext2": {**_B2S, "strategy.max_vwap_extension": 0.02},         # VWAP 이격 +2% 까지 (국내 지금 +1.5%, 미국 +3%)
             "b2s_pm_w": {**_B2S, "strategy.trading_windows": [["13:00", "15:00"]] if market == "KR" else [["13:00", "15:30"]]},
+            # 12-10 '수익 더': 국내 45일 수익 대부분이 하락장 인버스에서 나옴 (인버스 끄면 +14.21% → +6.02%, 기본 +9.45% → +1.09%).
+            # 지금 1등(VWAP 이격 2%)에 인버스 비중을 키운 것 · 이격 3% · 장이 돌아설 때 대비한 상승장 지수 ETF 를 겨룬다
+            "ext2_invw60": {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_weight": 0.6},
+            "ext2_invw80": {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_weight": 0.8},
+            "ext3": {**_B2S, "strategy.max_vwap_extension": 0.03},
+            "ext2_bull": {**_B2S, "strategy.max_vwap_extension": 0.02,
+                          "regime.bull_symbols": ["069500"] if market == "KR" else ["SPY"], "regime.bull_exit_on_weak": False},
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
             "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%
