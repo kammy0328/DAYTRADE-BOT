@@ -49,6 +49,9 @@ _BASE_CANDIDATES: dict[str, dict] = {
 }
 
 
+_PB_AM = {"strategy.name": "pullback", "strategy.trading_windows": [["09:35", "10:45"]]}   # 미국 12-09 1등 (pb_morning)
+
+
 def candidates(market: str, lane: str = "") -> dict[str, dict]:
     if lane == "penny":
         from config.penny import penny_candidates
@@ -79,7 +82,21 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
               "inv_w60": {"regime.inverse_weight": 0.6}} if market == "KR"
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
-                   "mom_morning": {"strategy.entry_window_end": "11:30"}})
+                   "mom_morning": {"strategy.entry_window_end": "11:30"},
+                   # 12-09 '미국 단타 수익 더 높게': 지금 1등(눌림 재돌파 오전) 36일 중 23일이 거래 0건 · +2.67%.
+                   # 토스 수수료가 왕복 0.2% 라 '더 자주' 와 '한 번에 더 크게' 두 방향으로 겨룬다 (모두 눌림 재돌파 오전 위에)
+                   "pb_am_w": {**_PB_AM, "strategy.trading_windows": [["09:35", "12:00"]]},     # 오전 창을 12시까지
+                   "pb_am2": {**_PB_AM, "strategy.trading_windows": [["09:35", "10:45"], ["14:30", "15:30"]]},  # 오전 + 마감 1시간
+                   "pb_am_rvol2": {**_PB_AM, "scanner.min_rvol": 2.0},                  # 거래량 조건 3배 → 2배
+                   "pb_am_amt10": {**_PB_AM, "scanner.min_trading_amount": 10_000_000},  # 거래대금 3천만 → 1천만 달러 (후보 종목 늘림)
+                   "pb_am_wide": {**_PB_AM, "scanner.change_max": 0.20},                # 감시 등락률 상한 12% → 20%
+                   "pb_am_tp2r": {**_PB_AM, "risk.first_tp_r": 2.0},                   # 1차 목표를 손절폭 2배로 (한 번에 더 크게)
+                   "pb_am_runner": {**_PB_AM, "risk.first_tp_sell_ratio": 0.3},        # 1차 목표에서 30% 만 팔고 나머지는 추세
+                   "pb_am_pos1": {**_PB_AM, "risk.max_positions": 1, "risk.max_weight": 0.8},   # 한 종목에 몰기
+                   # 인버스 (사용자 요청으로 켬): 나스닥 인버스 PSQ / 지수가 -1% 넘게 내린 날만 / 잠금 30분 뒤에
+                   "pb_am_psq": {**_PB_AM, "regime.inverse_symbols": ["PSQ"]},
+                   "pb_am_inv_strict": {**_PB_AM, "regime.inverse_min_drop": 0.01},
+                   "pb_am_inv_wait30": {**_PB_AM, "regime.inverse_wait_min": 30}})
     from backtest import ai_candidates, explore, missed_candidates
     return {**_BASE_CANDIDATES, **extra,
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning},
@@ -231,9 +248,9 @@ def write_active(market: str, pick: str | None, score: float, lookback: int, for
                  extra: dict | None = None) -> Path:
     path = DATA_DIR / f"active_params_{market.lower()}{'_' + lane if lane else ''}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    from backtest.auto_tune import MATRIX_VERSION
+    from backtest.auto_tune import mver
     body = {"market": market, "for_day": for_day, "generated_at": datetime.now().isoformat(timespec="seconds"),
-            "matrix_v": MATRIX_VERSION,           # 어떤 비교 방식으로 정했는지 (방식이 바뀌면 다시 계산)
+            "matrix_v": mver(market),           # 어떤 비교 방식으로 정했는지 (방식이 바뀌면 다시 계산)
             "lookback_days": lookback, "pick": pick, "score": score,
             "trade": pick is not None, "params": candidates(market, lane).get(pick, {}) if pick else {}, **(extra or {})}
     path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")

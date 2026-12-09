@@ -59,6 +59,10 @@ US = MarketProfile(
         # 단계별 청산(본절 잠금·부분익절·ATR 트레일) + 손절폭 최소 1 ATR + 같은 종목 재진입 금지
         "risk.exit_mode": "staged", "risk.min_stop_atr": 1.0,
         "strategy.max_entries_per_symbol": 1,
+        # 12-09 사용자 요청 '인버스 켜': 시장 필터가 15분 넘게 잠기면 SH(S&P500 1배 인버스)를 사서 잠금 동안 보유
+        # (국내 KODEX 인버스와 같은 방식). 예전 19거래일 비교에선 미국 효과가 거의 없었다 → 나스닥 인버스(PSQ)·
+        # -1% 이상 내린 날만 등 변형을 자동 판단 후보로 함께 겨룬다
+        "regime.inverse_symbols": ["SH"], "regime.inverse_mode": "hold",
     },
 )
 

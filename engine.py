@@ -633,11 +633,12 @@ class Engine:
         except (OSError, ValueError, KeyError):
             return True
         try:
-            from backtest.auto_tune import MATRIX_VERSION
-            if act.get("matrix_v") != MATRIX_VERSION:
+            from backtest.auto_tune import mver
+            mv = mver(self._fkey().split("_")[0].upper())
+            if act.get("matrix_v") != mv:
                 return True        # 결정이 예전 비교 방식으로 나온 것 (계산 도중 저장된 표만 새 방식이어도 다시 계산)
             v = _json.loads((DATA_DIR / f"wf_matrix_{self._fkey()}.json").read_text(encoding="utf-8")).get("v")
-            if v != MATRIX_VERSION:
+            if v != mv:
                 return True        # 예: 1.1.43 의 국내 지수 수정처럼 비교 방식이 바뀐 뒤에는 다음 장 전에 다시 계산
         except (OSError, ValueError):
             return True

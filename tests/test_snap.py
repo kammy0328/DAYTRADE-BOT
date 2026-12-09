@@ -141,14 +141,14 @@ def test_replay_engines_never_notify_or_log_fills(tmp_path, caplog):
 def test_auto_judge_reruns_after_matrix_version_change(tmp_path, monkeypatch):
     import json as _j
     import config.settings as cs
-    from backtest.auto_tune import MATRIX_VERSION
+    from backtest.auto_tune import MATRIX_VERSION, mver
     monkeypatch.setattr(cs, "DATA_DIR", tmp_path)
     e, _ = fake_engine("US")
     act = tmp_path / "active_params_us.json"
-    act.write_text(_j.dumps({"generated_at": datetime.now().isoformat(), "matrix_v": MATRIX_VERSION}))
-    (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": MATRIX_VERSION - 5}))
-    assert e._active_stale()                       # 예전 방식으로 만든 표 → 다음 장 전에 다시 계산
+    act.write_text(_j.dumps({"generated_at": datetime.now().isoformat(), "matrix_v": mver("US")}))
     (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": MATRIX_VERSION}))
+    assert e._active_stale()                       # 12-09: 미국만 버전이 올라감 (인버스 기본) → 미국 표만 다시 계산
+    (tmp_path / "wf_matrix_us.json").write_text(_j.dumps({"v": mver("US")}))
     assert not e._active_stale()
     # 12-08 실제: 계산 도중 표만 새 버전으로 저장되고 결정은 예전 것 → 다시 계산해야 한다
     act.write_text(_j.dumps({"generated_at": datetime.now().isoformat()}))

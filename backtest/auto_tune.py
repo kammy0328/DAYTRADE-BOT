@@ -68,6 +68,15 @@ CHUNK_DAYS = 8         # 이만큼 계산할 때마다 저장 (업데이트·재
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
 # v2: 1.1.17~1.1.20 은 리플레이 엔진이 '정지' 상태로 시작해 거래 0회로 기록됨 → 다시 계산
 
+MARKET_V = {"US": 1}    # 시장별 추가 버전 (그 시장 표만 새로 계산). US 1: 12-09 인버스(SH) 기본으로 켬
+
+
+def mver(market: str):
+    """표 계산 방식 버전 (시장별). 국내는 MATRIX_VERSION 그대로라 국내 표는 다시 계산하지 않는다."""
+    n = MARKET_V.get(market, 0)
+    return MATRIX_VERSION if not n else f"{MATRIX_VERSION}.{n}"
+
+
 LABELS = {
     "mom_base": "모멘텀 돌파 (기본)",
     "ev_off": "기본 · 경제 일정 규칙 끔",
@@ -80,6 +89,17 @@ LABELS = {
     "mom_staged": "모멘텀 돌파 + 단계별 청산",
     "pb_default": "눌림 재돌파",
     "pb_morning": "눌림 재돌파 (오전만)",
+    "pb_am_w": "눌림 재돌파 오전 · 12시까지",
+    "pb_am2": "눌림 재돌파 오전 + 마감 1시간",
+    "pb_am_rvol2": "눌림 재돌파 오전 · 거래량 2배부터",
+    "pb_am_amt10": "눌림 재돌파 오전 · 거래대금 1천만 달러부터",
+    "pb_am_wide": "눌림 재돌파 오전 · 등락률 20%까지",
+    "pb_am_tp2r": "눌림 재돌파 오전 · 1차 목표 2R",
+    "pb_am_runner": "눌림 재돌파 오전 · 30%만 익절",
+    "pb_am_pos1": "눌림 재돌파 오전 · 한 종목에",
+    "pb_am_psq": "눌림 재돌파 오전 · 나스닥 인버스(PSQ)",
+    "pb_am_inv_strict": "눌림 재돌파 오전 · 인버스는 -1% 넘게 내린 날만",
+    "pb_am_inv_wait30": "눌림 재돌파 오전 · 인버스는 잠금 30분 뒤",
     "mom_morning": "모멘텀 돌파 (오전만)",
     "rvol2": "모멘텀 돌파 (거래량 2배부터)",
     "inv_cool15": "모멘텀 돌파 (인버스 판 뒤 15분 쉼)",
@@ -394,7 +414,7 @@ class AutoTuner:
         detail = {k: {d: v for d, v in row.items() if d in keep} for k, row in detail.items()}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # settled: 장이 끝난 날만 계산하는 버전이 쓴 표 (예전 표는 마지막 날을 한 번 다시 계산)
-        self.path.write_text(json.dumps({"market": self.market, "v": MATRIX_VERSION, "penalty": penalty if penalty is not None
+        self.path.write_text(json.dumps({"market": self.market, "v": mver(self.market), "penalty": penalty if penalty is not None
                                          else body.get("penalty", 0), "settled": True, "matrix": mat, "detail": detail},
                                         ensure_ascii=False), encoding="utf-8")
 
@@ -521,7 +541,7 @@ class AutoTuner:
             body = self._read()
             pen = self.penalty_ticks()
             mat, detail = body.get("matrix", {}), body.get("detail", {})
-            if body and (body.get("penalty", 0) != pen or body.get("v") != MATRIX_VERSION):
+            if body and (body.get("penalty", 0) != pen or body.get("v") != mver(self.market)):
                 mat, detail = {}, {}     # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산
             done = self.session_done()
             drop = set() if done else {datetime.now(self.s.profile.tz).date().isoformat()}
@@ -541,7 +561,7 @@ class AutoTuner:
             if not self.lane:
                 try:                    # 조합 탐색에서 올린 조합: 탐색 때 계산한 줄을 옮겨 다시 돌리지 않는다
                     from backtest import explore
-                    for k, (row, tr) in explore.rows(self.market, pen, MATRIX_VERSION).items():
+                    for k, (row, tr) in explore.rows(self.market, pen, mver(self.market)).items():
                         if k in cands and k not in mat and row:
                             mat[k] = dict(row)
                             detail[k] = {d: {"trades": tr.get(d, 0), "slip": None} for d in row}

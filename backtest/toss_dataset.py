@@ -67,6 +67,9 @@ async def _fetch_daily(cli, market: str, n_days: int, progress=lambda *_: None) 
     return syms, daily
 
 
+US_INVERSE_EXTRA = {"SH", "PSQ"}   # 미국 인버스 후보 (S&P500 · 나스닥 1배) 분봉을 함께 받아 둔다
+
+
 async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print,
                           cli: TossClient | None = None, include_today: bool = False,
                           band: tuple | None = None, min_amount: float = 0.0) -> ReplayDataset:
@@ -117,7 +120,8 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
             universe[d] = [s for _, s in vals[:top_n]]
         # 하락장 인버스 ETF: 순위(유니버스)에는 넣지 않고 분봉·전일 종가만 받아 둔다
         extra = sorted(set(settings.regime.inverse_symbols or []) | set(settings.regime.bull_symbols or [])
-                       | set(INDEX_PROXY.values()) if market == "KR" else set(settings.regime.inverse_symbols or []))   # 지수 대용·상승장 후보용 ETF
+                       | set(INDEX_PROXY.values()) if market == "KR"
+                       else set(settings.regime.inverse_symbols or []) | US_INVERSE_EXTRA)   # 지수 대용·상승장 후보용 ETF
         for s in extra:
             try:
                 rows = await cli.get_daily_candles(s, n_days + 20)

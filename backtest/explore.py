@@ -105,10 +105,10 @@ def rows(market: str, pen: int, mv: int) -> dict[str, tuple[dict, dict]]:
 
 def inject(tuner) -> list[str]:
     """본 성적표(wf_matrix)에 올린 조합의 줄이 없으면 탐색 때 계산한 것을 넣는다 (같은 체결 보정·계산 방식일 때만)."""
-    from backtest.auto_tune import MATRIX_VERSION
+    from backtest.auto_tune import mver
     body = tuner._read()
     b = load(tuner.market)
-    if not body or body.get("v") != MATRIX_VERSION or b.get("pen", 0) != body.get("penalty", 0):
+    if not body or body.get("v") != mver(tuner.market) or b.get("pen", 0) != body.get("penalty", 0):
         return []
     mat, det = body.get("matrix", {}), body.get("detail", {})
     added = []
@@ -797,18 +797,18 @@ def done_today(market: str, body: dict | None = None) -> int:
 async def session(tuner, should_stop, replay=None) -> str:
     """한 번의 탐색 (잠금을 잡고 시세 묶음을 만든 뒤 조합을 하나씩). 멈출 조건이면 하던 조합만 버리고 끝낸다.
     should_stop(): True 면 멈춤 (장 시작·본 계산 대기·다른 시장 장중·메모리 부족). replay: 테스트용 리플레이 함수."""
-    from backtest.auto_tune import DEFAULT, LOOKBACK, MATRIX_VERSION, MIN_DAYS, _HOLDER, _PENDING, _replay_blocking, heavy_lock
+    from backtest.auto_tune import DEFAULT, LOOKBACK, MIN_DAYS, _HOLDER, _PENDING, _replay_blocking, heavy_lock, mver
     market = tuner.market
     replay = replay or _replay_blocking
     body = load(market)
     pen = tuner.penalty_ticks()
-    if body.get("mv") != MATRIX_VERSION or body.get("pen", 0) != pen:
+    if body.get("mv") != mver(market) or body.get("pen", 0) != pen:
         keep_ev = body.get("events", [])
         if body.get("combos"):
             keep_ev.append({"t": int(time.time()), "text": "리플레이 계산 방식·체결 보정이 바뀌어 탐색 기록을 새로 시작"})
         body = _empty(market)
         body["events"] = keep_ev[-40:]
-        body["mv"], body["pen"] = MATRIX_VERSION, pen
+        body["mv"], body["pen"] = mver(market), pen
     mat = tuner.load()
     keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
     base = mat.get(DEFAULT, {})
