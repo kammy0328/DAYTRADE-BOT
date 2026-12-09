@@ -414,6 +414,8 @@ class AutoTuner:
             first.append(json.loads((DATA_DIR / f"challenger_{self.key}.json").read_text(encoding="utf-8")).get("name"))
         except (OSError, ValueError):
             pass
+        # 12-09: 실거래 인버스 3번 모두 손실 → '인버스 안 씀'과 인버스 변형을 다른 새 후보보다 먼저 계산
+        first += ["rvol2_staged_inv_off", "inv_off", "rvol2_staged_inv_vwap", "inv_vwap", "inv_tc60", "inv_w20", "inv_w60"]
         out = {k: cands[k] for k in dict.fromkeys(x for x in first if x in cands)}
         out.update({k: v for k, v in cands.items() if k not in out})
         return out
