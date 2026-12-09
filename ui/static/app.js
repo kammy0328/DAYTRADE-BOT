@@ -486,7 +486,7 @@
     krwLine($("#pnlKrwBig"), pnl, true, cls(Math.round(pnl * (S.fx || 1))));
     S.capital = r.capital;
     const set = r.capital_set != null ? r.capital_set : r.capital;
-    bumpText($("#capBtn"), (r.capital_max ? "자동 · " : "") + money(set));
+    bumpText($("#capBtn"), (r.capital_max || r.capital_auto ? "자동 · " : "") + money(set));
     const capped = r.capital < set - 1e-6;
     const tr = r.tier, trTxt = tr ? `${tr.max_positions}종목 · 종목당 ${Math.round(tr.weight * 100)}%` : "";
     // 페이퍼: 운용 금액 하나로 합친다 (가상 계좌라 '주문가능'이 따로 없음). 보유 중이면 남은 가상 현금만 덧붙임
@@ -494,7 +494,7 @@
     const cash = sh && S.snap.account ? S.snap.account.buying_power : null;
     const held = sh && (S.snap.positions || []).length;
     $("#capSub").textContent = capped ? `주문가능 한도로 ${money(r.capital)}만 사용`
-      : (r.capital_max ? "주문가능 전액을 따라감 · " : "") + trTxt + (held && cash != null ? ` · 현금 ${money(cash)}` : "");
+      : (r.capital_auto ? r.capital_auto + " · " : "") + trTxt + (held && cash != null ? ` · 현금 ${money(cash)}` : "");
     krwLine($("#capKrw"), set);
     $("#capSub").title = tr ? `운용 금액에 맞춰 자동으로 정합니다: 최대 ${tr.max_positions}종목, 한 종목에 최대 ${Math.round(tr.weight * 100)}%, 한 번 손절 시 손실 한도 ${(tr.risk * 100).toFixed(1)}%` : "";
     $("#capSub").className = capped ? "warn" : "";
@@ -937,6 +937,14 @@
       if (r.ok) $("#capDialog").close(); else $("#capMsg").textContent = r.msg || "저장 실패";
     });
     if (!sh) q.appendChild(mx);
+    // 모두 자동: 단타(주문가능 전액) · 동전주(총자산 5%) · 코인(총자산 5%) · 장기 모으기(하루 금액)를 한 번에
+    const au = document.createElement("button"); au.type = "button"; au.className = "max";
+    au.textContent = "모두 자동 (단타·동전주·코인·장기 모으기)";
+    au.addEventListener("click", async () => {
+      const r = await api("set_capital", "auto");
+      if (r.ok) { $("#capDialog").close(); toast(r.msg || "운용 금액을 모두 자동으로 맞췄습니다"); } else $("#capMsg").textContent = r.msg || "저장 실패";
+    });
+    q.prepend(au);
     // 주문가능 금액의 25·50·75% + 정해진 금액들. 실거래는 주문가능 이하만, 페이퍼는 제한 없음
     const live = S.mode === "live" && !sh;
     const floor = (v) => (usd ? Math.floor(v) : Math.floor(v / 1000) * 1000);
@@ -1574,7 +1582,7 @@
     const act = (v.basket || []).filter((i) => i.weight > 0), multi = (v.basket || []).length > 1;
     $("#hvName").textContent = act.map((i) => `${i.name} ${Math.round(i.weight * 100)}%`).join(" · ");
     $("#hvShares").textContent = has ? (multi ? `${(v.basket || []).filter((i) => i.shares).length}종목 · ${v.shares.toLocaleString("ko-KR")}주` : `${v.shares.toLocaleString("ko-KR")}주`) : "아직 없음";
-    $("#hvAvg").textContent = has && !multi ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩`;
+    $("#hvAvg").textContent = has && !multi ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩${v.auto ? " (자동)" : ""}`;
     const todayBuys = (v.buys || []).filter((b) => b[0] === v.done_day);
     $("#hvToday").textContent = !v.on ? "꺼져 있음" : todayBuys.length ? `${todayBuys.reduce((a, b) => a + b[1], 0)}주 매수` : v.done_day ? `오늘은 모으기만 (모은 돈 ${won0(v.carry)})` : "매수 대기";
     $("#hvCarry").textContent = v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "켜면 다음 거래일부터 삽니다";
@@ -2074,7 +2082,7 @@
         + `<div class="ln-pro">${escapeHtml(v.promote.why)} · 누적 ${v.total.n}회 ${lkrw(v.total.net_krw)}</div>`;
     }
     $("#lnCap").textContent = lkrw(d.capital);
-    $("#lnCapSub").textContent = `내 자산의 ${Math.round(d.share * 100)}% · 코인마다 절반` + (d.kind === "spot" ? (d.upbit ? " · 업비트 연결됨" : " · 업비트 키 없음 (가상만)") : " · 선물은 가상 매매");
+    $("#lnCapSub").textContent = `자동 · 내 자산의 ${Math.round(d.share * 100)}% · 코인마다 절반` + (d.kind === "spot" ? (d.upbit ? " · 업비트 연결됨" : " · 업비트 키 없음 (가상만)") : " · 선물은 가상 매매");
     $("#lnTune").textContent = d.tune_status + (d.tune_at ? ` · ${new Date(d.tune_at * 1000).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : "");
     $("#lnTuneBody").innerHTML = Object.entries(cs).map(([c, v]) => {
       const t = v.tune;

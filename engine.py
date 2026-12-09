@@ -1132,6 +1132,16 @@ class Engine:
         else:
             head, tone = "감시할 종목을 찾는 중", "idle"
             todo = "거래대금 상위에서 오르는 종목을 고릅니다"
+            st = getattr(self.scanner, "scan_stats", None) or {}
+            why = st.get("why") or {}
+            if st.get("seen"):
+                sc = self.s.scanner
+                ok = why.get("가격·거래대금 통과", 0)
+                band = f"{fmt_money(self.market, sc.min_price)}~{fmt_money(self.market, sc.max_price)}" if sc.max_price else ""
+                head = "조건에 맞는 종목 없음 · 관망 중"
+                todo = (f"순위 {st['seen']}종목 중 가격대{'(' + band + ')' if band else ''}·거래대금 조건을 넘은 종목 {ok}개, "
+                        f"그중 {sc.change_min * 100:.0f}~{sc.change_max * 100:.0f}% 오른 종목 {max(0, ok - why.get('등락률 범위 밖', 0))}개. "
+                        "오르는 종목이 나오면 바로 감시합니다")
         near = sum(self._near.values()) if self._near_day == self.day else 0
         today = {"entries": sum(self.risk.entries_today.values()), "trades": len(self.pf.trades), "near": near,
                  "pnl": r.get("pnl", 0.0)}
@@ -2355,7 +2365,8 @@ class Engine:
                     b["name"], err = await name_of(b["symbol"])
                     if err:
                         return {"ok": False, "msg": err}
-        res = sv.configure(on=arg.get("on"), symbol=sym, amount=arg.get("amount"), name=name, basket=basket)
+        res = sv.configure(on=arg.get("on"), symbol=sym, amount=arg.get("amount"), name=name, basket=basket,
+                           auto=arg.get("auto"))
         if res.get("ok"):
             if arg.get("plan"):
                 sv.st["plan_from"] = str(arg["plan"])[:80]
@@ -2433,6 +2444,9 @@ class Engine:
             self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 정지했습니다", 0)
         elif cmd == "set_capital":
             try:
+                if arg == "auto":                     # 모두 자동: 단타·동전주·코인·장기 모으기 운용 금액을 한 번에 (main 이 연결)
+                    cb = getattr(self, "auto_all_cb", None)
+                    return cb() if cb is not None else self.set_capital("max")
                 return self.set_capital(arg if arg == "max" else float(arg))
             except (TypeError, ValueError):
                 return {"ok": False, "msg": "숫자를 입력하세요"}
@@ -2598,6 +2612,14 @@ class Engine:
         cap = float(self.s.risk.capital)
         self.risk.capital_override = avail if 0 < avail < cap else None
 
+    def _capital_auto(self) -> str:
+        """화면 '자동' 표시: 단타는 주문가능 전액 따라감, 동전주는 총자산 비율(직접 정하지 않았을 때)."""
+        if self.s.risk.capital_max:
+            return "주문가능 전액을 따라감"
+        if self.variant == "penny" and not self.db.kv_get("lane_manual_capital"):
+            return "총자산의 5%를 따라감"
+        return ""
+
     def set_capital(self, amount) -> dict:
         if self.shadow:
             r = self._set_shadow_capital(amount)
@@ -2761,7 +2783,7 @@ class Engine:
             "now": now.isoformat(), "phase": self.phase.value, "phase_label": self.phase.label,
             "next_open": self.schedule.next_open(now).isoformat(),
             "close_at": datetime.combine(now.date(), self.schedule.close_t, tzinfo=now.tzinfo).isoformat(),
-            "risk": self.risk.to_dict(), "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
+            "risk": {**self.risk.to_dict(), "capital_auto": self._capital_auto()}, "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
             "save": self.saver.view() if self.saver is not None else None,
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],

@@ -537,6 +537,10 @@ class Runner:
                         await self._review_tick()
                     except Exception:  # noqa: BLE001
                         logging.getLogger("main").warning("주간 AI 진단 실패", exc_info=True)
+                    try:                     # 운용 금액 완전 자동 (단타·동전주·코인·장기 모으기)
+                        self._auto_capital()
+                    except Exception:  # noqa: BLE001
+                        logging.getLogger("main").warning("운용 금액 자동 맞추기 실패", exc_info=True)
                     try:                     # 자산 배분 판단 (Claude): 4시간마다 · 옮길 돈이 있으면 알림
                         await self._advise()
                     except Exception:  # noqa: BLE001
@@ -568,6 +572,63 @@ class Runner:
                 await asyncio.sleep(3)
             except asyncio.TimeoutError:
                 pass
+
+    def auto_all(self) -> dict:
+        """운용 금액 모두 자동 (12-09 요청):
+        - 국내·미국 단타: 토스 주문가능 전액을 따라감 (동전주 실거래 몫은 빼고, 보유가 없을 때 맞춤)
+        - 국내·미국 동전주: 총자산의 5% (직접 정한 금액 해제)
+        - 코인 현물·선물: 총자산의 5% (원래 자동)
+        - 장기 모으기: 하루 금액 = (총자산 × 목표 비중 − 모은 평가액) ÷ 60거래일 (목표는 자산 배분 판단, 없으면 10%)"""
+        done, wait = [], []
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            if e.s.risk.capital_max:
+                done.append(f"{m} 단타")
+                continue
+            r = e.set_capital("max")
+            (done if r.get("ok") else wait).append(f"{m} 단타")
+        pl = getattr(self, "penny", None)
+        for m, e in ((getattr(pl, "engines", None) or {}).items() if pl is not None else []):
+            e.db.kv_set("lane_manual_capital", False)
+            done.append(f"{m} 동전주")
+        kr = (getattr(self, "engines", {}) or {}).get("KR")
+        sv = getattr(kr, "saver", None)
+        if sv is not None:
+            sv.configure(auto=True)
+            done.append("장기 모으기")
+        self._auto_capital(force=True)
+        if wait:
+            return {"ok": False, "msg": f"{', '.join(wait)}: 토스 주문가능금액을 아직 못 받았습니다. 잠시 뒤 자동으로 다시 맞춥니다"}
+        return {"ok": True, "msg": "운용 금액을 모두 자동으로 맞췄습니다"}
+
+    def _auto_capital(self, force: bool = False) -> None:
+        from config.settings import ENV_PATH as _ENV, _env
+        eng = getattr(self, "engines", {}) or {}
+        pl = getattr(self, "penny", None)
+        for e in [*eng.values(), *((getattr(pl, "engines", None) or {}).values() if pl is not None else [])]:
+            e.auto_all_cb = self.auto_all
+        if not _env("AUTO_CAPITAL_ALL", False, bool) and not force and eng:
+            r = self.auto_all()                     # 이 버전에서 한 번: 모두 자동으로 (사용자 요청)
+            if r.get("ok"):
+                set_env_value(_ENV, "AUTO_CAPITAL_ALL", "1")
+                logging.getLogger("main").info("운용 금액을 모두 자동으로 맞췄습니다 (단타·동전주·코인·장기 모으기)")
+            return
+        sv = getattr(eng.get("KR"), "saver", None)
+        total = (getattr(getattr(self, "assets", None), "now_view", None) or {}).get("total")
+        if sv is None or not sv.st.get("auto") or not total:
+            return
+        from execution.saver import AUTO_TARGET, auto_amount
+        target = AUTO_TARGET
+        last = (getattr(getattr(self, "advisor", None), "st", {}) or {}).get("last") or {}
+        for t in last.get("targets") or []:
+            if "장기" in str(t.get("bucket", "")):
+                target = max(0.0, min(0.6, float(t.get("pct") or 0) / 100.0))
+                break
+        v = sv.view()
+        amt = auto_amount(total, target, v["value"] + v["carry"])
+        if amt != int(sv.st["amount"]):
+            sv.st["amount"] = amt
+            sv.save()
+            logging.getLogger("main").info("장기 모으기 하루 금액 자동: %s원 (목표 총자산의 %.0f%%)", f"{amt:,}", target * 100)
 
     def _fx_view(self, assets: dict | None) -> dict | None:
         """환율 따로 보기: 달러 노출, 환율 위치(20일 평균·1년 범위), 기록 시작 이후 환율 손익."""

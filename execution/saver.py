@@ -13,7 +13,17 @@ from datetime import time as dtime
 PRESETS = {"069500": "KODEX 200", "360750": "TIGER 미국S&P500", "411060": "ACE KRX금현물"}
 MIN_AMOUNT, MAX_AMOUNT = 1_000, 1_000_000
 START = dtime(10, 0)          # 개장 직후 흔들림을 피해 10시 이후에 산다
-DEFAULT = {"on": False, "amount": 10_000, "basket": [], "funded_day": "", "done_day": "", "note": "", "buys": [], "plan_from": ""}
+DEFAULT = {"on": False, "amount": 10_000, "basket": [], "funded_day": "", "done_day": "", "note": "", "buys": [], "plan_from": "",
+           "auto": False}
+AUTO_TARGET = 0.10            # 하루 금액 자동: 자산 배분 판단이 없을 때 장기 모으기 목표 = 총자산의 10%
+AUTO_DAYS = 60                # 목표까지 모자란 돈을 약 3개월(60거래일)에 나눠 채운다
+
+
+def auto_amount(total: float, target: float, value: float) -> int:
+    """하루 금액 = (총자산 × 목표 비중 − 지금 모은 평가액) ÷ 60거래일, 1,000원 단위. 목표를 넘었으면 최소 금액."""
+    need = max(0.0, float(total) * float(target) - float(value))
+    a = int(round(need / AUTO_DAYS / 1000.0)) * 1000
+    return max(MIN_AMOUNT, min(MAX_AMOUNT, a))
 
 
 def _item(symbol: str, name: str, weight: float) -> dict:
@@ -59,8 +69,16 @@ class Saver:
             self.st["basket"].append(_item(s, n or PRESETS.get(s, s), w))
         self.st["basket"] = [i for i in self.st["basket"] if i["weight"] > 0 or i["shares"] > 0 or i["carry"] > 0]
 
-    def configure(self, on=None, symbol=None, amount=None, name=None, basket=None) -> dict:
+    def configure(self, on=None, symbol=None, amount=None, name=None, basket=None, auto=None) -> dict:
         st = self.st
+        if auto is not None:
+            st["auto"] = bool(auto)
+        if amount is not None and auto is None:
+            try:
+                if int(float(amount)) != int(st["amount"]):
+                    st["auto"] = False            # 금액을 직접 바꾸면 자동은 끔
+            except (TypeError, ValueError):
+                pass
         if amount is not None:
             try:
                 a = int(float(amount))
@@ -197,4 +215,4 @@ class Saver:
                 "avg": invested / shares if shares else 0.0, "note": st["note"], "done_day": st["done_day"],
                 "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "buys": st["buys"][-250:],
                 "series": self.series(), "presets": [[c, n] for c, n in PRESETS.items()], "min": MIN_AMOUNT, "max": MAX_AMOUNT,
-                "plan_from": st.get("plan_from", "")}
+                "plan_from": st.get("plan_from", ""), "auto": bool(st.get("auto"))}

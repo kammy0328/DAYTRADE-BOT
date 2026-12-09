@@ -185,3 +185,19 @@ async def test_keeps_day_trade_capital_untouched(eng):
     await eng._saver_tick()
     assert eng.trading.placed == []
     assert "단타 운용 금액을 남겨 두려고" in eng.saver.view()["note"]
+
+
+def test_auto_amount_rule():
+    from execution.saver import MAX_AMOUNT, MIN_AMOUNT, auto_amount
+    assert auto_amount(7_160_000, 0.10, 0) == 12_000                  # 71.6만원 ÷ 60거래일
+    assert auto_amount(7_160_000, 0.10, 800_000) == MIN_AMOUNT        # 목표를 넘으면 최소 금액
+    assert auto_amount(10_000_000_000, 0.5, 0) == MAX_AMOUNT
+
+
+async def test_auto_flag_off_when_amount_changed(eng):
+    await eng.command("save_config", {"on": True, "auto": True})
+    assert eng.saver.view()["auto"] is True
+    await eng.command("save_config", {"on": True, "amount": eng.saver.st["amount"]})      # 같은 금액 다시 저장 → 그대로
+    assert eng.saver.view()["auto"] is True
+    await eng.command("save_config", {"amount": 5000})
+    assert eng.saver.view()["auto"] is False

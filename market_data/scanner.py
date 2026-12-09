@@ -195,10 +195,16 @@ class Scanner:
         cap = self.price_cap() if self.price_cap else None
         pool: list[float] = []                      # 등락률 조건까지 통과한 후보의 가격 (운용 금액으로 몇 개나 살 수 있는지 안내용)
         forced_set = set(self.forced() or []) if self.forced else set()
+        stats: dict[str, int] = {}
         for r in ranks:
             info = self.info.get(r.symbol)
-            if static_reject(info, r.last_price, r.amount, self.sc):
+            rj = static_reject(info, r.last_price, r.amount, self.sc)
+            if rj:
+                stats[rj] = stats.get(rj, 0) + 1
                 continue
+            stats["가격·거래대금 통과"] = stats.get("가격·거래대금 통과", 0) + 1
+            if not self.sc.change_min <= r.change_rate <= self.sc.change_max:
+                stats["등락률 범위 밖"] = stats.get("등락률 범위 밖", 0) + 1
             if self.sc.change_min <= r.change_rate <= self.sc.change_max and r.symbol not in forced_set:
                 pool.append(r.last_price)
             if cap and r.last_price > cap and r.symbol not in self.held:
@@ -228,6 +234,7 @@ class Scanner:
             cands.append(w)
 
         self.cap_stats = {"prices": sorted(pool), "cap": cap, "at": now.isoformat()}
+        self.scan_stats = {"seen": len(ranks), "why": stats, "at": now.isoformat()}   # 감시 종목이 없을 때 이유 설명용
         cands.sort(key=lambda w: (w.blocked != "", -w.score))
         slots = self.sc.watch_slots
         chosen: dict[str, WatchItem] = {}
