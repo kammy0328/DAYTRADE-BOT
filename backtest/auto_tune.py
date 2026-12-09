@@ -42,6 +42,9 @@ KEEP_DAYS = LOOKBACK + 2
 # 여러 후보 중 1등이 기본보다 나은 게 '후보를 많이 겨뤄서 생긴 운'일 확률 (한센 SPA, 후보 수 보정).
 # 이보다 크면 교체하지 않는다. 12-09 표: 국내 1등 8% (교체 유지), 미국 1등 27% (기본으로)
 SPA_MAX = 0.20
+LB_OPTIONS = (20, 30, 45, 60)   # 비교 기간 후보 (60 = 기본 LOOKBACK)
+LB_TEST_DAYS = 15                # 비교 기간끼리 날짜 순 재연으로 겨루는 최근 거래일
+LB_MARGIN = 0.005                # 기본(60일)보다 이만큼 나아야 기간을 바꿈
 UNIVERSE_WIDE = 250    # 리플레이용으로 받는 종목 수 (후보 성적은 상위 150 기준, u250_* 만 250 전부)
 CHUNK_DAYS = 8         # 이만큼 계산할 때마다 저장 (업데이트·재시작 때 잃는 계산을 줄임)
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
@@ -178,6 +181,12 @@ def calibrate_from_paper(market: str, db, day: str) -> dict | None:
 
 
 CHALLENGER_SKIP = {"ev_off", "ev_open_skip", "ev_open_half"}   # 규칙 검증용 후보는 리플레이로만 비교 (후보 페이퍼 자리는 다른 전략에)
+REPLAY_ONLY = {"scanner.replay_top", "risk.fill_penalty_ticks"}   # 리플레이에만 쓰는 값 (실전 매매는 같음)
+
+
+def live_params(ov: dict) -> dict:
+    """실전에서 실제로 달라지는 설정만 (리플레이 전용 값 뺌)."""
+    return {k: v for k, v in (ov or {}).items() if k not in REPLAY_ONLY}
 
 
 def challenger(market: str) -> dict | None:
@@ -204,15 +213,24 @@ def challenger(market: str) -> dict | None:
             c = json.loads(cache.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        return c if c.get("name") in cands and c.get("name") != act else None
+        nm = c.get("name")
+        if nm not in cands or nm == act or live_params(cands[nm]) == live_params(cands.get(act, {})):
+            return None
+        return c
     full = lambda row: all(d in row for d in days)                     # noqa: E731
     # 다시 계산하는 중(표가 일부만 찬 상태)에는 반쪽 성적으로 고르지 않고 지난번 결과를 쓴다
     # (12-09: 다시 계산 도중 지금 전략 줄이 비어 '지금 전략 +0.00%' 와 비교하던 문제)
     if not full(mat.get(act, {})):
         return cached()
+    # 12-09: 다시 계산하는 동안 후보가 하나 끝날 때마다 1등이 바뀌어 후보 페이퍼를 저녁 내내 껐다 켰다 → 다 끝난 뒤에만 고른다
+    if any(not full(mat.get(c, {})) for c in cands if c not in CHALLENGER_SKIP and c in mat):
+        return cached()
+    act_live = live_params(cands.get(act, {}))
     best, score = None, float("-inf")
     for name, row in mat.items():
         if name == act or name not in cands or name in CHALLENGER_SKIP or not full(row):
+            continue
+        if live_params(cands[name]) == act_live:       # 실전에선 지금 전략과 똑같음 (예: 리플레이 종목 250개 검증용)
             continue
         v = sum(row.get(d, 0.0) for d in days)
         if v > score:
@@ -575,7 +593,20 @@ class AutoTuner:
             lock.release()
             got = False
             mat = {k: v for k, v in self.load().items() if k in cands}
-            res = self.decide_lane(mat) if self.lane else self.decide(mat)
+            if self.lane:
+                res = self.decide_lane(mat)
+            else:
+                lb, note = LOOKBACK, ""
+                try:
+                    self.status = "비교 기간(20·30·45·60일) 날짜 순 재연 중"
+                    lb, note = await asyncio.to_thread(self.choose_lookback, mat)
+                except Exception:  # noqa: BLE001 — 실패하면 기본 60일
+                    log.warning("비교 기간 자동 조정 실패", exc_info=True)
+                res = self.decide(mat, lookback=lb)
+                if note:
+                    res["why"] = f"{res['why']} · {note}"
+                    self.status = f"{self.status} · {note}"
+                    log.info("%s %s", self.market, note)
             warn = self.sanity(detail, mat)
             if warn:
                 res["anomaly"] = warn
@@ -644,8 +675,33 @@ class AutoTuner:
         win = sum(1 for _ in range(2000) if sum(rng.choice(diffs) for _ in range(n)) > 0)
         return win / 2000, n_diff
 
-    def decide(self, mat: dict[str, dict[str, float]]) -> dict:
-        keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+    def choose_lookback(self, mat: dict) -> tuple[int, str]:
+        """비교 기간 자동 조정 (12-09 '날짜 유동적 조정'): 20·30·45·60거래일 중 어느 기간으로 고르는 게 나았나를
+        최근 15거래일 날짜 순 재연으로 비교한다 (그날 전까지의 기록으로만 고르고 그날 성적을 받음 → 미래를 보지 않음).
+        60일(기본)보다 0.5%p 이상 나은 기간이 있을 때만 바꾼다. 돌려주는 값: (기간, 설명)."""
+        allk = sorted({d for row in mat.values() for d in row})
+        if len(allk) < MIN_DAYS + LB_TEST_DAYS:
+            return LOOKBACK, ""
+        res, daily = {}, {}
+        for L in LB_OPTIONS:
+            vals = []
+            for t in range(len(allk) - LB_TEST_DAYS, len(allk)):
+                hist = allk[:t][-L:]
+                sub = {k: {d: r[d] for d in hist if d in r} for k, r in mat.items()}
+                pick = self.decide(sub, dry=True)["pick"]
+                vals.append(mat.get(pick, {}).get(allk[t], 0.0) if pick else 0.0)
+            res[L], daily[L] = sum(vals), vals
+        best = max(res, key=lambda L: (res[L], L))
+        txt = " · ".join(f"{L}일 {v * 100:+.2f}%" for L, v in sorted(res.items()))
+        self.lookback_test = {"res": res, "days": LB_TEST_DAYS}
+        h = LB_TEST_DAYS // 2
+        both = all(sum(daily[best][a:b]) >= sum(daily[LOOKBACK][a:b]) - 1e-12 for a, b in ((0, h), (h, None)))
+        if best != LOOKBACK and res[best] >= res[LOOKBACK] + LB_MARGIN and both:   # 앞·뒤 반쪽 모두 안 밀릴 때만
+            return best, f"비교 기간 {best}일 (최근 {LB_TEST_DAYS}일 날짜 순 재연: {txt})"
+        return LOOKBACK, f"비교 기간 {LOOKBACK}일 유지 (최근 {LB_TEST_DAYS}일 날짜 순 재연: {txt})"
+
+    def decide(self, mat: dict[str, dict[str, float]], lookback: int | None = None, dry: bool = False) -> dict:
+        keys = sorted({d for row in mat.values() for d in row})[-(lookback or LOOKBACK):]
         sums = {k: sum(row.get(d, 0.0) for d in keys) for k, row in mat.items()}
         ranking = [(label(k), round(v * 100, 2)) for k, v in sorted(sums.items(), key=lambda x: -x[1])[:5]]
         pick: str | None = DEFAULT
@@ -674,7 +730,7 @@ class AutoTuner:
             weak = {k for k, (c, nd) in conf.items() if c < CONF_MIN or nd < CONF_MIN_DAYS}
             strong = {k: v for k, v in rivals.items() if k not in weak}
             best = max(strong, key=strong.get) if strong else None
-            spa = spa_pvalue(mat, keys) if best else 1.0
+            spa = spa_pvalue(mat, keys, B=300 if dry else 1000) if best else 1.0
             n_c = sum(1 for k, row in mat.items() if k != DEFAULT and all(d in row for d in keys))
             if best and spa > SPA_MAX:
                 why = (f"최근 {len(keys)}일 {label(best)} {strong[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% 이지만, "
@@ -708,6 +764,8 @@ class AutoTuner:
                     why = (f"{why} · 그런데 {label(pick)} 자체의 이익도 우연일 수 있어 (신뢰도 {sc * 100:.0f}%, 거래한 날 {nd}일) "
                            f"→ 관망 (가상 매매·후보는 계속, 나아지면 자동으로 다시 매매)")
                     pick = None
+        if dry:                                          # 비교 기간 재연용: 파일·상태는 건드리지 않음
+            return {"pick": pick, "why": why}
         write_active(self.market, pick, sums.get(pick, 0.0) if pick else 0.0, len(keys), "next")
         self.last_result = {"pick": pick, "label": label(pick), "trade": pick is not None, "days": len(keys),
                             "ranking": ranking, "why": why}

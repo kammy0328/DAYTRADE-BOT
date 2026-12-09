@@ -1336,9 +1336,10 @@ class Runner:
             if time.monotonic() - last >= 10 * 60:     # 10분마다 새 버전 확인 (화면에 안내만, 설치는 사용자가 누름)
                 last = time.monotonic()
                 await self.updater.check()
-                if self.updater.available:
-                    logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)",
-                                                   self.updater.latest.get("version"), self.updater.current)
+                ver = (self.updater.latest or {}).get("version")
+                if self.updater.available and ver != getattr(self, "_upd_logged", None):
+                    self._upd_logged = ver              # 같은 버전은 한 번만 (예전엔 10분마다 같은 줄)
+                    logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)", ver, self.updater.current)
             # 사용자가 '보유 정리 후 설치'로 예약했으면: 보유가 없거나 장이 끝나면 그때 설치
             if getattr(self, "_upd_pending", False) and not self._held_in_market():
                 self._upd_pending = False

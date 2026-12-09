@@ -465,6 +465,68 @@ def _sweep(market: str, ov: dict) -> list[dict]:
     return out
 
 
+def coverage(market: str, combos: dict) -> dict[str, list[int]]:
+    """값별로 몇 번 시험됐나 (그 값이 실제로 쓰인 조합만 셈). 안 해 본 값을 먼저 고르는 데 씀."""
+    fs = space(market)
+    cov = {f["id"]: [0] * len(f["levels"]) for f in fs}
+    for c in combos.values():
+        if c.get("st") == "error":
+            continue
+        try:
+            st = _settings(market, c.get("ov", {}))
+        except Exception:  # noqa: BLE001 — 옛 설정 키가 섞여 있어도 나머지는 셈
+            continue
+        for f in fs:
+            if relevant(st, f):
+                i = level_of(st, f)
+                if i is not None:
+                    cov[f["id"]][i] += 1
+    return cov
+
+
+def _family_starts(market: str) -> list[tuple[str, dict]]:
+    """진입 방식마다 그 방식의 기본 설정 (지금 쓰는 전략과 다른 방식도 한 번씩 감도를 봄)."""
+    return [(lb, dict(ov)) for lb, ov in space(market)[0]["levels"]]
+
+
+def _novel_combo(market: str, rng: random.Random, cov: dict[str, list[int]]) -> dict | None:
+    """가장 덜 시험된 값 하나를 고정하고 (그 값이 쓰이는 진입 방식에서) 나머지는 무작위로."""
+    fs = space(market)
+    pairs = [(n, f, i) for f in fs for i, n in enumerate(cov.get(f["id"], []))]
+    if not pairs:
+        return None
+    low = min(n for n, _f2, _i in pairs)
+    _n, f, i = rng.choice([p for p in pairs if p[0] == low])
+    fam_lv = space(market)[0]["levels"]
+    if f["id"] == "fam":
+        ov = dict(fam_lv[i][1])
+    else:
+        idx = {"mom": [0, 1, 2], "pb": [3], "orb": [4]}
+        ov = dict(fam_lv[rng.choice([j for fm in f["fams"] for j in idx[fm]])][1])
+        if f["when"] is not None and not f["when"](_settings(market, ov)):
+            for g in fs[1:]:                       # 조건 값(예: 단계별 청산)이 켜져야 쓰이는 값 → 그 조건부터 켬
+                if g is f:
+                    continue
+                for _lb, lov in g["levels"]:
+                    if f["when"](_settings(market, {**ov, **lov})):
+                        ov.update(lov)
+                        break
+                if f["when"](_settings(market, ov)):
+                    break
+        ov.update(f["levels"][i][1])
+    for g in fs[1:]:
+        if g is f:
+            continue
+        st = _settings(market, ov)
+        if not relevant(st, g) or rng.random() > 0.2:
+            continue
+        cur = level_of(st, g)
+        opts = [j for j in range(len(g["levels"])) if j != cur]
+        if opts:
+            ov.update(g["levels"][rng.choice(opts)][1])
+    return ov
+
+
 def next_combo(market: str, body: dict, known: set[str], seed: int | None = None) -> tuple[dict, str, str] | None:
     """다음에 시험할 조합: (설정, 출처, 부모). 이웃 확인 → 감도 → 무작위·주변 순."""
     combos = body["combos"]
@@ -481,11 +543,31 @@ def next_combo(market: str, body: dict, known: set[str], seed: int | None = None
         if k not in combos and k not in known:
             return c, f"sweep:{name}", name
     rng = random.Random(seed if seed is not None else time.time_ns())
+    fams = _family_starts(market)                 # 12-09: 다른 진입 방식(눌림·시초 돌파·VWAP 회복…)도 기본값 주변을 한 번씩
+    for lb, fov in fams:                          # 방식별 기본 설정 자체가 먼저
+        k = canon(market, fov)[0]
+        if k not in combos and k not in known:
+            return fov, f"fam:{lb}", ""
+    if rng.random() < 0.5:                        # 나머지 절반은 아래 '안 해 본 값'·주변 탐색과 번갈아
+        left = []
+        for lb, fov in fams:
+            todo = [c for c in _sweep(market, fov) if (k := canon(market, c)[0]) not in combos and k not in known]
+            if todo:
+                left.append((len(todo), lb, todo[0]))
+        if left:                                  # 남은 게 가장 많은 방식부터 → 방식마다 고르게 진행
+            _n, lb, c = max(left, key=lambda x: x[0])
+            return c, f"fam:{lb}", ""
     tops = top(market, body, n=8)
+    cov = coverage(market, combos)
     for _ in range(200):
-        if tops and rng.random() < 0.5:
+        r = rng.random()
+        if tops and r < 0.4:
             par = rng.choice(tops)
             c, src, parent = _mutate(market, combos[par]["ov"], rng), "mutate", par
+        elif r < 0.75:                             # 안 해 본 값 먼저 (값마다 시험 횟수가 고르게)
+            c, src, parent = _novel_combo(market, rng, cov), "novel", ""
+            if c is None:
+                continue
         else:
             c, src, parent = _random_combo(market, rng), "random", ""
         k = canon(market, c)[0]
