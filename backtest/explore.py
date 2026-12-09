@@ -682,6 +682,46 @@ def _promote(market: str, body: dict, k: str, keys: list[str]) -> None:
 
 
 # ---------------------------------------------------------------------------------------------- 보기
+_PROG: dict = {}
+
+
+def progress(market: str, b: dict) -> dict:
+    """탐색 진행률: 값마다 한 번이라도 시험했나 (값 M/N), 진입 방식별 '값 하나씩 바꿔 보기' 진행.
+    화면이 몇 초마다 부르므로 조합 수·마지막 시각이 같으면 다시 세지 않는다."""
+    combos = b.get("combos", {})
+    sig = (market, len(combos), max((c.get("t", 0) for c in combos.values()), default=0))
+    if _PROG.get(market, (None,))[0] == sig:
+        return _PROG[market][1]
+    cov = coverage(market, combos)
+    total = sum(len(v) for v in cov.values())
+    tried = sum(1 for v in cov.values() for n in v if n > 0)
+    names = {f["id"]: f["name"] for f in space(market)}
+    left = [names[fid] for fid, v in cov.items() if min(v, default=1) == 0][:6]
+    fams = []
+    for lb, fov in _family_starts(market):
+        same = lambda c, fov=fov: all(c.get(k) == v for k, v in fov.items())   # noqa: E731 — 진입 방식을 바꾼 것은 그 방식 몫이 아님
+        items = [fov] + [c for c in _sweep(market, fov) if same(c)]
+        keys = {canon(market, c)[0] for c in items}
+        fams.append({"label": lb, "done": sum(1 for k in keys if k in combos), "total": len(keys)})
+    out = {"values": tried, "values_total": total, "untried": left, "fams": fams}
+    _PROG[market] = (sig, out)
+    return out
+
+
+def _lookback_view(market: str) -> dict | None:
+    from config.settings import DATA_DIR
+    try:
+        st = json.loads((DATA_DIR / f"lookback_{market.lower()}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    lb, since = int(st.get("lb", 60)), st.get("since", "")
+    ds = [d for d in sorted(st.get("fwd", {})) if since and d >= since]
+    mine = sum(st["fwd"][d].get(str(lb), 0.0) for d in ds)
+    base = sum(st["fwd"][d].get("60", 0.0) for d in ds)
+    return {"lb": lb, "fwd_n": len(ds) if lb != 60 else 0, "mine": mine, "base": base,
+            "blocked": sorted(st.get("blocked", {})), "note": st.get("note", "")}
+
+
 def view(market: str) -> dict:
     b = load(market)
     combos = b["combos"]
@@ -704,7 +744,7 @@ def view(market: str) -> dict:
             "rejected10": sum(1 for c in combos.values() if c.get("st") == "r10"),
             "errors": sum(1 for c in combos.values() if c.get("st") == "error"), "top": best, "promoted": prom,
             "sens": sensitivity(market, b), "status": b.get("status", ""), "anchor": b.get("anchor", ""),
-            "events": b.get("events", [])[-6:][::-1]}
+            "events": b.get("events", [])[-6:][::-1], "progress": progress(market, b), "lookback": _lookback_view(market)}
 
 
 def sensitivity(market: str, body: dict) -> list[dict]:

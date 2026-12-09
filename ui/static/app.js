@@ -2505,13 +2505,25 @@
     if (!ms.length) { $("#xpBody").innerHTML = '<p class="empty">장이 끝나면 시작합니다.</p>'; return; }
     $("#xpBody").innerHTML = ms.map(([m, x]) => {
       const head = `<div class="xp-sum">시험 <b>${x.n || 0}</b>개 (오늘 ${x.today || 0}) · 최근 10일에서 걸러짐 ${x.rejected10 || 0} · 전체 기간 ${x.full || 0} · 교체 조건 통과 <b>${x.passed || 0}</b></div>`;
+      const pg = x.progress || {};
+      const share = pg.values_total ? pg.values / pg.values_total : 0;
+      const bar = (d, t) => `<span class="xp-bar"><i style="width:${t ? Math.round(d / t * 100) : 0}%"></i></span>`;
+      const prog = pg.values_total ? `<p class="xp-h">진행률</p><ul class="xp-prog">`
+        + `<li><span>시험해 본 값</span>${bar(pg.values, pg.values_total)}<b>${pg.values}/${pg.values_total}</b> <small>${Math.round(share * 100)}%</small></li>`
+        + (pg.fams || []).map((f) => `<li><span>${escapeHtml(f.label)}</span>${bar(f.done, f.total)}<b>${f.done}/${f.total}</b></li>`).join("")
+        + `</ul>` + ((pg.untried || []).length ? `<p class="muted">아직 안 해 본 값이 있는 항목: ${pg.untried.map(escapeHtml).join(", ")}</p>` : "") : "";
+      const lk = x.lookback;
+      const lkHtml = lk ? `<p class="xp-h">비교 기간</p><ul><li><b>${lk.lb}거래일</b>`
+        + (lk.lb !== 60 ? ` · 바꾼 뒤 ${lk.fwd_n}일 <span class="${cls(lk.mine - lk.base)}">${pct(lk.mine)}</span> vs 60일 ${pct(lk.base)}`
+          + ` <small>${lk.fwd_n < 10 ? "사후 검증 중 (10일부터 판정)" : lk.mine >= lk.base ? "유지" : "주의"}</small>` : " (기본)")
+        + ((lk.blocked || []).length ? ` · 쉬는 기간 ${lk.blocked.map((b) => b + "일").join(", ")}` : "") + `</li></ul>` : "";
       const prom = (x.promoted || []).map((p) => `<li class="${p.ok ? "ok" : ""}">${p.ok ? "✓ " : ""}<b>${escapeHtml(p.label)}</b> · 올린 뒤 ${p.fwd_n}/${p.need}거래일 `
         + `<span class="${cls(p.fwd_sum - p.fwd_base)}">${pct(p.fwd_sum)}</span> vs 기본 ${pct(p.fwd_base)}</li>`).join("");
       const top = (x.top || []).map((t) => `<li><b>${escapeHtml(t.label)}</b> · 기본 대비 <span class="${cls(t.gap)}">${ppx(t.gap)}</span>`
         + ` <small>${XP_ST[t.st] || ""}</small></li>`).join("");
       const sens = (x.sens || []).slice(0, 5).map((t) => `<li>${escapeHtml(t.label)} <span class="${cls(t.d10)}">${ppx(t.d10)}</span></li>`).join("");
       const ev = (x.events || []).slice(0, 3).map((e) => `<li>${escapeHtml(e.text)}</li>`).join("");
-      return `<div class="rv-m"><h3>${mkLabel(m)}</h3>${head}`
+      return `<div class="rv-m"><h3>${mkLabel(m)}</h3>${head}${prog}${lkHtml}`
         + (prom ? `<p class="xp-h">앞으로 검증 (새 날짜에서 기본 이상이어야 고름)</p><ul>${prom}</ul>` : "")
         + (top ? `<p class="xp-h">기본보다 나은 조합 (전체 기간)</p><ul>${top}</ul>` : "")
         + (sens ? `<p class="xp-h">값 하나만 바꿨을 때 (지금 전략 대비 · 최근 10거래일)</p><ul>${sens}</ul>` : "")

@@ -524,7 +524,7 @@ async def test_penny_collect_only_for_lanes_after_close(data_dir, monkeypatch):
         return SimpleNamespace(bars={"A": [], "B": []})
     t._dataset = build
     monkeypatch.setattr(t, "session_done", lambda: False)
-    assert await t.collect_today() == 0                               # 장 끝나기 전엔 안 함
+    assert await t.collect_today() == 2 and got == {"n": 2, "include_today": False}   # 장 전: 지난 2거래일 (12-09 저녁 변경)
     monkeypatch.setattr(t, "session_done", lambda: True)
     assert await t.collect_today() == 2 and got == {"n": 2, "include_today": True}
 

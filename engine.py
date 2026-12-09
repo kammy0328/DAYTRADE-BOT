@@ -537,7 +537,9 @@ class Engine:
             n = await self.tuner.collect_today()
             self.collected = {"day": day, "n": n, "at": self.clock.now().strftime("%H:%M")}
             if n:
-                self.log("info", f"동전주 분봉 쌓기: 오늘 {n}종목 저장 (리플레이 기록이 하루씩 늘어남)", "auto")
+                self.log("info", f"동전주 분봉 쌓기: 최근 2거래일 {n}종목 저장 (리플레이 기록이 하루씩 늘어남)", "auto")
+            else:
+                self.log("warn", "동전주 분봉 쌓기: 받은 종목이 없습니다 (가격대·거래대금 조건에 맞는 종목 없음, 다음 장외에 다시)", "auto")
         except Exception as e:  # noqa: BLE001
             self.collected = {"day": day, "n": 0, "err": repr(e)[:80]}
             self.log("warn", f"동전주 분봉 쌓기 실패: {e!r} (내일 다시)", "auto")
@@ -1845,10 +1847,12 @@ class Engine:
                 and self.clock.monotonic() > self._tune_check_at):
             self._tune_check_at = self.clock.monotonic() + 600
             today = self.day.isoformat()
-            if (getattr(self.tuner, "lane", "") and self.phase == Phase.AFTER and not self.others_busy()
-                    and (self.collected or {}).get("day") != today):
-                self.collected = {"day": today, "n": None, "at": None}
-                asyncio.ensure_future(self._collect_penny(today))
+            ckey = f"{today}{'' if self.phase == Phase.AFTER else '-pre'}"   # 마감 뒤 한 번, 다음 장 전에도 한 번 (끊겼을 때)
+            if (getattr(self.tuner, "lane", "") and not self.others_busy()
+                    and (self.collected or {}).get("day") not in (ckey, today)
+                    and not (self.collected or {}).get("running")):
+                self.collected = {"day": ckey, "n": None, "at": None, "running": True}
+                asyncio.ensure_future(self._collect_penny(ckey))
             if (not self._tune_wait and getattr(self, "_fill_day", None) != today and self.phase == Phase.AFTER
                     and not (self._tune_task and not self._tune_task.done())):
                 try:

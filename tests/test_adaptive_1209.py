@@ -122,3 +122,85 @@ def test_coverage_counts_only_values_in_use():
     cov = ex.coverage("KR", combos)
     fam = cov["fam"]
     assert fam[3] == 1 and fam[0] == 1 and sum(fam) == 2          # 에러 조합은 안 셈
+
+
+# ----------------------------------------------------------------------------------------- 비교 기간 사후 검증
+def _regime_mat(n, flip):
+    rng = random.Random(3)
+    days = _keys(n)
+    mat = {"mom_base": {}, "mom_wide": {}}
+    for i, d in enumerate(days):
+        good = i >= flip
+        mat["mom_base"][d] = (0.004 if not good else -0.002) + rng.uniform(-0.0005, 0.0005)
+        mat["mom_wide"][d] = (-0.003 if not good else 0.006) + rng.uniform(-0.0005, 0.0005)
+    return mat, days
+
+
+def test_lookback_forward_record_is_frozen_and_counts_only_new_days(data_dir):
+    mat, days = _regime_mat(80, 50)
+    t = _tuner()
+    upto = lambda n: {k: {d: v for d, v in r.items() if d <= days[n - 1]} for k, r in mat.items()}  # noqa: E731
+    lb, _ = t.choose_lookback(upto(78))
+    st = t.lb_state()
+    assert lb < at.LOOKBACK and st["fwd"] == {} and st["since"] == at._next_key(days[77])   # 처음 15일은 사후가 아님
+    t.choose_lookback(upto(79))
+    t.choose_lookback(upto(80))
+    st = t.lb_state()
+    assert sorted(st["fwd"]) == days[78:80]
+    frozen = dict(st["fwd"][days[78]])
+    mat["mom_wide"][days[78]] = -0.5                                 # 나중에 표가 바뀌어도
+    t.choose_lookback(mat)
+    assert t.lb_state()["fwd"][days[78]] == frozen                     # 처음 본 값 그대로
+    n, mine, base = t.lb_fwd(t.lb_state(), lb)
+    assert n == 2 and mine >= base
+
+
+def test_lookback_reverts_to_60_when_forward_days_lose(data_dir):
+    t = _tuner()
+    st = {"lb": 20, "since": "2026-11-02", "start": "2026-10-30", "blocked": {}, "events": [],
+          "fwd": {d: {"20": -0.002, "30": 0.0, "45": 0.001, "60": 0.001} for d in _keys(12, date(2026, 11, 2))}}
+    t.lb_path.write_text(json.dumps(st), encoding="utf-8")
+    mat = {"mom_base": {d: 0.002 for d in _keys(80)}, "mom_wide": {d: 0.001 for d in _keys(80)}}
+    lb, note = t.choose_lookback(mat)
+    st = t.lb_state()
+    assert lb == at.LOOKBACK and "되돌림" in note and "20" in st["blocked"]
+    assert st["events"][-1]["to"] == 60
+
+
+def test_lookback_keeps_shorter_period_while_forward_is_fine(data_dir):
+    t = _tuner()
+    st = {"lb": 20, "since": "2026-11-02", "start": "2026-10-30", "blocked": {}, "events": [],
+          "fwd": {d: {"20": 0.002, "30": 0.0, "45": 0.001, "60": 0.001} for d in _keys(12, date(2026, 11, 2))}}
+    t.lb_path.write_text(json.dumps(st), encoding="utf-8")
+    mat = {"mom_base": {d: 0.002 for d in _keys(80)}, "mom_wide": {d: 0.001 for d in _keys(80)}}
+    lb, note = t.choose_lookback(mat)
+    assert lb == 20 and "바꾼 뒤 15일" in note                        # 기록 12일 + 표의 새 날짜 3일
+
+
+# ----------------------------------------------------------------------------------------- 동전주 계산 줄
+async def test_penny_tuner_does_not_wait_for_main_heavy_lock():
+    import asyncio
+    heavy = at.heavy_lock()
+    await heavy.acquire()                                             # 국내 본 계산이 몇 시간 잡고 있어도
+    try:
+        lane = at.lane_lock()
+        await asyncio.wait_for(lane.acquire(), 0.5)                   # 동전주는 바로 시작
+        lane.release()
+    finally:
+        heavy.release()
+    assert at.lane_lock() is not heavy
+
+
+def test_explore_view_has_progress_and_lookback(data_dir):
+    body = ex._empty("KR")
+    for c in [{}, {"strategy.name": "pullback"}, {"scanner.min_rvol": 2.0}]:
+        body["combos"][ex.canon("KR", c)[0]] = {"ov": c, "st": "done", "row": {}, "t": 1}
+    ex.save("KR", body)
+    (data_dir / "lookback_kr.json").write_text(json.dumps(
+        {"lb": 20, "since": "2026-11-02", "fwd": {"2026-11-02": {"20": 0.01, "60": 0.002}}, "blocked": {}}), encoding="utf-8")
+    v = ex.view("KR")
+    pg = v["progress"]
+    assert 0 < pg["values"] < pg["values_total"] and pg["untried"]
+    fam = {f["label"]: f for f in pg["fams"]}
+    assert fam["눌림 재돌파"]["done"] == 1 and fam["눌림 재돌파"]["total"] > 10
+    assert v["lookback"]["lb"] == 20 and v["lookback"]["fwd_n"] == 1 and v["lookback"]["mine"] > v["lookback"]["base"]

@@ -154,8 +154,8 @@ class PennyLanes:
         e.peer = main
         e.others_busy = main.others_busy
         if e.tuner is not None:
-            # 같은 시장 메인 단타의 전략 계산이 먼저 (PC 부담·토스 호출을 나눠 쓰지 않게)
-            e.tuner.busy = lambda main=main: main.others_busy() or bool(main._tune_task and not main._tune_task.done())
+            # 다른 시장 장중엔 멈춤 (동전주 계산은 따로 줄을 서서 메인 단타 계산을 기다리지 않음)
+            e.tuner.busy = main.others_busy      # 12-09: 메인 계산 중에도 멈추던 조건 뺌 (저녁 내내 멈춰 한 번도 못 돌았음)
         e.lane_info = lambda m=m: self._view.get(m)
         cap = self.capital(m)
         if e.db.kv_get("lane_manual_capital"):

@@ -17,7 +17,7 @@ import logging
 import math
 import random
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from backtest.walkforward import candidates, make_settings, write_active
 from config.settings import DATA_DIR
@@ -45,6 +45,24 @@ SPA_MAX = 0.20
 LB_OPTIONS = (20, 30, 45, 60)   # 비교 기간 후보 (60 = 기본 LOOKBACK)
 LB_TEST_DAYS = 15                # 비교 기간끼리 날짜 순 재연으로 겨루는 최근 거래일
 LB_MARGIN = 0.005                # 기본(60일)보다 이만큼 나아야 기간을 바꿈
+LB_FWD_EARLY = 10                # 바꾼 뒤 이 날 수부터 60일보다 LB_MARGIN 넘게 뒤지면 되돌림
+LB_FWD_DROP = 20                 # 바꾼 뒤 이 날 수가 지나도 60일보다 못하면 되돌림
+LB_BLOCK_DAYS = 20               # 되돌린 기간은 이만큼(거래일 근사: 평일) 다시 안 씀
+LB_FWD_KEEP = 80                 # 사후 기록 보관 날 수
+
+
+def _add_days(day: str, n: int) -> str:
+    """평일 기준 n일 뒤 (휴장일은 무시한 근사)."""
+    d = date.fromisoformat(day)
+    while n > 0:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d.isoformat()
+
+
+def _next_key(day: str) -> str:
+    return _add_days(day, 1)
 UNIVERSE_WIDE = 250    # 리플레이용으로 받는 종목 수 (후보 성적은 상위 150 기준, u250_* 만 250 전부)
 CHUNK_DAYS = 8         # 이만큼 계산할 때마다 저장 (업데이트·재시작 때 잃는 계산을 줄임)
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
@@ -318,13 +336,16 @@ def spa_pvalue(mat: dict, keys: list[str], base_key: str = DEFAULT, B: int = 100
 
 _PENDING: set[str] = set()    # 자동 판단(본 계산)이 계산 잠금을 기다리는 시장 → 조합 탐색은 바로 양보한다
 _HOLDER: dict = {"key": "", "what": "", "since": 0.0}    # 지금 계산 잠금을 쥔 일 (화면 '계산 순서' 표시용)
+_PENDING_L: set[str] = set()  # 동전주 자동 판단 (따로 줄 섬, 조합 탐색은 양보하지 않음)
+_HOLDER_L: dict = {"key": "", "what": "", "since": 0.0}
 _KEY_KO = {"kr": "국내", "us": "미국", "kr_penny": "국내 동전주", "us_penny": "미국 동전주"}
 
 
 def queue_view() -> dict:
     """PC 계산 순서: 지금 하는 일과 기다리는 자동 판단 (한 번에 하나씩 돈다)."""
-    return {"now": (f"{_KEY_KO.get(_HOLDER['key'], _HOLDER['key'])} {_HOLDER['what']}" if _HOLDER["key"] else ""),
-            "wait": [f"{_KEY_KO.get(k, k)} 자동 판단" for k in sorted(_PENDING)]}
+    now = [f"{_KEY_KO.get(h['key'], h['key'])} {h['what']}" for h in (_HOLDER, _HOLDER_L) if h["key"]]
+    return {"now": " · ".join(now),
+            "wait": [f"{_KEY_KO.get(k, k)} 자동 판단" for k in sorted(_PENDING) + sorted(_PENDING_L)]}
 
 
 def eta_text(sec: float | None) -> str:
@@ -391,9 +412,10 @@ class AutoTuner:
         """동전주: 장이 끝난 날 그날(과 전날) 분봉을 받아 캐시에 쌓는다. 토스가 동전주 지난 분봉을 며칠치만 줘서,
         자동 판단이 그날 못 돌면 그 날짜는 영영 리플레이할 수 없었다 (12-09 국내 동전주 성적이 4일에 멈춘 이유).
         계산 잠금은 쓰지 않는다 (네트워크만, 메모리 작음). 받은 종목 수를 돌려준다."""
-        if not self.lane or not self.session_done():
+        if not self.lane:
             return 0
-        ds = await self._dataset(2, include_today=True)
+        # 12-09: 장 마감 뒤(AFTER)에만 받아 미국은 06:00~08:30 KST 뿐이었고 재시작에 끊겼다 → 장외면 언제든 최근 2거래일
+        ds = await self._dataset(2, include_today=self.session_done())
         n = len(ds.bars)
         del ds
         return n
@@ -484,7 +506,8 @@ class AutoTuner:
 
     async def run(self) -> dict:
         self.running = True
-        lock = heavy_lock()
+        lock = lane_lock() if self.lane else heavy_lock()   # 12-09: 동전주는 작아서 본 계산과 따로 (본 계산 뒤에서 굶었음)
+        pend = _PENDING_L if self.lane else _PENDING
         got = False
         try:
             from backtest.market_replay import cleanup_temp
@@ -531,13 +554,14 @@ class AutoTuner:
                 await asyncio.sleep(30)
             if lock.locked():                     # 12-09: 미국·국내·동전주 계산 3개가 한꺼번에 돌아 PC 가 1분 멈춤 → 하나씩
                 self.status = "다른 전략 계산이 끝나면 이어서 합니다 (PC 부담을 줄이려고 하나씩)"
-            _PENDING.add(self.key)
+            pend.add(self.key)
             try:
                 await lock.acquire()
             finally:
-                _PENDING.discard(self.key)
+                pend.discard(self.key)
             got = True
-            _HOLDER.update(key=self.key, what="자동 판단", since=time.time())
+            holder = _HOLDER_L if self.lane else _HOLDER
+            holder.update(key=self.key, what="자동 판단", since=time.time())
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n, include_today=done)
             days: list[date] = ds.days()
@@ -588,7 +612,7 @@ class AutoTuner:
                             row[d] = v
                     self.save(mat, detail, pen)
             del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김
-            _HOLDER.update(key="", what="", since=0.0)
+            holder.update(key="", what="", since=0.0)
             self.progress = {}
             lock.release()
             got = False
@@ -615,7 +639,7 @@ class AutoTuner:
             return res
         finally:
             if got:
-                _HOLDER.update(key="", what="", since=0.0)
+                (_HOLDER_L if self.lane else _HOLDER).update(key="", what="", since=0.0)
                 self.progress = {}
                 lock.release()
             self.running = False
@@ -675,14 +699,40 @@ class AutoTuner:
         win = sum(1 for _ in range(2000) if sum(rng.choice(diffs) for _ in range(n)) > 0)
         return win / 2000, n_diff
 
+    @property
+    def lb_path(self):
+        return DATA_DIR / f"lookback_{self.key}.json"
+
+    def lb_state(self) -> dict:
+        try:
+            st = json.loads(self.lb_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            st = {}
+        st.setdefault("lb", LOOKBACK)
+        st.setdefault("since", "")          # 지금 기간으로 바꾼 뒤 처음 기록할 날짜 (이 날부터 '바꾼 뒤 성적')
+        st.setdefault("start", "")          # 기록을 시작한 날 (이 날 뒤의 날짜만 새 날짜로 기록 → 처음 15일은 사후가 아님)
+        st.setdefault("fwd", {})            # 날짜 → {기간: 그날 성적}. 처음 본 값으로 고정 (나중에 표가 바뀌어도 안 고침)
+        st.setdefault("blocked", {})        # 기간 → 다시 쓸 수 있는 날 (사후 검증에서 진 기간은 잠시 제외)
+        st.setdefault("events", [])
+        return st
+
+    def lb_fwd(self, st: dict, L: int) -> tuple[int, float, float]:
+        """지금 기간으로 바꾼 뒤 새 날짜들: (날 수, 그 기간 합, 60일 합)."""
+        ds = [d for d in sorted(st["fwd"]) if d >= st["since"]] if st["since"] else []
+        return (len(ds), sum(st["fwd"][d].get(str(L), 0.0) for d in ds),
+                sum(st["fwd"][d].get(str(LOOKBACK), 0.0) for d in ds))
+
     def choose_lookback(self, mat: dict) -> tuple[int, str]:
         """비교 기간 자동 조정 (12-09 '날짜 유동적 조정'): 20·30·45·60거래일 중 어느 기간으로 고르는 게 나았나를
         최근 15거래일 날짜 순 재연으로 비교한다 (그날 전까지의 기록으로만 고르고 그날 성적을 받음 → 미래를 보지 않음).
-        60일(기본)보다 0.5%p 이상 나은 기간이 있을 때만 바꾼다. 돌려주는 값: (기간, 설명)."""
+        60일(기본)보다 0.5%p 이상 나은 기간이 있을 때만 바꾼다.
+        사후 검증: 바꾼 뒤 새 거래일 성적을 처음 본 값으로 고정 기록하고, 10일 뒤 60일보다 0.5%p 넘게 뒤지거나
+        20일 지나도 60일보다 못하면 60일로 되돌리고 그 기간은 20거래일 동안 빼 둔다. 돌려주는 값: (기간, 설명)."""
         allk = sorted({d for row in mat.values() for d in row})
         if len(allk) < MIN_DAYS + LB_TEST_DAYS:
             return LOOKBACK, ""
         res, daily = {}, {}
+        win = allk[-LB_TEST_DAYS:]
         for L in LB_OPTIONS:
             vals = []
             for t in range(len(allk) - LB_TEST_DAYS, len(allk)):
@@ -691,14 +741,63 @@ class AutoTuner:
                 pick = self.decide(sub, dry=True)["pick"]
                 vals.append(mat.get(pick, {}).get(allk[t], 0.0) if pick else 0.0)
             res[L], daily[L] = sum(vals), vals
-        best = max(res, key=lambda L: (res[L], L))
-        txt = " · ".join(f"{L}일 {v * 100:+.2f}%" for L, v in sorted(res.items()))
         self.lookback_test = {"res": res, "days": LB_TEST_DAYS}
+        txt = " · ".join(f"{L}일 {v * 100:+.2f}%" for L, v in sorted(res.items()))
+        st = self.lb_state()
+        if not st["start"]:
+            st["start"] = allk[-1]
+        for i, d in enumerate(win):                       # 새 날짜만, 처음 본 값으로
+            if d > st["start"] and d not in st["fwd"]:
+                st["fwd"][d] = {str(L): daily[L][i] for L in LB_OPTIONS}
+        for d in sorted(st["fwd"])[:-LB_FWD_KEEP]:
+            del st["fwd"][d]
+        last = allk[-1]
+        st["blocked"] = {k: v for k, v in st["blocked"].items() if v > last}
+        cur = int(st["lb"]) if int(st["lb"]) in LB_OPTIONS else LOOKBACK
         h = LB_TEST_DAYS // 2
-        both = all(sum(daily[best][a:b]) >= sum(daily[LOOKBACK][a:b]) - 1e-12 for a, b in ((0, h), (h, None)))
-        if best != LOOKBACK and res[best] >= res[LOOKBACK] + LB_MARGIN and both:   # 앞·뒤 반쪽 모두 안 밀릴 때만
-            return best, f"비교 기간 {best}일 (최근 {LB_TEST_DAYS}일 날짜 순 재연: {txt})"
-        return LOOKBACK, f"비교 기간 {LOOKBACK}일 유지 (최근 {LB_TEST_DAYS}일 날짜 순 재연: {txt})"
+
+        def beats(L: int, ref: int) -> bool:
+            both = all(sum(daily[L][a:b]) >= sum(daily[ref][a:b]) - 1e-12 for a, b in ((0, h), (h, None)))
+            return res[L] >= res[ref] + LB_MARGIN and both
+
+        def switch(L: int, why: str) -> None:
+            st["events"] = (st["events"] + [{"day": last, "from": cur, "to": L, "why": why}])[-20:]
+            st.update(lb=L, since=_next_key(last))
+        note = ""
+        if cur != LOOKBACK:
+            n, mine, base = self.lb_fwd(st, cur)
+            fwd_txt = f"바꾼 뒤 {n}일: {cur}일 {mine * 100:+.2f}% vs 60일 {base * 100:+.2f}%"
+            if (n >= LB_FWD_EARLY and mine < base - LB_MARGIN) or (n >= LB_FWD_DROP and mine < base):
+                st["blocked"][str(cur)] = _add_days(last, LB_BLOCK_DAYS)
+                switch(LOOKBACK, f"사후 검증 실패 ({fwd_txt})")
+                note = f"비교 기간 60일로 되돌림 (사후 검증: {fwd_txt}) · {cur}일은 {LB_BLOCK_DAYS}거래일 동안 안 씀"
+                cur = LOOKBACK
+            else:
+                alt = [L for L in LB_OPTIONS if L not in (cur, LOOKBACK) and str(L) not in st["blocked"] and beats(L, cur)]
+                if alt:
+                    to = max(alt, key=lambda L: res[L])
+                    switch(to, f"재연에서 {cur}일보다 나음")
+                    note = f"비교 기간 {cur}일 → {to}일 (최근 {LB_TEST_DAYS}일 날짜 순 재연: {txt})"
+                    cur = to
+                else:
+                    note = f"비교 기간 {cur}일 유지 ({fwd_txt} · 재연: {txt})"
+        if not note:
+            ok = [L for L in LB_OPTIONS if L != LOOKBACK and str(L) not in st["blocked"] and beats(L, LOOKBACK)]
+            if ok:
+                to = max(ok, key=lambda L: (res[L], L))
+                switch(to, "재연에서 60일보다 나음")
+                note = f"비교 기간 {to}일 (최근 {LB_TEST_DAYS}일 날짜 순 재연: {txt})"
+                cur = to
+            else:
+                bl = f" · 쉬는 기간 {', '.join(k + '일' for k in sorted(st['blocked']))}" if st["blocked"] else ""
+                note = f"비교 기간 {LOOKBACK}일 유지 (최근 {LB_TEST_DAYS}일 날짜 순 재연: {txt}){bl}"
+        st["res"] = {str(k): v for k, v in res.items()}
+        st["note"] = note
+        try:
+            self.lb_path.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            log.warning("비교 기간 기록 저장 실패", exc_info=True)
+        return cur, note
 
     def decide(self, mat: dict[str, dict[str, float]], lookback: int | None = None, dry: bool = False) -> dict:
         keys = sorted({d for row in mat.values() for d in row})[-(lookback or LOOKBACK):]
@@ -868,6 +967,17 @@ def _hold(busy, on_wait=None, step: float = 15.0) -> None:
 
 
 _HEAVY: dict[int, asyncio.Lock] = {}
+_LANE: dict[int, asyncio.Lock] = {}
+
+
+def lane_lock() -> asyncio.Lock:
+    """동전주 자동 판단끼리만 하나씩 (종목 80개·며칠치라 가벼움). 본 계산과 같은 잠금을 쓰면 매일 맨 뒤로 밀려
+    미국 동전주는 한 번도 못 돌았다 (12-09)."""
+    key = id(asyncio.get_running_loop())
+    if key not in _LANE:
+        _LANE.clear()
+        _LANE[key] = asyncio.Lock()
+    return _LANE[key]
 
 
 def heavy_lock() -> asyncio.Lock:
