@@ -268,24 +268,45 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
     return res
 
 
+def cleanup_temp(max_age_s: float = 6 * 3600) -> int:
+    """예전 버전이 남긴 리플레이 임시 폴더(%TEMP%\\replay_*) 정리. 12-09: 리플레이마다 날짜별 DB 를 만들고 지우지 않아
+    계산할수록 임시 폴더에 쌓였다. 6시간 지난 것만 (지금 다른 계산이 쓰는 것은 건드리지 않음)."""
+    import shutil
+    import time as _time
+    n = 0
+    root = Path(tempfile.gettempdir())
+    try:
+        olds = [p for p in root.glob("replay_*") if p.is_dir() and _time.time() - p.stat().st_mtime > max_age_s]
+    except OSError:
+        return 0
+    for p in olds:
+        shutil.rmtree(p, ignore_errors=True)
+        n += 1
+    return n
+
+
 async def run_replay(settings_factory, ds: ReplayDataset, days: list[date], until_last: datetime | None = None,
                      progress=print) -> dict:
+    import shutil
     tmp = Path(tempfile.mkdtemp(prefix="replay_"))
     per_day, all_trades = [], []
-    for i, d in enumerate(days):
-        s = settings_factory()
-        until = until_last if (until_last and d == days[-1]) else None
-        r = await replay_day(s, ds, d, str(tmp / f"{d}.sqlite3"), until)
-        rep = build_report(r["trades"], s.risk.capital, d.isoformat())
-        rep["signals"] = r["signals"]
-        rep["open_positions"] = r["open_positions"]
-        rep["kill"] = r["kill"]["active"]
-        rep["slip"] = r.get("slip")
-        per_day.append(rep)
-        all_trades.extend(r["trades"])
-        progress(f"{d} 거래 {rep['trades']}회 순손익 {rep['net']:+,.0f}원 ({rep['net_pct']*100:+.2f}%)"
-                 f" 승률 {rep['win_rate']*100:.0f}% 신호 {r['signals'].get('ENTRY_SIGNAL', 0)}건"
-                 + (" · 킬스위치" if r["kill"]["active"] else ""))
+    try:
+        for i, d in enumerate(days):
+            s = settings_factory()
+            until = until_last if (until_last and d == days[-1]) else None
+            r = await replay_day(s, ds, d, str(tmp / f"{d}.sqlite3"), until)
+            rep = build_report(r["trades"], s.risk.capital, d.isoformat())
+            rep["signals"] = r["signals"]
+            rep["open_positions"] = r["open_positions"]
+            rep["kill"] = r["kill"]["active"]
+            rep["slip"] = r.get("slip")
+            per_day.append(rep)
+            all_trades.extend(r["trades"])
+            progress(f"{d} 거래 {rep['trades']}회 순손익 {rep['net']:+,.0f}원 ({rep['net_pct']*100:+.2f}%)"
+                     f" 승률 {rep['win_rate']*100:.0f}% 신호 {r['signals'].get('ENTRY_SIGNAL', 0)}건"
+                     + (" · 킬스위치" if r["kill"]["active"] else ""))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)       # 날짜별 DB 는 결과를 읽은 뒤 필요 없음 (예전엔 안 지워 임시 폴더에 쌓임)
     s = settings_factory()
     total = build_report(all_trades, s.risk.capital, f"{days[0]}~{days[-1]}")
     total["per_day"] = per_day

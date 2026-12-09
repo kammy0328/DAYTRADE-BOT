@@ -1,0 +1,839 @@
+"""조합 탐색 (12-09 '경우의 수를 찾을 수 있을 만큼 찾아'): 장이 끝난 뒤 PC 가 쉬는 동안 매매법 조합을 하나씩
+리플레이로 시험해 기본보다 나은 조합을 찾는다. 찾은 조합도 바로 쓰지 않고 '앞으로 검증'을 통과해야 자동 판단 후보가 된다.
+
+바꿔 보는 것 (space): 감시 조건(거래량·등락률·거래대금), 진입 방식(고점 돌파·돌파+VWAP 회복·VWAP 회복·눌림 재돌파·
+시초 돌파), 진입 세부(몇 봉 고점·신호봉 거래량·VWAP 이격·양봉 몸통·종목당 횟수·변동폭 필터·눌림 세부), 시간대,
+손절 방식·폭, 파는 법(목표·트레일링·타임컷·단계별 청산·EMA9/VWAP 이탈·최대 보유 시간), 종목 수·하루 손실 한도,
+시장 필터·인버스.
+
+순서: ① 지금 쓰는 전략에서 값 하나씩만 바꾼 것 전부 (어느 값이 중요한지 · 감도)
+      ② 무작위 조합  ③ 잘 나온 조합 주변 (값 1~2개 바꿈)
+빨리 거르기: 최근 10거래일을 먼저 돌려 기본보다 못하면 멈춘다 (자동 판단도 최근 10일이 기본보다 못하면 고르지 않으므로
+      결론이 같다). 대부분의 조합이 여기서 걸러져 같은 시간에 3~4배 많이 시험한다.
+올리기: 전체 기간에서 자동 판단 교체 조건(합계 기본+1%p·앞뒤 절반·최근 10일·신뢰도 80%·자체 이익 신뢰도)을 넘고,
+      값 하나만 한 칸 옮긴 이웃 조합들의 60% 이상·중간값도 기본 이상일 때 (한 점만 튀는 '운 좋은 값'이 아니라 평지).
+앞으로 검증: 올린 날 뒤로 새 거래일이 5일 이상 쌓이고 그동안 합계가 기본 이상이어야 실제로 고를 수 있다.
+      20일이 지나도 기본보다 못하면 내린다. 수백 개를 시험하면 몇 개는 운으로 좋아 보이므로, 고른 뒤 처음 보는 날짜에서
+      다시 확인하는 것이 가장 정직한 검증이다.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import random
+import statistics
+import time
+from datetime import datetime
+
+import config.settings as _cs
+
+log = logging.getLogger("explore")
+
+EXPLORE_V = 1
+STAGE1 = 10            # 먼저 돌리는 최근 거래일 (= auto_tune.RECENT_DAYS)
+MAX_PROMOTED = 3       # 한 시장에 동시에 올려 둘 조합 (매일 새 날짜를 계산하므로 너무 많으면 PC 부담)
+FWD_MIN = 5            # 올린 뒤 새 거래일이 이만큼 쌓이고, 그동안 기본 이상이어야 고를 수 있음
+FWD_DROP = 20          # 올린 뒤 이만큼 지나도 그동안 기본보다 못하면 내림
+NB_MAX = 6             # 이웃(값 하나만 한 칸 옮긴 조합) 확인 수
+NB_MIN = 4
+NB_SHARE = 0.6
+RUN_MAX = 30           # 한 번에 시험하는 조합 (그 뒤 다른 계산에 자리 양보, 10분 뒤 이어서)
+DAY_MAX = 150          # 하루 최대 (시장별)
+KEEP = 800             # 기록 보관 조합 수 (오래된 탈락부터 지움)
+MIN_FREE_GB = 3.0      # PC 남은 메모리가 이보다 적으면 쉼 (영상 작업 등과 겹칠 때)
+MAX_MEM_LOAD = 85      # 메모리 사용률(%)이 이보다 높으면 쉼
+
+
+class Stop(Exception):
+    """탐색을 멈춰야 할 때 (장 시작·다른 계산 대기·메모리 부족). 하던 조합은 버리고 다음에 다시."""
+
+
+# ---------------------------------------------------------------------------------------------- 파일
+def _dir():
+    return _cs.DATA_DIR
+
+
+def path_for(market: str):
+    return _dir() / f"wf_explore_{market.lower()}.json"
+
+
+def _empty(market: str) -> dict:
+    return {"v": EXPLORE_V, "mv": 0, "pen": 0, "market": market, "combos": {}, "promoted": {}, "queue": [],
+            "events": [], "anchor": "", "status": ""}
+
+
+def load(market: str) -> dict:
+    try:
+        b = json.loads(path_for(market).read_text(encoding="utf-8"))
+        if isinstance(b, dict) and b.get("v") == EXPLORE_V:
+            base = _empty(market)
+            base.update(b)
+            return base
+    except (OSError, ValueError):
+        pass
+    return _empty(market)
+
+
+_PEEK: dict[str, tuple[float, dict]] = {}
+
+
+def peek(market: str) -> dict:
+    """읽기 전용 (이름표·후보 목록처럼 자주 부르는 곳). 파일이 바뀌었을 때만 다시 읽는다. 고치지 말 것."""
+    p = path_for(market)
+    try:
+        mt = p.stat().st_mtime
+    except OSError:
+        return _empty(market)
+    hit = _PEEK.get(str(p))
+    if hit and hit[0] == mt:
+        return hit[1]
+    b = load(market)
+    _PEEK[str(p)] = (mt, b)
+    return b
+
+
+def rows(market: str, pen: int, mv: int) -> dict[str, tuple[dict, dict]]:
+    """올린 조합의 탐색 때 성적 (본 성적표에 없으면 그대로 옮겨 다시 계산하지 않게). 체결 보정·계산 방식이 같을 때만."""
+    b = peek(market)
+    if b.get("pen", 0) != pen or b.get("mv") != mv:
+        return {}
+    return {k: (dict(b["combos"][k].get("row", {})), dict(b["combos"][k].get("tr", {})))
+            for k in b.get("promoted", {}) if k in b.get("combos", {})}
+
+
+def inject(tuner) -> list[str]:
+    """본 성적표(wf_matrix)에 올린 조합의 줄이 없으면 탐색 때 계산한 것을 넣는다 (같은 체결 보정·계산 방식일 때만)."""
+    from backtest.auto_tune import MATRIX_VERSION
+    body = tuner._read()
+    b = load(tuner.market)
+    if not body or body.get("v") != MATRIX_VERSION or b.get("pen", 0) != body.get("penalty", 0):
+        return []
+    mat, det = body.get("matrix", {}), body.get("detail", {})
+    added = []
+    for k in b.get("promoted", {}):
+        c = b["combos"].get(k)
+        if c is None or k in mat or not c.get("row"):
+            continue
+        mat[k] = dict(c["row"])
+        det[k] = {d: {"trades": c.get("tr", {}).get(d, 0), "slip": None} for d in c["row"]}
+        added.append(k)
+    if added:
+        tuner.save(mat, det, body.get("penalty", 0))
+    return added
+
+
+def save(market: str, body: dict) -> None:
+    c = body.get("combos", {})
+    if len(c) > KEEP:          # 오래된 탈락 기록부터 지운다 (올린 조합·이웃 확인 중인 조합은 남김)
+        keep = set(body.get("promoted", {})) | {k for k, v in c.items() if v.get("st") in ("nb", "wait")}
+        old = sorted((k for k in c if k not in keep), key=lambda k: c[k].get("t", 0))
+        for k in old[:len(c) - KEEP]:
+            c.pop(k, None)
+    p = path_for(market)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _event(body: dict, text: str) -> None:
+    body.setdefault("events", []).append({"t": int(time.time()), "text": text})
+    body["events"] = body["events"][-40:]
+    log.info("조합 탐색 %s: %s", body.get("market", ""), text)
+
+
+# ---------------------------------------------------------------------------------------------- 탐색 공간
+def _pct(v: float) -> str:
+    return f"{v * 100:g}%"
+
+
+def _windows(market: str) -> list[tuple[str, list]]:
+    if market == "KR":
+        return [("종일", []), ("오전만", [["09:05", "11:30"]]), ("개장 1시간", [["09:05", "10:15"]]),
+                ("오후만", [["13:00", "15:00"]]), ("점심 뺌", [["09:05", "11:30"], ["13:00", "15:00"]])]
+    return [("종일", []), ("오전만", [["09:35", "12:00"]]), ("개장 1시간", [["09:35", "10:45"]]),
+            ("오후만", [["13:00", "15:30"]]), ("점심 뺌", [["09:35", "12:00"], ["13:30", "15:30"]])]
+
+
+MOM, PB, ORB = ("mom",), ("pb",), ("orb",)
+ALL = MOM + PB + ORB
+
+
+def _f(fid: str, name: str, levels: list, fams=ALL, when=None, kind: str = "cat") -> dict:
+    """levels: [(짧은 설명, {설정키: 값})]. kind=num 이면 순서가 있어 '한 칸 옆'이 이웃."""
+    return {"id": fid, "name": name, "levels": levels, "fams": fams, "when": when, "kind": kind}
+
+
+def _num(fid: str, name: str, key: str, values: list, fmt, fams=ALL, when=None, default=None) -> dict:
+    vals = sorted(set(list(values) + ([default] if default is not None else [])))
+    return _f(fid, name, [(fmt(v), {key: v}) for v in vals], fams, when, "num")
+
+
+def _classic(s) -> bool:
+    return s.risk.exit_mode == "classic"
+
+
+def _staged(s) -> bool:
+    return s.risk.exit_mode == "staged"
+
+
+def _regime_on(s) -> bool:
+    return bool(s.regime.enabled)
+
+
+_SPACE: dict[str, list] = {}
+
+
+def space(market: str) -> list[dict]:
+    if market in _SPACE:
+        return _SPACE[market]
+    from backtest.walkforward import make_settings
+    d = make_settings(market, {})
+    kr = market == "KR"
+    amt = float(d.scanner.min_trading_amount)
+    money = (lambda v: f"거래대금 {v / 1e8:g}억+") if kr else (lambda v: f"거래대금 ${v / 1e6:g}M+")
+    F = [
+        _f("fam", "진입 방식", [("고점 돌파", {"strategy.name": "momentum_breakout", "strategy.mode": "breakout"}),
+                              ("돌파+VWAP 회복", {"strategy.name": "momentum_breakout", "strategy.mode": "both"}),
+                              ("VWAP 회복", {"strategy.name": "momentum_breakout", "strategy.mode": "vwap_reclaim"}),
+                              ("눌림 재돌파", {"strategy.name": "pullback"}),
+                              ("시초 돌파", {"strategy.name": "orb"})]),
+        # 감시 조건
+        _num("rvol", "거래량(평소 대비)", "scanner.min_rvol", [1.5, 2.0, 2.5, 3.0, 4.0], lambda v: f"거래량 {v:g}배",
+             default=d.scanner.min_rvol),
+        _num("chmin", "등락률 하한", "scanner.change_min", [0.01, 0.02, 0.03, 0.05], lambda v: f"등락 {_pct(v)}부터",
+             default=d.scanner.change_min),
+        _num("chmax", "등락률 상한", "scanner.change_max", [0.12, 0.16, 0.20, 0.29], lambda v: f"등락 {_pct(v)}까지",
+             default=d.scanner.change_max),
+        _num("amt", "거래대금 하한", "scanner.min_trading_amount",
+             [amt * 0.4, amt, amt * 2, amt * 4] if kr else [amt * 0.5, amt, amt * 2, amt * 4],
+             money, default=amt),
+        # 돌파형 진입 세부
+        _num("lb", "몇 봉 고점", "strategy.breakout_lookback", [3, 5, 8, 10, 15], lambda v: f"{v}봉 고점",
+             MOM, default=d.strategy.breakout_lookback),
+        _num("vm", "신호봉 거래량", "strategy.vol_mult", [1.5, 2.0, 3.0, 4.0, 6.0], lambda v: f"신호봉 {v:g}배",
+             MOM, default=d.strategy.vol_mult),
+        _num("ext", "VWAP 이격 상한", "strategy.max_vwap_extension", [0.01, 0.015, 0.02, 0.03, 0.05],
+             lambda v: f"VWAP +{_pct(v)}까지", MOM + PB, default=d.strategy.max_vwap_extension),
+        _num("body", "양봉 몸통", "strategy.min_body_ratio", [0.3, 0.5, 0.7], lambda v: f"몸통 {v:g}",
+             MOM, default=d.strategy.min_body_ratio),
+        _num("ent", "종목당 매수 횟수", "strategy.max_entries_per_symbol", [1, 2, 3], lambda v: f"종목당 {v}번",
+             MOM + PB, default=d.strategy.max_entries_per_symbol),
+        _num("cost", "변동폭/비용", "strategy.min_atr_cost_mult", [0.0, 1.5, 2.0, 3.0],
+             lambda v: "변동폭 필터 끔" if not v else f"변동폭 비용 {v:g}배", MOM, default=d.strategy.min_atr_cost_mult),
+        # 눌림 재돌파 세부
+        _num("ref", "1차 돌파 기준", "strategy.ref_high_lookback", [10, 15, 30], lambda v: f"1차 {v}봉", PB),
+        _num("pbm", "최대 눌림", "strategy.max_pullback_pct", [0.01, 0.015, 0.025], lambda v: f"눌림 {_pct(v)}까지", PB),
+        _num("touch", "VWAP·EMA 근접", "strategy.pullback_touch_pct", [0.002, 0.004, 0.008],
+             lambda v: f"근접 {_pct(v)}", PB),
+        _num("pto", "패턴 유효", "strategy.pattern_timeout_min", [10.0, 20.0, 40.0], lambda v: f"패턴 {v:g}분", PB),
+        _num("spk", "재돌파 거래량", "strategy.volume_spike_ratio", [1.2, 1.5, 2.0], lambda v: f"재돌파 {v:g}배", PB),
+        _f("ema", "EMA 정배열", [("정배열 필요", {"strategy.require_ema_trend": True}),
+                               ("정배열 무관", {"strategy.require_ema_trend": False})], PB),
+        _f("rank", "거래대금 순위", [("상위 5", {"strategy.max_turnover_rank": 5}), ("상위 10", {"strategy.max_turnover_rank": 10}),
+                                  ("순위 무관", {"strategy.max_turnover_rank": 0})], PB),
+        # 시초 돌파 세부
+        _num("orbm", "시초 구간", "strategy.orb_minutes", [5, 15, 30], lambda v: f"시초 {v}분", ORB),
+        _num("orba", "시초 손절", "risk.orb_atr_frac", [0.05, 0.1, 0.2], lambda v: f"손절 일봉ATR×{v:g}", ORB),
+        # 시간대
+        _f("win", "시간대", [(k, {"strategy.trading_windows": v}) for k, v in _windows(market)], MOM + PB),
+        # 손절
+        _f("stopm", "손절 방식", [("손절 고정·스윙", {"risk.stop_mode": "fixed_or_swing"}), ("손절 ATR", {"risk.stop_mode": "atr"}),
+                               ("손절 스윙저점", {"risk.stop_mode": "swing"}), ("손절 고정%", {"risk.stop_mode": "fixed"})], MOM + PB),
+        _num("sl", "손절 폭", "risk.stop_loss_pct", [0.008, 0.012, 0.018], lambda v: f"손절 {_pct(v)}", MOM + PB,
+             default=d.risk.stop_loss_pct),
+        _num("msa", "최소 손절", "risk.min_stop_atr", [0.0, 1.0, 1.5],
+             lambda v: "최소 손절 없음" if not v else f"최소 손절 ATR×{v:g}", MOM + PB, default=d.risk.min_stop_atr),
+        # 파는 법
+        _f("exit", "파는 법", [("목표·트레일링", {"risk.exit_mode": "classic"}), ("단계별 청산", {"risk.exit_mode": "staged"})],
+           MOM + PB),
+        _num("tp", "목표 수익", "risk.take_profit_pct", [0.015, 0.02, 0.03, 0.05], lambda v: f"목표 +{_pct(v)}", MOM + PB,
+             _classic, default=d.risk.take_profit_pct),
+        _num("ptr", "목표 때 파는 비율", "risk.partial_take_ratio", [0.3, 0.5, 1.0], lambda v: f"목표 때 {v:.0%} 매도",
+             MOM + PB, _classic, default=d.risk.partial_take_ratio),
+        _num("ta", "트레일링 시작", "risk.trail_activate_pct", [0.006, 0.01, 0.015], lambda v: f"트레일 +{_pct(v)}부터",
+             MOM + PB, _classic, default=d.risk.trail_activate_pct),
+        _num("tr", "트레일링 폭", "risk.trail_pct", [0.005, 0.008, 0.012, 0.016], lambda v: f"트레일 {_pct(v)}",
+             MOM + PB, _classic, default=d.risk.trail_pct),
+        _num("tc", "타임컷", "risk.time_cut_min", [3.0, 4.0, 8.0, 15.0], lambda v: f"타임컷 {v:g}분", MOM + PB, _classic,
+             default=d.risk.time_cut_min),
+        _num("ftr", "1차 목표", "risk.first_tp_r", [0.0, 1.0, 1.5, 2.0],
+             lambda v: "1차 목표 +1.5%" if not v else f"1차 목표 {v:g}R", MOM + PB, _staged, default=d.risk.first_tp_r),
+        _num("fts", "1차 때 파는 비율", "risk.first_tp_sell_ratio", [0.3, 0.5, 0.7], lambda v: f"1차 때 {v:.0%} 매도",
+             MOM + PB, _staged, default=d.risk.first_tp_sell_ratio),
+        _num("tmd", "트레일 최소 폭", "risk.trailing_min_drop_pct", [0.005, 0.008, 0.012, 0.016],
+             lambda v: f"트레일 최소 {_pct(v)}", MOM + PB, _staged, default=d.risk.trailing_min_drop_pct),
+        _num("tam", "트레일 ATR", "risk.trailing_atr_multiplier", [1.0, 1.5, 2.0, 3.0], lambda v: f"트레일 ATR×{v:g}",
+             MOM + PB, _staged, default=d.risk.trailing_atr_multiplier),
+        _num("itc", "초기 타임컷", "risk.initial_time_cut_sec", [120.0, 240.0, 480.0, 99999.0],
+             lambda v: "초기 타임컷 없음" if v >= 99999 else f"초기 타임컷 {v / 60:g}분", MOM + PB, _staged,
+             default=d.risk.initial_time_cut_sec),
+        _f("ema9x", "EMA9 이탈 청산", [("EMA9 이탈 무시", {"risk.exit_on_ema9": False}),
+                                    ("EMA9 이탈 청산", {"risk.exit_on_ema9": True})], MOM + PB, _staged),
+        _f("vwx", "VWAP 이탈 청산", [("VWAP 이탈 무시", {"risk.exit_below_vwap": False}),
+                                  ("VWAP 이탈 청산", {"risk.exit_below_vwap": True})], MOM + PB),
+        _num("mh", "최대 보유", "risk.max_hold_min", [0, 20, 45, 90],
+             lambda v: "보유 시간 제한 없음" if not v else f"최대 {v}분 보유", MOM + PB),
+        # 자금
+        _f("pos", "동시 보유", [("1종목 80%", {"risk.max_positions": 1, "risk.max_weight": 0.8}),
+                              ("2종목 40%", {"risk.max_positions": 2, "risk.max_weight": 0.4}),
+                              ("3종목 30%", {"risk.max_positions": 3, "risk.max_weight": 0.3})], kind="num"),
+        _num("dll", "하루 손실 한도", "risk.daily_loss_limit", [0.015, 0.025, 0.04], lambda v: f"손실 한도 -{_pct(v)}",
+             default=d.risk.daily_loss_limit),
+        # 시장 필터
+        _f("rg", "시장 필터", [("시장 필터 켬", {"regime.enabled": True}), ("시장 필터 끔", {"regime.enabled": False})]),
+        _num("idl", "지수 급락 잠금", "regime.index_drop_lock", [-0.025, -0.015, -0.01], lambda v: f"지수 {_pct(v)} 잠금",
+             when=_regime_on, default=d.regime.index_drop_lock),
+        _num("bmb", "20이평 아래 봉", "regime.below_ma_bars", [3, 6, 10], lambda v: f"20이평 아래 {v}봉 잠금",
+             when=_regime_on, default=d.regime.below_ma_bars),
+        _num("mls", "잠금 유지", "regime.min_lock_s", [0, 180, 600], lambda v: "잠금 바로 풀림" if not v else f"잠금 {v // 60}분 유지",
+             when=_regime_on),
+    ]
+    if kr:
+        F.append(_f("inv", "하락장 인버스", [("인버스 씀", {"regime.inverse_symbols": list(d.regime.inverse_symbols)}),
+                                         ("인버스 안 씀", {"regime.inverse_symbols": []})], when=_regime_on))
+    _SPACE[market] = F
+    return F
+
+
+# ---------------------------------------------------------------------------------------------- 조합 다루기
+def _settings(market: str, ov: dict):
+    from backtest.walkforward import make_settings
+    return make_settings(market, ov)
+
+
+def _fam(s) -> str:
+    return {"pullback": "pb", "orb": "orb"}.get(s.strategy.name, "mom")
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, float) or isinstance(b, float):
+        try:
+            return abs(float(a) - float(b)) < 1e-9
+        except (TypeError, ValueError):
+            return False
+    if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
+        return json.dumps(a) == json.dumps(b)
+    return a == b
+
+
+def _get(s, key: str):
+    sec, attr = key.split(".")
+    return getattr(getattr(s, sec), attr)
+
+
+def level_of(s, f: dict) -> int | None:
+    for i, (_lb, ov) in enumerate(f["levels"]):
+        if all(_same(_get(s, k), v) for k, v in ov.items()):
+            return i
+    return None
+
+
+def relevant(s, f: dict) -> bool:
+    return _fam(s) in f["fams"] and (f["when"] is None or bool(f["when"](s)))
+
+
+def canon(market: str, ov: dict) -> tuple[str, dict]:
+    """같은 설정이면 같은 이름: 그 진입 방식의 기본값과 같은 값은 지우고 정렬해 해시."""
+    fam = ov.get("strategy.name")
+    ref = _settings(market, {"strategy.name": fam} if fam else {})
+    out = {}
+    for k, v in sorted(ov.items()):
+        if k == "strategy.name" and fam == "momentum_breakout":
+            continue
+        if k != "strategy.name" and _same(_get(ref, k), v):
+            continue
+        out[k] = round(v, 6) if isinstance(v, float) else v
+    raw = json.dumps(out, sort_keys=True, ensure_ascii=False)
+    return "ex_" + hashlib.sha1(f"{market}|{raw}".encode()).hexdigest()[:8], out
+
+
+def _family_base(market: str, ov: dict):
+    """비교 기준: 그 진입 방식의 기본 설정 (눌림 재돌파면 눌림 재돌파 기본값과 비교)."""
+    fam = ov.get("strategy.name")
+    return _settings(market, {"strategy.name": fam} if fam else {})
+
+
+def describe(market: str, ov: dict) -> str:
+    """그 진입 방식의 기본값과 다른 것만 짧게: '거래량 2배 · 단계별 청산 · 오전만'."""
+    s = _settings(market, ov)
+    d = _family_base(market, ov)
+    parts = []
+    for f in space(market):
+        if not relevant(s, f):
+            continue
+        i = level_of(s, f)
+        if i is None:
+            continue
+        j = level_of(d, f)                 # 기본에서 안 쓰는 값(예: 일반 청산의 단계별 청산 값)도 기본값과 비교
+        if f["id"] == "fam":
+            if i != 0:
+                parts.append(f["levels"][i][0])
+            continue
+        if i != j:
+            parts.append(f["levels"][i][0])
+    return " · ".join(parts) or "기본과 같음"
+
+
+def neighbors(market: str, ov: dict) -> list[dict]:
+    """값 하나만 한 칸 옮긴 조합 (순서가 있는 값만). 이 조합이 기본과 다른 값부터."""
+    s = _settings(market, ov)
+    d = _family_base(market, ov)
+    changed, rest = [], []
+    for f in space(market):
+        if f["kind"] != "num" or not relevant(s, f):
+            continue
+        i = level_of(s, f)
+        if i is None:
+            continue
+        side = [j for j in (i - 1, i + 1) if 0 <= j < len(f["levels"])]
+        lst = changed if level_of(d, f) != i else rest
+        lst += [{**ov, **f["levels"][j][1]} for j in side]
+    out, seen = [], {canon(market, ov)[0]}
+    for c in changed + rest:
+        k = canon(market, c)[0]
+        if k not in seen:
+            seen.add(k)
+            out.append(c)
+        if len(out) >= NB_MAX:
+            break
+    return out
+
+
+def _random_combo(market: str, rng: random.Random) -> dict:
+    fam = rng.choices(["mom", "pb", "orb"], weights=[0.6, 0.3, 0.1])[0]
+    fs = space(market)
+    ff = fs[0]
+    if fam == "mom":
+        ov = dict(rng.choice(ff["levels"][:3])[1])
+    else:
+        ov = dict(ff["levels"][3 if fam == "pb" else 4][1])
+    for f in fs[1:]:
+        s = _settings(market, ov)
+        if not relevant(s, f) or rng.random() > 0.3:
+            continue
+        cur = level_of(s, f)
+        opts = [i for i in range(len(f["levels"])) if i != cur]
+        if opts:
+            ov.update(f["levels"][rng.choice(opts)][1])
+    return ov
+
+
+def _mutate(market: str, ov: dict, rng: random.Random) -> dict:
+    out = dict(ov)
+    for _ in range(rng.choice([1, 1, 2])):
+        s = _settings(market, out)
+        fs = [f for f in space(market)[1:] if relevant(s, f)]
+        if not fs:
+            break
+        f = rng.choice(fs)
+        cur = level_of(s, f)
+        if f["kind"] == "num" and cur is not None and rng.random() < 0.7:
+            opts = [j for j in (cur - 1, cur + 1) if 0 <= j < len(f["levels"])]
+        else:
+            opts = [i for i in range(len(f["levels"])) if i != cur]
+        if opts:
+            out.update(f["levels"][rng.choice(opts)][1])
+    return out
+
+
+def anchor(market: str) -> tuple[str, dict]:
+    """감도(값 하나씩 바꿔 보기)의 출발점: 지금 쓰는 전략 (관망이면 기본)."""
+    from backtest.walkforward import candidates
+    try:
+        pick = json.loads((_dir() / f"active_params_{market.lower()}.json").read_text(encoding="utf-8")).get("pick")
+    except (OSError, ValueError):
+        pick = None
+    cands = candidates(market)
+    if pick and pick in cands:
+        return pick, dict(cands[pick])
+    return "mom_base", {}
+
+
+def _sweep(market: str, ov: dict) -> list[dict]:
+    s = _settings(market, ov)
+    out = []
+    for f in space(market):
+        if not relevant(s, f):
+            continue
+        cur = level_of(s, f)
+        for i, (_lb, lov) in enumerate(f["levels"]):
+            if i != cur:
+                out.append({**ov, **lov})
+    return out
+
+
+def next_combo(market: str, body: dict, known: set[str], seed: int | None = None) -> tuple[dict, str, str] | None:
+    """다음에 시험할 조합: (설정, 출처, 부모). 이웃 확인 → 감도 → 무작위·주변 순."""
+    combos = body["combos"]
+    while body.get("queue"):
+        q = body["queue"][0]
+        k = canon(market, q["ov"])[0]
+        if k in known or (k in combos and combos[k].get("st") != "r10"):
+            body["queue"].pop(0)                  # 이미 전체 기간 성적이 있음
+            continue
+        return q["ov"], "nb", q.get("parent", "")   # 처음이거나 최근 10일에서 걸러졌던 것 → 전체 기간으로
+    name, aov = anchor(market)
+    for c in _sweep(market, aov):
+        k = canon(market, c)[0]
+        if k not in combos and k not in known:
+            return c, f"sweep:{name}", name
+    rng = random.Random(seed if seed is not None else time.time_ns())
+    tops = top(market, body, n=8)
+    for _ in range(200):
+        if tops and rng.random() < 0.5:
+            par = rng.choice(tops)
+            c, src, parent = _mutate(market, combos[par]["ov"], rng), "mutate", par
+        else:
+            c, src, parent = _random_combo(market, rng), "random", ""
+        k = canon(market, c)[0]
+        if k not in combos and k not in known:
+            return c, src, parent
+    return None
+
+
+# ---------------------------------------------------------------------------------------------- 성적
+def _sum(row: dict, keys) -> float:
+    return sum(row.get(d, 0.0) for d in keys)
+
+
+def insample(row: dict, base: dict, keys: list[str]) -> dict:
+    """자동 판단 교체 조건과 같은 잣대 (기본 대비)."""
+    from backtest.auto_tune import CONF_MIN, CONF_MIN_DAYS, RECENT_DAYS, SWITCH_MARGIN, AutoTuner
+    h = len(keys) // 2
+    full = all(d in row for d in keys)
+    s, b = _sum(row, keys), _sum(base, keys)
+    h1, h2 = _sum(row, keys[:h]), _sum(row, keys[h:])
+    b1, b2 = _sum(base, keys[:h]), _sum(base, keys[h:])
+    r, br = _sum(row, keys[-RECENT_DAYS:]), _sum(base, keys[-RECENT_DAYS:])
+    mat = {"mom_base": base, "x": row}
+    conf, nd = AutoTuner.confidence(mat, "x", keys) if full else (0.0, 0)
+    sc, na = AutoTuner.self_confidence(mat, "x", keys) if full else (0.0, 0)
+    ok = (full and s > 0 and s >= b + SWITCH_MARGIN and h1 >= b1 and h2 >= b2 and r >= br - 1e-12
+          and conf >= CONF_MIN and nd >= CONF_MIN_DAYS and sc >= CONF_MIN and na >= CONF_MIN_DAYS)
+    return {"ok": ok, "full": full, "sum": s, "base": b, "h1": h1, "h2": h2, "b1": b1, "b2": b2, "r": r, "br": br,
+            "conf": conf, "nd": nd, "sc": sc, "na": na}
+
+
+def top(market: str, body: dict, n: int = 5) -> list[str]:
+    """전체 기간을 다 돌린 조합 중 기본 대비 가장 나은 것 (같은 날짜끼리)."""
+    rows = [(k, c) for k, c in body["combos"].items() if c.get("st") not in ("r10", "run", "error") and c.get("gap") is not None]
+    rows.sort(key=lambda kc: -kc[1]["gap"])
+    return [k for k, c in rows[:n] if c["gap"] > 0]
+
+
+# ---------------------------------------------------------------------------------------------- 올린 조합
+def active(market: str) -> dict[str, dict]:
+    """자동 판단 후보에 넣을 '올린 조합' (앞으로 검증 중인 것 포함 · 고를 수 있는지는 forward 가 정함)."""
+    try:
+        b = peek(market)
+    except Exception:  # noqa: BLE001
+        return {}
+    return {k: dict(v["ov"]) for k, v in b.get("promoted", {}).items() if isinstance(v.get("ov"), dict)}
+
+
+def labels(market: str) -> dict[str, str]:
+    b = peek(market)
+    out = {k: f"탐색: {v.get('label') or k}" for k, v in b.get("combos", {}).items() if v.get("label")}
+    out.update({k: f"탐색: {v.get('label') or k}" for k, v in b.get("promoted", {}).items()})
+    return out
+
+
+def forward(market: str, k: str, mat: dict, keys: list[str]) -> dict:
+    """올린 날 뒤 새 거래일 성적 vs 기본. ok 면 자동 판단이 고를 수 있다."""
+    info = peek(market).get("promoted", {}).get(k)
+    if not info:
+        return {"ok": False, "n": 0, "since": "", "sum": 0.0, "base": 0.0}
+    since = info.get("since", "")
+    fwd = [d for d in keys if d > since and d in mat.get(k, {})]
+    fs = _sum(mat.get(k, {}), fwd)
+    bs = _sum(mat.get("mom_base", {}), fwd)
+    return {"ok": len(fwd) >= FWD_MIN and fs >= bs - 1e-12, "n": len(fwd), "since": since, "sum": fs, "base": bs}
+
+
+def maintain(market: str, mat: dict, keys: list[str]) -> list[str]:
+    """매일 자동 판단 뒤: 앞으로 검증에 실패한 조합은 내리고, 빈자리에 기다리던 조합을 올린다."""
+    body = load(market)
+    if not body.get("promoted") and not any(c.get("st") == "wait" for c in body["combos"].values()):
+        return []
+    out = []
+    for k in list(body.get("promoted", {})):
+        f = forward(market, k, mat, keys)
+        info = body["promoted"][k]
+        info["fwd"] = {"n": f["n"], "sum": f["sum"], "base": f["base"], "ok": f["ok"]}
+        if f["n"] >= FWD_DROP and f["sum"] < f["base"]:
+            body["promoted"].pop(k)
+            if k in body["combos"]:
+                body["combos"][k]["st"] = "fwdfail"
+            msg = (f"'{info.get('label')}' 내림: 올린 뒤 {f['n']}거래일 {f['sum'] * 100:+.2f}% < 기본 {f['base'] * 100:+.2f}% "
+                   "(처음 보는 날짜에서 못 이김)")
+            _event(body, msg)
+            out.append(msg)
+        elif f["ok"] and not info.get("eligible_at"):
+            info["eligible_at"] = keys[-1] if keys else ""
+            msg = (f"'{info.get('label')}' 앞으로 검증 통과: 올린 뒤 {f['n']}거래일 {f['sum'] * 100:+.2f}% ≥ 기본 "
+                   f"{f['base'] * 100:+.2f}% → 자동 판단이 고를 수 있음")
+            _event(body, msg)
+            out.append(msg)
+    _fill_slots(market, body, keys)
+    save(market, body)
+    return out
+
+
+def _fill_slots(market: str, body: dict, keys: list[str]) -> None:
+    waits = sorted((k for k, c in body["combos"].items() if c.get("st") == "wait"),
+                   key=lambda k: -(body["combos"][k].get("gap") or 0))
+    while waits and len(body.get("promoted", {})) < MAX_PROMOTED:
+        k = waits.pop(0)
+        _promote(market, body, k, keys)
+
+
+def _promote(market: str, body: dict, k: str, keys: list[str]) -> None:
+    c = body["combos"][k]
+    c["st"] = "promoted"
+    body.setdefault("promoted", {})[k] = {"ov": c["ov"], "label": c.get("label", ""), "since": keys[-1] if keys else "",
+                                          "at": int(time.time()), "gap": c.get("gap")}
+    _event(body, f"'{c.get('label')}' 올림: 기본보다 {c.get('gap', 0) * 100:+.2f}%p, 이웃 조합도 대부분 기본 이상 → "
+                 f"앞으로 {FWD_MIN}거래일 새 날짜에서 확인")
+
+
+# ---------------------------------------------------------------------------------------------- 보기
+def view(market: str) -> dict:
+    b = load(market)
+    combos = b["combos"]
+    today = datetime.now().strftime("%Y-%m-%d")
+    n_today = sum(1 for c in combos.values() if datetime.fromtimestamp(c.get("t", 0)).strftime("%Y-%m-%d") == today)
+    full = [c for c in combos.values() if c.get("st") not in ("r10", "run", "error")]
+    passed = [c for c in combos.values() if c.get("st") in ("nb", "wait", "promoted", "spike", "fwdfail")]
+    best = []
+    for k in top(market, b, n=5):
+        c = combos[k]
+        best.append({"key": k, "label": c.get("label", ""), "gap": c.get("gap"), "sum": c.get("sum"), "st": c.get("st"),
+                     "conf": c.get("conf")})
+    prom = []
+    for k, v in b.get("promoted", {}).items():
+        fw = v.get("fwd") or {}
+        prom.append({"key": k, "label": v.get("label", ""), "since": v.get("since", ""), "gap": v.get("gap"),
+                     "fwd_n": fw.get("n", 0), "fwd_sum": fw.get("sum", 0.0), "fwd_base": fw.get("base", 0.0),
+                     "ok": bool(fw.get("ok")), "need": FWD_MIN})
+    return {"n": len(combos), "today": n_today, "full": len(full), "passed": len(passed),
+            "rejected10": sum(1 for c in combos.values() if c.get("st") == "r10"),
+            "errors": sum(1 for c in combos.values() if c.get("st") == "error"), "top": best, "promoted": prom,
+            "sens": sensitivity(market, b), "status": b.get("status", ""), "anchor": b.get("anchor", ""),
+            "events": b.get("events", [])[-6:][::-1]}
+
+
+def sensitivity(market: str, body: dict) -> list[dict]:
+    """감도: 지금 전략에서 값 하나만 바꿨을 때 최근 10거래일 성적이 어떻게 변했나 (기준 전략 대비, 많이 변한 순)."""
+    out = []
+    a = body.get("anchor_row") or {}
+    if not a:
+        return out
+    for k, c in body["combos"].items():
+        if not str(c.get("src", "")).startswith("sweep:") or c.get("anchor") != body.get("anchor"):
+            continue
+        keys = sorted(c.get("row", {}))[-STAGE1:]
+        if len(keys) < STAGE1 or not all(d in a for d in keys):
+            continue
+        out.append({"label": c.get("label", ""), "d10": _sum(c["row"], keys) - _sum(a, keys)})
+    out.sort(key=lambda x: -abs(x["d10"]))
+    return out[:8]
+
+
+# ---------------------------------------------------------------------------------------------- 실행
+def mem_ok() -> bool:
+    """윈도우: 남은 메모리 3GB 이상·사용률 85% 이하일 때만 (영상 작업 중엔 쉼)."""
+    import sys
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        class MS(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        m = MS()
+        m.dwLength = ctypes.sizeof(MS)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return True
+        return m.ullAvailPhys / 1e9 >= MIN_FREE_GB and m.dwMemoryLoad <= MAX_MEM_LOAD
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def done_today(market: str, body: dict | None = None) -> int:
+    b = body or load(market)
+    today = datetime.now().strftime("%Y-%m-%d")
+    return sum(1 for c in b["combos"].values() if datetime.fromtimestamp(c.get("t", 0)).strftime("%Y-%m-%d") == today)
+
+
+async def session(tuner, should_stop, replay=None) -> str:
+    """한 번의 탐색 (잠금을 잡고 시세 묶음을 만든 뒤 조합을 하나씩). 멈출 조건이면 하던 조합만 버리고 끝낸다.
+    should_stop(): True 면 멈춤 (장 시작·본 계산 대기·다른 시장 장중·메모리 부족). replay: 테스트용 리플레이 함수."""
+    from backtest.auto_tune import DEFAULT, LOOKBACK, MATRIX_VERSION, MIN_DAYS, _PENDING, _replay_blocking, heavy_lock
+    market = tuner.market
+    replay = replay or _replay_blocking
+    body = load(market)
+    pen = tuner.penalty_ticks()
+    if body.get("mv") != MATRIX_VERSION or body.get("pen", 0) != pen:
+        keep_ev = body.get("events", [])
+        if body.get("combos"):
+            keep_ev.append({"t": int(time.time()), "text": "리플레이 계산 방식·체결 보정이 바뀌어 탐색 기록을 새로 시작"})
+        body = _empty(market)
+        body["events"] = keep_ev[-40:]
+        body["mv"], body["pen"] = MATRIX_VERSION, pen
+    mat = tuner.load()
+    keys = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+    base = mat.get(DEFAULT, {})
+    if len(keys) < MIN_DAYS or not all(d in base for d in keys):
+        body["status"] = "자동 판단 성적이 20거래일 쌓이면 시작합니다"
+        save(market, body)
+        return body["status"]
+    if done_today(market, body) >= DAY_MAX:
+        body["status"] = f"오늘 몫 {DAY_MAX}개를 다 시험했습니다 (내일 장 마감 뒤 이어서)"
+        save(market, body)
+        return body["status"]
+
+    def stop_now() -> bool:
+        return bool(_PENDING) or should_stop() or not mem_ok()
+
+    def stopper() -> bool:                    # 리플레이 스레드가 하루 끝날 때마다 부름 → 멈출 때면 예외로 빠져나옴
+        if stop_now():
+            raise Stop()
+        return False
+
+    if stop_now():
+        return body.get("status", "")
+    from backtest.walkforward import candidates
+    known = {canon(market, ov)[0] for ov in candidates(market).values()}
+    aname, _aov = anchor(market)
+    if body.get("anchor") != aname:
+        body["anchor"] = aname
+    body["anchor_row"] = {d: v for d, v in mat.get(aname, base).items() if d in set(keys)}
+    lock = heavy_lock()
+    ds = None
+    n = 0
+    got = False
+    try:
+        await lock.acquire()
+        got = True
+        if stop_now():                         # 잠금을 기다리는 동안 본 계산 요청·장 시작이 생겼으면 시세 묶음도 만들지 않음
+            return body.get("status", "")
+        tuner.status = "조합 탐색: 시세 묶음 준비 중"
+        ds = await tuner._dataset(len(keys) + 2, include_today=tuner.session_done())
+        dsd = {d.isoformat(): d for d in ds.days()}
+        keys = [k for k in keys if k in dsd]
+        if len(keys) < MIN_DAYS:
+            body["status"] = "시세 묶음에 날짜가 모자라 다음에 다시 합니다"
+            return body["status"]
+        while n < RUN_MAX and done_today(market, body) < DAY_MAX:
+            if stop_now():
+                break
+            nxt = next_combo(market, body, known)
+            if nxt is None:
+                body["status"] = "더 시험할 조합이 없습니다"
+                break
+            ov, src, parent = nxt
+            k, cov = canon(market, ov)
+            lab = describe(market, ov)
+            tuner.status = f"조합 탐색 {n + 1}/{RUN_MAX} · {lab}"
+            body["status"] = tuner.status
+            full = src == "nb"
+            ov2 = {**ov, "risk.fill_penalty_ticks": pen} if pen else dict(ov)
+            stages = [keys] if full else [keys[-STAGE1:], keys[:-STAGE1]]
+            row, tr = {}, {}
+            st = "full"
+            try:
+                for i, part in enumerate(stages):
+                    if not part:
+                        continue
+                    per = await asyncio.to_thread(replay, market, ov2, ds, [dsd[d] for d in part], busy=stopper)
+                    for d, v in per.items():
+                        row[d] = v["ret"] if isinstance(v, dict) else v
+                        tr[d] = (v.get("trades") or 0) if isinstance(v, dict) else 0
+                    if i == 0 and not full and _sum(row, part) < _sum(base, part) - 1e-12:
+                        st = "r10"
+                        break
+            except Stop:
+                break
+            except Exception as e:  # noqa: BLE001 — 이 조합만 '오류'로 적고 다음 조합으로 (같은 조합에서 매번 멈추지 않게)
+                log.warning("조합 탐색 %s 리플레이 오류 (%s)", lab, e, exc_info=True)
+                body["combos"][k] = {"ov": cov, "label": lab, "src": src, "parent": parent, "t": int(time.time()),
+                                     "row": {}, "tr": {}, "st": "error", "err": repr(e)[:200]}
+                if full and parent:
+                    body["queue"] = [q for q in body["queue"] if canon(market, q["ov"])[0] != k]
+                save(market, body)
+                n += 1
+                continue
+            if full and parent:
+                body["queue"] = [q for q in body["queue"] if canon(market, q["ov"])[0] != k]
+            old = body["combos"].get(k) or {}
+            c = {"ov": cov, "label": lab, "src": old.get("src", src), "parent": old.get("parent", parent),
+                 "anchor": old.get("anchor", aname if src.startswith("sweep:") else ""),
+                 "t": int(time.time()), "row": row, "tr": tr, "st": st}
+            if src == "nb":
+                c["nb_of"] = parent
+            if st == "full":
+                ins = insample(row, base, keys)
+                c.update({"sum": ins["sum"], "gap": ins["sum"] - ins["base"], "conf": ins["conf"], "sc": ins["sc"],
+                          "h1": ins["h1"] - ins["b1"], "h2": ins["h2"] - ins["b2"], "r10": ins["r"] - ins["br"]})
+                if src == "nb":
+                    c["st"] = "nbdone"
+                elif ins["ok"]:
+                    c["st"] = "nb"                # 이웃 확인 중
+                    nbs = neighbors(market, cov)
+                    body["queue"] += [{"ov": x, "parent": k} for x in nbs]
+                    c["nbs"] = [canon(market, x)[0] for x in nbs]
+                    _event(body, f"'{lab}' 기본보다 {c['gap'] * 100:+.2f}%p · 이웃 {len(nbs)}개로 평지인지 확인")
+                else:
+                    c["st"] = "done"
+            body["combos"][k] = c
+            before = set(body.get("promoted", {}))
+            _check_parents(market, body, keys, base)
+            save(market, body)
+            if set(body.get("promoted", {})) - before:
+                inject(tuner)                       # 본 성적표에 바로 넣어 내일부터는 새 날짜만 계산
+            n += 1
+        if n:
+            body["status"] = f"조합 탐색: 이번에 {n}개 시험 (오늘 {done_today(market, body)}개 · 모두 {len(body['combos'])}개)"
+        return body["status"]
+    finally:
+        del ds
+        if got:
+            lock.release()
+        save(market, body)
+
+
+def _check_parents(market: str, body: dict, keys: list[str], base: dict) -> None:
+    """이웃 확인이 끝난 조합: 평지면 올림(자리 없으면 대기), 한 점만 튀면 '봉우리'로 남김."""
+    combos = body["combos"]
+    b = _sum(base, keys)
+    for k, c in list(combos.items()):
+        if c.get("st") != "nb":
+            continue
+        nbs = c.get("nbs") or []
+        done = [combos[x] for x in nbs if x in combos]
+        pending = [x for x in nbs if x not in combos]
+        if pending and any(canon(market, q["ov"])[0] in pending for q in body.get("queue", [])):
+            continue                                   # 아직 확인 중
+        sums = [x.get("sum") for x in done if x.get("sum") is not None]
+        if len(sums) < min(NB_MIN, len(nbs)):
+            c["st"] = "done"
+            continue
+        share = sum(1 for v in sums if v >= b) / len(sums) if sums else 0.0
+        med = statistics.median(sums) if sums else -1.0
+        c["nb_share"], c["nb_med"] = share, med - b
+        if share >= NB_SHARE and med >= b:
+            if len(body.get("promoted", {})) < MAX_PROMOTED:
+                _promote(market, body, k, keys)
+            else:
+                c["st"] = "wait"
+                _event(body, f"'{c.get('label')}' 통과했지만 올릴 자리가 없어 대기 (최대 {MAX_PROMOTED}개)")
+        else:
+            c["st"] = "spike"
+            _event(body, f"'{c.get('label')}' 이웃 조합 중 기본 이상 {share:.0%} · 한 점만 좋은 값이라 올리지 않음")

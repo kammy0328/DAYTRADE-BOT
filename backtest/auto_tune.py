@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date
+import math
+import random
+from datetime import date, datetime, timedelta
 
 from backtest.walkforward import candidates, make_settings, write_active
 from config.settings import DATA_DIR
@@ -34,7 +36,11 @@ CONF_MIN = 0.80
 CONF_MIN_DAYS = 8          # 기본과 결과가 다른 날이 이보다 적으면 판단하지 않는다
 RECENT_DAYS = 10       # 기간 조정: 전체(최대 60일)·앞뒤 절반에 더해 최근 10거래일에서도 기본보다 못하지 않아야 교체
 BROKEN = -0.03         # 기본 전략이 이 이하 + 모든 후보 손실 → 관망
-KEEP_DAYS = 40
+# 12-09: 40 이라 비교 기간이 60일까지 늘지 못하고 40일에서 멈췄다 (오래된 날을 지움) → 60일 + 여유
+KEEP_DAYS = LOOKBACK + 2
+# 여러 후보 중 1등이 기본보다 나은 게 '후보를 많이 겨뤄서 생긴 운'일 확률 (한센 SPA, 후보 수 보정).
+# 이보다 크면 교체하지 않는다. 12-09 표: 국내 1등 8% (교체 유지), 미국 1등 27% (기본으로)
+SPA_MAX = 0.20
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
 # v2: 1.1.17~1.1.20 은 리플레이 엔진이 '정지' 상태로 시작해 거래 0회로 기록됨 → 다시 계산
 
@@ -58,14 +64,14 @@ LABELS = {
     "b2s_trail_wide": "거래량 2배 + 단계별 청산 · 트레일 넓게",
     "b2s_tp2r": "거래량 2배 + 단계별 청산 · 1차 목표 2R",
     "b2s_runner": "거래량 2배 + 단계별 청산 · 1차 30%만 팔고 길게",
-    "b2s_am": "거래량 2배 + 단계별 청산 · 오전만",
+    "b2s_am_w": "거래량 2배 + 단계별 청산 · 오전만",
     "b2s_pos3": "거래량 2배 + 단계별 청산 · 3종목까지",
     "b2s_both": "거래량 2배 + 단계별 청산 · 돌파 + VWAP 회복",
     "b2s_reclaim": "거래량 2배 + 단계별 청산 · VWAP 회복만",
     "b2s_lb10": "거래량 2배 + 단계별 청산 · 10봉 고점 돌파",
     "b2s_lb3": "거래량 2배 + 단계별 청산 · 3봉 고점 돌파",
-    "b2s_ext2": "거래량 2배 + 단계별 청산 · VWAP +2% 까지만",
-    "b2s_pm": "거래량 2배 + 단계별 청산 · 오후만",
+    "b2s_ext2": "거래량 2배 + 단계별 청산 · VWAP 이격 +2% 까지",
+    "b2s_pm_w": "거래량 2배 + 단계별 청산 · 오후만",
     "inv_vwap": "기본 · 인버스는 VWAP 근처로 눌릴 때만",
     "rvol2_staged_inv_vwap": "거래량 2배 + 단계별 청산 · 인버스는 눌릴 때만",
     "inv_off": "기본 · 하락장 인버스 안 씀",
@@ -234,7 +240,60 @@ def label(name: str | None) -> str:
             lb = ai_candidates.labels(m).get(name)
             if lb:
                 return lb
+    if name.startswith("ex_"):
+        from backtest import explore
+        for m in ("KR", "US"):
+            lb = explore.labels(m).get(name)
+            if lb:
+                return lb
     return name
+
+
+def spa_pvalue(mat: dict, keys: list[str], base_key: str = DEFAULT, B: int = 1000, block: int = 3,
+               seed: int = 7) -> float:
+    """한센(2005) SPA 일관 p값: '후보 여럿 중 1등이 기본보다 낫다'가 후보를 많이 겨뤄서 생긴 운일 확률.
+    날짜를 3일 덩어리로 다시 뽑아(정지 부트스트랩) 후보마다 기본 대비 평균을 표준화하고, 1등의 값이 '아무 후보도
+    기본보다 낫지 않은 세상'에서 얼마나 흔한지 센다. 많이 진 후보는 보정에서 빼 후보를 늘려도 과하게 엄해지지 않는다."""
+    base = mat.get(base_key, {})
+    n = len(keys)
+    if n < 5 or any(d not in base for d in keys):
+        return 1.0
+    ks = [k for k, row in mat.items() if k != base_key and all(d in row for d in keys)]
+    if not ks:
+        return 1.0
+    diffs = [[mat[k][d] - base[d] for d in keys] for k in ks]
+    means = [sum(v) / n for v in diffs]
+    rng = random.Random(seed)
+    q = 1.0 / max(1, block)
+    boots = []
+    for _ in range(B):
+        cnt = [0] * n
+        i = rng.randrange(n)
+        for _j in range(n):
+            cnt[i] += 1
+            i = rng.randrange(n) if rng.random() < q else (i + 1) % n
+        boots.append(cnt)
+    sq = math.sqrt(n)
+    lim = math.sqrt(2 * math.log(max(math.log(n), 1.0001)))
+    stats, center = [], []
+    for v, mu in zip(diffs, means):
+        bm = [sum(c * x for c, x in zip(cnt, v) if c) / n for cnt in boots]
+        avg = sum(bm) / B
+        om = max(1e-12, math.sqrt(sum((m - avg) ** 2 for m in bm) / B * n))
+        stats.append((bm, om))
+        center.append(mu if mu >= -om / sq * lim else 0.0)
+    t_obs = max(0.0, max(sq * mu / om for mu, (_bm, om) in zip(means, stats)))
+    if t_obs <= 0:
+        return 1.0
+    hit = 0
+    for b in range(B):
+        tb = max(0.0, max(sq * (bm[b] - c) / om for (bm, om), c in zip(stats, center)))
+        if tb >= t_obs:
+            hit += 1
+    return hit / B
+
+
+_PENDING: set[str] = set()    # 자동 판단(본 계산)이 계산 잠금을 기다리는 시장 → 조합 탐색은 바로 양보한다
 
 
 class AutoTuner:
@@ -269,9 +328,22 @@ class AutoTuner:
         mat = {k: {d: v for d, v in row.items() if d in keep} for k, row in mat.items()}
         detail = {k: {d: v for d, v in row.items() if d in keep} for k, row in detail.items()}
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # settled: 장이 끝난 날만 계산하는 버전이 쓴 표 (예전 표는 마지막 날을 한 번 다시 계산)
         self.path.write_text(json.dumps({"market": self.market, "v": MATRIX_VERSION, "penalty": penalty if penalty is not None
-                                         else body.get("penalty", 0), "matrix": mat, "detail": detail},
+                                         else body.get("penalty", 0), "settled": True, "matrix": mat, "detail": detail},
                                         ensure_ascii=False), encoding="utf-8")
+
+    def session_done(self) -> bool:
+        """오늘(시장 현지) 장이 끝났나: 마감 10분 뒤부터. 끝나기 전에는 오늘을 계산하지 않는다.
+        12-09: 08:47 에 이어서 계산하던 것이 장중 09:06 에 '오늘'을 0건으로 계산해 그대로 굳었다
+        (이미 계산한 날은 다시 안 돌리므로 오늘 실제 결과가 영영 안 들어감)."""
+        tz = self.s.profile.tz
+        now = datetime.now(tz)
+        try:
+            close = self.s.t("market_close")
+        except Exception:  # noqa: BLE001
+            return True
+        return now >= datetime.combine(now.date(), close, tzinfo=tz) + timedelta(minutes=10)
 
     # ------------------------------------------------------------------ 체결 보정
     @property
@@ -333,30 +405,57 @@ class AutoTuner:
         return rep
 
     # ------------------------------------------------------------------ 실행
-    async def _dataset(self, n_days: int):
+    async def _dataset(self, n_days: int, include_today: bool = True):
         if self._build is not None:
             return await self._build(n_days)
         from backtest.toss_dataset import build_from_toss
         if self.lane:     # 동전주: 그날 전일 종가가 가격대 안이고 거래대금이 기준 이상인 종목 중 상위
             sc = self.s.scanner
             return await build_from_toss(self.s, self.market, n_days, top_n=80, progress=lambda *_: None, cli=self.cli,
-                                         include_today=True, band=(sc.min_price, sc.max_price or 1e18),
+                                         include_today=include_today, band=(sc.min_price, sc.max_price or 1e18),
                                          min_amount=sc.min_trading_amount * 0.5)
         return await build_from_toss(self.s, self.market, n_days, progress=lambda *_: None,
-                                     cli=self.cli, include_today=True)
+                                     cli=self.cli, include_today=include_today)
 
     async def run(self) -> dict:
         self.running = True
         lock = heavy_lock()
         got = False
         try:
+            from backtest.market_replay import cleanup_temp
+            await asyncio.to_thread(cleanup_temp)       # 예전 버전이 남긴 리플레이 임시 폴더
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             body = self._read()
             pen = self.penalty_ticks()
             mat, detail = body.get("matrix", {}), body.get("detail", {})
             if body and (body.get("penalty", 0) != pen or body.get("v") != MATRIX_VERSION):
                 mat, detail = {}, {}     # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산
+            done = self.session_done()
+            drop = set() if done else {datetime.now(self.s.profile.tz).date().isoformat()}
+            if mat and not body.get("settled"):
+                # 예전 버전이 장 마감 전에 계산했을 수 있는 마지막 날을 한 번 다시 계산 (12-09 국내 09:06 의 0건)
+                last = max((d for row in mat.values() for d in row), default=None)
+                if last:
+                    drop.add(last)
+            hit = False
+            for row in list(mat.values()) + list(detail.values()):
+                for d in drop:
+                    hit = row.pop(d, None) is not None or hit
+            if hit:
+                self.save(mat, detail, pen)        # 지운 칸은 바로 저장 (계산할 게 없어도 장중 칸이 남지 않게)
             cands = candidates(self.market, self.lane)
             cands = self._ordered(cands)
+            if not self.lane:
+                try:                    # 조합 탐색에서 올린 조합: 탐색 때 계산한 줄을 옮겨 다시 돌리지 않는다
+                    from backtest import explore
+                    for k, (row, tr) in explore.rows(self.market, pen, MATRIX_VERSION).items():
+                        if k in cands and k not in mat and row:
+                            mat[k] = dict(row)
+                            detail[k] = {d: {"trades": tr.get(d, 0), "slip": None} for d in row}
+                except Exception:  # noqa: BLE001 — 탐색 기록 문제로 자동 판단이 멈추면 안 됨
+                    log.warning("조합 탐색 줄 옮기기 실패", exc_info=True)
             have = sorted({d for row in mat.values() for d in row})
             window = have[-min(LOOKBACK, max(len(have), MIN_DAYS)):]
             # 새로 넣은 후보가 지난 날짜 기록이 없으면 그 기간을 다시 받아 같은 날들로 비교한다
@@ -367,10 +466,14 @@ class AutoTuner:
                 await asyncio.sleep(30)
             if lock.locked():                     # 12-09: 미국·국내·동전주 계산 3개가 한꺼번에 돌아 PC 가 1분 멈춤 → 하나씩
                 self.status = "다른 전략 계산이 끝나면 이어서 합니다 (PC 부담을 줄이려고 하나씩)"
-            await lock.acquire()
+            _PENDING.add(self.key)
+            try:
+                await lock.acquire()
+            finally:
+                _PENDING.discard(self.key)
             got = True
             self.status = f"최근 {n}거래일 시세 받는 중"
-            ds = await self._dataset(n)
+            ds = await self._dataset(n, include_today=done)
             days: list[date] = ds.days()
             for i, (name, ov) in enumerate(cands.items()):
                 row = mat.setdefault(name, {})
@@ -488,18 +591,33 @@ class AutoTuner:
 
             def rsum(k: str) -> float:
                 return sum(mat.get(k, {}).get(d, 0.0) for d in recent)
+            from backtest import explore
+            fwd = {k: explore.forward(self.market, k, mat, keys) for k in sums if k.startswith("ex_")}
             rivals = {k: v for k, v in sums.items() if k != DEFAULT and v > 0 and v >= base + SWITCH_MARGIN
                       and halves(k)[0] >= b1 and halves(k)[1] >= b2
                       and rsum(k) >= rsum(DEFAULT) - 1e-12               # 12-09: 최근 10거래일에도 기본보다 못하지 않을 것
-                      and all(d in mat.get(k, {}) for d in keys)}        # 같은 날들로 계산된 후보끼리만 비교
+                      and all(d in mat.get(k, {}) for d in keys)        # 같은 날들로 계산된 후보끼리만 비교
+                      and (k not in fwd or fwd[k]["ok"])}               # 조합 탐색에서 찾은 것은 올린 뒤 새 날짜에서도 확인
             conf = {k: self.confidence(mat, k, keys) for k in rivals}
             weak = {k for k, (c, nd) in conf.items() if c < CONF_MIN or nd < CONF_MIN_DAYS}
             strong = {k: v for k, v in rivals.items() if k not in weak}
             best = max(strong, key=strong.get) if strong else None
+            spa = spa_pvalue(mat, keys) if best else 1.0
+            n_c = sum(1 for k, row in mat.items() if k != DEFAULT and all(d in row for d in keys))
+            if best and spa > SPA_MAX:
+                why = (f"최근 {len(keys)}일 {label(best)} {strong[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% 이지만, "
+                       f"후보 {n_c}개를 겨룬 운을 빼면 우연일 확률 {spa * 100:.0f}% (기준 {SPA_MAX * 100:.0f}%) → 기본 유지")
+                best = None
+                spa_blocked = True
+            else:
+                spa_blocked = False
             if best:
                 pick = best
                 why = (f"최근 {len(keys)}일 {label(best)} {strong[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% "
-                       f"(차이 {SWITCH_MARGIN * 100:.0f}%p 이상, 앞·뒤 절반 모두 우세, 신뢰도 {conf[best][0] * 100:.0f}%) → 교체")
+                       f"(차이 {SWITCH_MARGIN * 100:.0f}%p 이상, 앞·뒤 절반 모두 우세, 신뢰도 {conf[best][0] * 100:.0f}%, "
+                       f"후보 {n_c}개 운 보정 우연 확률 {spa * 100:.0f}%) → 교체")
+            elif spa_blocked:
+                pass                                   # 이유(why)는 위에서: 후보 수 운 보정 때문에 기본 유지
             elif rivals:
                 k = max(rivals, key=rivals.get)
                 c, nd = conf[k]
@@ -521,6 +639,12 @@ class AutoTuner:
         write_active(self.market, pick, sums.get(pick, 0.0) if pick else 0.0, len(keys), "next")
         self.last_result = {"pick": pick, "label": label(pick), "trade": pick is not None, "days": len(keys),
                             "ranking": ranking, "why": why}
+        if len(keys) >= MIN_DAYS:
+            try:
+                from backtest import explore
+                explore.maintain(self.market, mat, keys)       # 올린 조합: 새 날짜 성적으로 유지·내림
+            except Exception:  # noqa: BLE001 — 탐색 기록 문제로 자동 판단이 멈추면 안 됨
+                log.warning("조합 탐색 기록 정리 실패", exc_info=True)
         self.status = f"다음 거래일: {label(pick)} · {why}"
         log.info("%s 자동 판단: %s", self.market, self.status)
         return self.last_result

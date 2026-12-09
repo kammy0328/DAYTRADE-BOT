@@ -174,6 +174,7 @@ class UIServer:
         self.cand: dict = {}         # 시장 → 후보 전략 페이퍼 엔진 (화면 키는 "KR_C")
         self.assets = None           # 전체 자산 기록 (Runner 가 설정)
         self.on_review = None        # async (force) -> dict: 주간 AI 진단 지금 실행 (Runner 가 설정)
+        self.on_explore = None       # async (body) -> dict: 조합 탐색 켜기/끄기 (Runner 가 설정)
         self.on_ask = None           # async (body) -> dict: 봇에게 묻기 (Claude)
         self.extras = None           # 전체 탭에 붙일 것 (전체 자산·페이퍼 vs 실거래·양도차익): Runner 가 설정
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
@@ -205,6 +206,7 @@ class UIServer:
         self.app.router.add_post("/api/market_mode", self.market_mode)
         self.app.router.add_get("/api/trade", self.trade_api)
         self.app.router.add_post("/api/review", self.review_api)
+        self.app.router.add_post("/api/explore", self.explore_api)
         self.app.router.add_post("/api/ask", self.ask_api)
         self.app.router.add_get("/api/lane", self.lane_api)
         self.app.router.add_post("/api/lane", self.lane_api)
@@ -372,6 +374,18 @@ class UIServer:
         if self.on_review is None:
             return web.json_response({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
         return web.Response(text=_dumps(await self.on_review(True)), content_type="application/json")
+
+    async def explore_api(self, req: web.Request) -> web.Response:
+        """조합 탐색 켜기/끄기."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        if getattr(self, "on_explore", None) is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
+        try:
+            body = await req.json()
+        except ValueError:
+            body = {}
+        return web.Response(text=_dumps(await self.on_explore(body)), content_type="application/json")
 
     async def lane_api(self, req: web.Request) -> web.Response:
         """코인 현물·선물 탭: 보기(GET k=spot|fut) · 다시 계산 · 운용 몫(POST)."""

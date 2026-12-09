@@ -240,7 +240,8 @@
       if (s.auto.tuning) {
         const st = s.auto.status || "";
         const m = st.match(/(\d+)\/(\d+)/);
-        prog = m ? ` · 다음 전략 계산 ${m[1]}/${m[2]}` : st.includes("시세") ? " · 다음 전략용 시세 받는 중" : " · 다음 전략 계산 중";
+        prog = s.auto.exploring ? (m ? ` · 조합 탐색 ${m[1]}/${m[2]}` : " · 조합 탐색 준비 중")
+          : m ? ` · 다음 전략 계산 ${m[1]}/${m[2]}` : st.includes("시세") ? " · 다음 전략용 시세 받는 중" : " · 다음 전략 계산 중";
       }
       au.textContent = (s.auto.trade ? `전략: ${s.auto.label}` : "전략: 오늘은 관망") + prog;
       const dc = s.auto.doctor;
@@ -2462,6 +2463,46 @@
         + (r.candidates || []).map((c) => `<div class="rv-c">시험할 후보 <b>${escapeHtml(c.name)}</b> · ${escapeHtml(c.why || "")}<br><code>${escapeHtml(JSON.stringify(c.overrides))}</code></div>`).join("")
         + ((r.watch || []).length ? `<ul>${r.watch.map((x) => `<li>다음 주: ${escapeHtml(x)}</li>`).join("")}</ul>` : "") + "</div>").join("");
   }
+  // 조합 탐색: 시험한 수 · 통과 · 앞으로 검증 · 감도(값 하나만 바꿨을 때)
+  const XP_ST = { nb: "이웃 확인 중", wait: "자리 대기", promoted: "앞으로 검증 중", spike: "한 점만 좋음", fwdfail: "새 날짜에서 실패",
+    done: "교체 조건 미달", nbdone: "이웃 조합" };
+  const ppx = (v) => (v == null ? "-" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}%p`);
+  function renderExplore(v) {
+    v = v || {};
+    const on = v.on !== false;
+    $("#xpToggle").textContent = on ? "끄기" : "켜기";
+    $("#xpToggle").dataset.on = on ? "1" : "0";
+    $("#xpMeta").textContent = on ? "장이 끝난 뒤 PC 가 쉬는 동안 조합을 하나씩 리플레이 · 찾은 조합도 새 날짜 5일을 더 이겨야 씁니다"
+      : "꺼져 있습니다 (자동 판단은 그대로)";
+    const key = JSON.stringify(v);
+    if ($("#xpBody").dataset.k === key) return;
+    $("#xpBody").dataset.k = key;
+    const ms = Object.entries(v.markets || {});
+    if (!ms.length) { $("#xpBody").innerHTML = '<p class="empty">장이 끝나면 시작합니다.</p>'; return; }
+    $("#xpBody").innerHTML = ms.map(([m, x]) => {
+      const head = `<div class="xp-sum">시험 <b>${x.n || 0}</b>개 (오늘 ${x.today || 0}) · 최근 10일에서 걸러짐 ${x.rejected10 || 0} · 전체 기간 ${x.full || 0} · 교체 조건 통과 <b>${x.passed || 0}</b></div>`;
+      const prom = (x.promoted || []).map((p) => `<li class="${p.ok ? "ok" : ""}">${p.ok ? "✓ " : ""}<b>${escapeHtml(p.label)}</b> · 올린 뒤 ${p.fwd_n}/${p.need}거래일 `
+        + `<span class="${cls(p.fwd_sum - p.fwd_base)}">${pct(p.fwd_sum)}</span> vs 기본 ${pct(p.fwd_base)}</li>`).join("");
+      const top = (x.top || []).map((t) => `<li><b>${escapeHtml(t.label)}</b> · 기본 대비 <span class="${cls(t.gap)}">${ppx(t.gap)}</span>`
+        + ` <small>${XP_ST[t.st] || ""}</small></li>`).join("");
+      const sens = (x.sens || []).slice(0, 5).map((t) => `<li>${escapeHtml(t.label)} <span class="${cls(t.d10)}">${ppx(t.d10)}</span></li>`).join("");
+      const ev = (x.events || []).slice(0, 3).map((e) => `<li>${escapeHtml(e.text)}</li>`).join("");
+      return `<div class="rv-m"><h3>${mkLabel(m)}</h3>${head}`
+        + (prom ? `<p class="xp-h">앞으로 검증 (새 날짜에서 기본 이상이어야 고름)</p><ul>${prom}</ul>` : "")
+        + (top ? `<p class="xp-h">기본보다 나은 조합 (전체 기간)</p><ul>${top}</ul>` : "")
+        + (sens ? `<p class="xp-h">값 하나만 바꿨을 때 (지금 전략 대비 · 최근 10거래일)</p><ul>${sens}</ul>` : "")
+        + (ev ? `<p class="xp-h">최근 일</p><ul>${ev}</ul>` : "")
+        + `<p class="muted">${escapeHtml(x.status || "")}</p></div>`;
+    }).join("");
+  }
+  $("#xpToggle").addEventListener("click", async () => {
+    const on = $("#xpToggle").dataset.on !== "1";
+    $("#xpToggle").disabled = true;
+    await fetch(`/api/explore?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) })
+      .then((x) => x.json()).catch(() => null);
+    $("#xpToggle").disabled = false;
+    renderExplore({ ...((D.data || {}).explore || {}), on });
+  });
   let rvArm = null;
   $("#rvRun").addEventListener("click", async () => {
     if (!rvArm) { rvArm = setTimeout(() => { rvArm = null; renderReview((D.data || {}).review); }, 5000); renderReview((D.data || {}).review); return; }
@@ -2710,6 +2751,7 @@
     renderCompare(d.compare);
     renderCand(d.cand);
     renderReview(d.review);
+    renderExplore(d.explore);
     renderStops(d.stops);
     renderMissed(d.missed);
     renderToday(d.today);

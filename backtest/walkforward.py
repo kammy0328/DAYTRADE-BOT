@@ -80,7 +80,7 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
              else {"mom_classic_exit": {"risk.exit_mode": "classic", "risk.min_stop_atr": 0.0},
                    # 미국 19거래일: 11:30 이후 진입을 빼면 +2.16% → +2.31%, 거래 25 → 14회, 승률 64 → 86% (국내는 오히려 나쁨)
                    "mom_morning": {"strategy.entry_window_end": "11:30"}})
-    from backtest import ai_candidates, missed_candidates
+    from backtest import ai_candidates, explore, missed_candidates
     return {**_BASE_CANDIDATES, **extra,
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning},
             # 경제 일정 규칙(수량 절반·FOMC 전 정리)을 끈 기본 전략: 일정 있는 날만 결과가 달라져 규칙 검증용
@@ -103,15 +103,16 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             "b2s_trail_wide": {**_B2S, "risk.trailing_min_drop_pct": 0.012, "risk.trailing_atr_multiplier": 2.0},
             "b2s_tp2r": {**_B2S, "risk.first_tp_r": 2.0},                       # 1차 목표를 손절폭의 2배로
             "b2s_runner": {**_B2S, "risk.first_tp_sell_ratio": 0.3},           # 1차 목표에서 30% 만 팔고 나머지는 추세
-            "b2s_am": {**_B2S, "strategy.trading_windows": [["09:05", "11:30"]] if market == "KR" else [["09:35", "12:00"]]},
+            # 12-09: 예전 'b2s_am'·'b2s_pm' 은 시간대 설정이 눌림 재돌파에서만 먹어 지금 1등과 똑같이 계산됐다 → 이름을 바꿔 다시 계산
+            "b2s_am_w": {**_B2S, "strategy.trading_windows": [["09:05", "11:30"]] if market == "KR" else [["09:35", "12:00"]]},
             "b2s_pos3": {**_B2S, "risk.max_positions": 3, "risk.max_weight": 0.3},
             # 12-09 '아직 안 해 본 매매법': 코드에는 있지만 겨뤄 본 적 없는 방식들 (모두 지금 1등 위에)
             "b2s_both": {**_B2S, "strategy.mode": "both"},                     # 고점 돌파 + VWAP 회복 매수 둘 다
             "b2s_reclaim": {**_B2S, "strategy.mode": "vwap_reclaim"},           # VWAP 아래로 눌렸다 다시 올라설 때만
             "b2s_lb10": {**_B2S, "strategy.breakout_lookback": 10},            # 직전 10봉 고점 돌파 (지금 5봉)
             "b2s_lb3": {**_B2S, "strategy.breakout_lookback": 3},              # 직전 3봉 고점 돌파
-            "b2s_ext2": {**_B2S, "strategy.max_vwap_extension": 0.02},         # VWAP +2% 넘으면 안 삼 (지금 +3%)
-            "b2s_pm": {**_B2S, "strategy.trading_windows": [["13:00", "15:00"]] if market == "KR" else [["13:00", "15:30"]]},
+            "b2s_ext2": {**_B2S, "strategy.max_vwap_extension": 0.02},         # VWAP 이격 +2% 까지 (국내 지금 +1.5%, 미국 +3%)
+            "b2s_pm_w": {**_B2S, "strategy.trading_windows": [["13:00", "15:00"]] if market == "KR" else [["13:00", "15:30"]]},
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
             "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%
@@ -119,7 +120,8 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             "loss15": {"risk.daily_loss_limit": 0.015},                        # 하루 손실 한도 -2.5% → -1.5%
             "rvol2_staged_lock3": {"scanner.min_rvol": 2.0, "risk.exit_mode": "staged", "regime.min_lock_s": 180},
             **missed_candidates.active(market),          # 막힌 신호가 자꾸 올랐던 조건만 한 단계 낮춘 후보
-            **ai_candidates.active(market)}            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
+            **ai_candidates.active(market),            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
+            **explore.active(market)}                  # 조합 탐색에서 올린 조합 (최대 3개, 앞으로 검증을 통과해야 고름)
 
 
 def make_settings(market: str, overrides: dict, base: Settings | None = None, lane: str = "") -> Settings:

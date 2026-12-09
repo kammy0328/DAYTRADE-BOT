@@ -418,6 +418,7 @@ class Runner:
         self.ui.on_market_mode = self.set_market_mode
         self.ui.on_paper = self.set_paper
         self.ui.on_review = self.run_review
+        self.ui.on_explore = self.handle_explore
         self.ui.on_ask = self.handle_ask
         self.paper_engines: dict[str, Engine] = {}
         self.cand_engines: dict[str, Engine] = {}     # 후보 전략 페이퍼 (자동 판단 표의 2등을 실시간으로)
@@ -763,6 +764,12 @@ class Runner:
             except (OSError, ValueError):
                 pass
         out["review"] = self._review_view()
+        try:
+            from backtest import explore
+            out["explore"] = {"on": bool(getattr(self.settings, "explore", True)),
+                              "markets": {m: explore.view(m) for m in (getattr(self, "engines", {}) or {})}}
+        except Exception:  # noqa: BLE001
+            logging.getLogger("main").debug("explore view", exc_info=True)
         out["slip"] = {}
         for m in (getattr(self, "engines", {}) or {}):
             try:
@@ -943,6 +950,20 @@ class Runner:
                 f"{k} {v.get('error', '')}" for k, v in res.items()), **self._review_view()}
         finally:
             self._review_running = False
+
+    async def handle_explore(self, body: dict) -> dict:
+        """조합 탐색 켜기/끄기 (설정 파일에 저장, 바로 적용. 끄면 하던 조합까지만 하고 멈춤)."""
+        on = bool(body.get("on"))
+        try:
+            set_env_value(ENV_PATH, "EXPLORE", "1" if on else "0")
+        except OSError as e:
+            return {"ok": False, "msg": f"저장 실패: {e}"}
+        for st in [self.settings, *getattr(self, "settings_by_market", {}).values()]:
+            st.explore = on
+        for e in (getattr(self, "engines", {}) or {}).values():
+            e.s.explore = on
+        self._extras_cache = None
+        return {"ok": True, "on": on}
 
     async def _review_tick(self) -> None:
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz

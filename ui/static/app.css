@@ -1178,6 +1178,10 @@ input, textarea, select, [contenteditable="true"] { -webkit-user-select: text; u
 .rv-m p { margin: 0 0 8px; font-size: 13px; line-height: 1.55; }
 .rv-m ul { margin: 0 0 8px; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); line-height: 1.55; }
 .rv-m .rv-c { font-size: 12.5px; padding: 6px 8px; border-radius: 8px; background: var(--raise-2); margin-bottom: 4px; }
+.xp .xp-sum { font-size: 12.5px; color: var(--ink-2); margin: 0 0 8px; line-height: 1.55; }
+.xp .xp-h { font-size: 12px; color: var(--ink-3, var(--ink-2)); margin: 6px 0 2px; }
+.xp li.ok b { color: var(--ink); }
+.xp li small { color: var(--ink-2); }
 .rv-m .rv-c code { font-size: 11.5px; color: var(--ink-3); }
 .dash-ins { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
 .dash-ins > .panel { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 0; }

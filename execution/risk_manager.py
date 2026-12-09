@@ -329,6 +329,11 @@ class RiskManager:
             return None
         if p.symbol in self.hold_symbols:
             return self._evaluate_hold(p, price, sec_type, atr, now)
+        mh = int(getattr(r, "max_hold_min", 0) or 0)
+        if mh > 0 and p.entry_time is not None and (now - p.entry_time).total_seconds() >= mh * 60:
+            p.last_price = price               # 최대 보유 시간 (조합 탐색 후보): 오래 끌면 손익과 상관없이 정리
+            return ExitSignal(p.symbol, ExitReason.TIME_CUT, p.qty,
+                              f"최대 보유 {mh}분 경과 ({p.pnl_pct(price) * 100:+.2f}%)")
         if r.exit_mode == "staged":
             p.last_price = price
             if price > p.peak_price:

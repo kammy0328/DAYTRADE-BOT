@@ -227,6 +227,7 @@ class Engine:
             from backtest.auto_tune import AutoTuner
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
+        self._exploring = False               # 조합 탐색 중 (_tune_task 를 같이 써서 장 시작 때 함께 멈춤)
         self._snap_task: asyncio.Future | None = None
         self._intel_task: asyncio.Future | None = None
         self.intel = None                     # 재료(뉴스·공시) + Claude 판단: 화면에서 쓰는 실제 앱 엔진만
@@ -473,8 +474,61 @@ class Engine:
             if not self.pf.positions and not self._is_market_hours():
                 self.reload_profile()
             await self._guard_async("AI 전략 후보", lambda: self._ai_propose(res))
+            if self._explore_ready():
+                await self._explore_run()           # 이어서 조합 탐색 (본 계산·AI 후보 검증이 기다리면 바로 양보)
 
         self._tune_task = asyncio.create_task(go())
+
+    # ------------------------------------------------------------------ 조합 탐색 (backtest/explore.py)
+    def _explore_ready(self) -> bool:
+        """조합 탐색을 시작해도 되나: 실제 앱의 단타 엔진, 장 밖(다른 시장도), 기다리는 본 계산 없음."""
+        if (self.tuner is None or self.shadow or self.mode not in ("paper", "live") or self._stopping
+                or not getattr(self.s, "explore", True)):
+            return False
+        return not self._explore_stop()
+
+    def _explore_stop(self) -> bool:
+        """탐색을 멈춰야 하나 (리플레이 스레드가 하루 계산할 때마다 부른다 · 읽기만 함)."""
+        if self._stopping or not getattr(self.s, "explore", True):
+            return True
+        if self._is_busy() or self._is_market_hours() or self.phase not in (Phase.CLOSED, Phase.AFTER):
+            return True
+        if self.others_busy() or self._tune_wait:
+            return True
+        if self.phase == Phase.AFTER and self._tuned_day != self.day.isoformat():
+            return True                              # 오늘 장 마감 뒤 본 계산이 먼저
+        try:
+            return self._active_stale()              # 다음 거래일 전략을 다시 정해야 하면 그게 먼저
+        except Exception:  # noqa: BLE001
+            return True
+
+    async def _explore_run(self) -> None:
+        from backtest import explore
+        prev = self.tuner.status
+        before = {e.get("t"): e.get("text") for e in explore.load(self.market).get("events", [])}
+        self._exploring = True
+        try:
+            msg = await explore.session(self.tuner, self._explore_stop)
+            if msg:
+                self.log("info", msg, "auto")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — 탐색이 실패해도 매매·자동 판단은 그대로
+            self.log("warn", f"조합 탐색 실패: {e!r} (다음에 다시 합니다)", "auto")
+        finally:
+            self._exploring = False
+            if self.tuner is not None:
+                self.tuner.status = prev
+        for ev in explore.load(self.market).get("events", []):
+            t = ev.get("text", "")
+            if ev.get("t") in before or not any(w in t for w in ("올림:", "앞으로 검증 통과", "내림:")):
+                continue
+            self.notifier.fire("EXPLORE", f"[{self.prof.label}] 조합 탐색: {t}", throttle_s=0)
+
+    def _start_explore(self) -> None:
+        if self._tune_task is not None and not self._tune_task.done():
+            return
+        self._tune_task = asyncio.create_task(self._explore_run())
 
     async def _ai_propose(self, res: dict) -> None:
         """자동 판단이 끝난 뒤 하루 한 번 Claude 에 새 전략 후보를 받는다. 받은 후보는 다음 계산에서 똑같이 리플레이로 검증된다."""
@@ -558,7 +612,9 @@ class Engine:
                 return True        # 예: 1.1.43 의 국내 지수 수정처럼 비교 방식이 바뀐 뒤에는 다음 장 전에 다시 계산
         except (OSError, ValueError):
             return True
-        return (datetime.now(gen.tzinfo) - gen).total_seconds() > 20 * 3600
+        if gen.tzinfo is None:                 # write_active 는 PC 현지 시각(시간대 없이)으로 적는다
+            gen = gen.replace(tzinfo=datetime.now().astimezone().tzinfo)
+        return (self.clock.now() - gen).total_seconds() > 20 * 3600   # 엔진 시계 (실전은 실제 시각)
 
     async def stop(self) -> None:
         self.journal.close()
@@ -877,7 +933,7 @@ class Engine:
                 asyncio.ensure_future(self._exit(sig.symbol, sig.qty, sig.reason, sig.note))
         elif self._tick_strategy and self.phase == Phase.TRADING and t.symbol in self.scanner.watch:
             ser = self.candles.series.get(t.symbol)
-            if ser is not None and ser.seeded and not self._past_entry_window():
+            if ser is not None and ser.seeded and not self._past_entry_window() and not self._outside_windows():
                 es = self.strategy.on_tick(t.symbol, t.price, ser, self.clock.now())
                 if es is not None:
                     asyncio.ensure_future(self._try_entry(es))
@@ -954,9 +1010,15 @@ class Engine:
             if ser is not None and ser.ema9 and bar.close < ser.ema9:
                 pos.exiting = True
                 asyncio.ensure_future(self._exit(symbol, pos.qty, ExitReason.TRAILING_STOP, "1분봉 종가 EMA9 이탈"))
+        if (pos is not None and getattr(self.s.risk, "exit_below_vwap", False) and not pos.exiting
+                and symbol not in self.risk.hold_symbols):
+            ser = self.candles.series.get(symbol)
+            if ser is not None and ser.vwap and bar.close < ser.vwap:      # 추세가 깨짐 (조합 탐색 후보 'VWAP 이탈 청산')
+                pos.exiting = True
+                asyncio.ensure_future(self._exit(symbol, pos.qty, ExitReason.TRAILING_STOP, "1분봉 종가 VWAP 이탈"))
         if self.phase != Phase.TRADING or symbol not in self.scanner.watch:
             return
-        if self._past_entry_window():
+        if self._past_entry_window() or self._outside_windows():
             return
         ser = self.candles.series.get(symbol)
         if not ser or not ser.seeded:
@@ -1484,6 +1546,15 @@ class Engine:
         now = self.clock.now().astimezone(self.tz)
         return now.hour * 60 + now.minute >= h * 60 + m
 
+    def _outside_windows(self) -> bool:
+        """매수 시간대(trading_windows) 밖인가. 12-09 전에는 눌림 재돌파 전략 안에서만 봐서, 돌파 전략에 '오전만'을 줘도
+        종일 샀다 (후보 '오전만·오후만'이 지금 1등과 똑같이 계산됨). 눌림 재돌파는 패턴을 계속 쫓아야 해서 전략 안에서 본다."""
+        w = self.s.strategy.trading_windows
+        if not w or self.s.strategy.name == "pullback":
+            return False
+        from strategy.pullback import in_windows
+        return not in_windows(self.clock.now().astimezone(self.tz), w)
+
     async def _try_entry(self, sig: EntrySignal) -> None:
         sym = sig.symbol
         now = self.clock.now()
@@ -1751,6 +1822,8 @@ class Engine:
             if (self._tune_wait or self._active_stale()) and not self.others_busy():
                 why, self._tune_wait = self._tune_wait or "시작", ""
                 self._maybe_start_tune(why)
+            elif self._explore_ready():
+                self._start_explore()                  # 할 계산이 없으면 조합 탐색 (10분마다 확인, 하루 몫까지)
         # 장 마감 뒤 자동 판단 (하루 한 번)
         if self.phase == Phase.AFTER and self.tuner is not None and self._tuned_day != self.day.isoformat():
             if self._tuned_after_close():
@@ -2815,6 +2888,7 @@ class Engine:
             "time_cut_min": self.s.risk.time_cut_min,
             "auto": {"label": self.auto_label(), "trade": self.s.wf_trade,
                      "tuning": bool(self._tune_task and not self._tune_task.done()),
+                     "exploring": self._exploring,
                      "status": self.tuner.status if self.tuner else "데모 모드는 기본 전략으로 움직입니다",
                      "pending": self._profile_dirty, "compare": self.last_compare, "doctor": self.doctor_view()},
             "lane": self.lane_info() if self.lane_info is not None else None,

@@ -238,6 +238,8 @@ class RiskSettings:
     initial_time_cut_sec: float = 240.0  # INITIAL 상태에서 이 시간 안에 고점 수익이 기준 미만이면 청산
     time_cut_peak_progress: float = 0.005
     exit_on_ema9: bool = False        # TRAILING 상태에서 1분봉 종가가 EMA9 아래면 청산
+    exit_below_vwap: bool = False     # 1분봉 종가가 VWAP 아래로 내려오면 청산 (추세 깨짐, 조합 탐색 후보)
+    max_hold_min: int = 0             # 이 시간(분) 넘게 들고 있으면 정리 (0 = 제한 없음, 조합 탐색 후보)
     min_stop_atr: float = 0.0         # 손절폭 최소 = 1분 ATR × k (노이즈에 털리지 않게, 0=미사용)
     take_profit_pct: float = 0.02     # 목표 수익 도달 시
     partial_take_ratio: float = 0.5   # 목표 도달 시 부분 익절 비율 (0이면 부분익절 없음)
@@ -312,6 +314,7 @@ class Settings:
     ui_port: int = 8765
     wf_pick: str = ""                # 워크포워드가 고른 오늘 설정 이름 (data/active_params_*.json)
     wf_trade: bool = True            # False 면 워크포워드 판단상 오늘은 관망
+    explore: bool = True             # 조합 탐색: 장이 끝난 뒤 PC 가 쉬는 동안 매매법 조합을 리플레이로 시험 (backtest/explore.py)
     demo_speed: float = 6.0          # demo 모드 시계 배속
     db_path: str = str(DATA_DIR / "daytrade.sqlite3")
 
@@ -489,6 +492,7 @@ def load_settings(mode: str | None = None, env_file: str | Path | None = None, m
     s.mode = mode or _env("BOT_MODE", s.mode)
     s.risk.cash_keep_pct = max(0.0, min(0.5, _env("CASH_KEEP_PCT", s.risk.cash_keep_pct, float)))
     s.notify.detail = _env("NOTIFY_DETAIL", s.notify.detail, bool)
+    s.explore = _env("EXPLORE", s.explore, bool)
     s.notify.missed_alerts = s.notify.detail
     s.intel.materials = _env("AI_MATERIALS", s.intel.materials, bool)
     s.intel.candidates = _env("AI_CANDIDATES", s.intel.candidates, bool)

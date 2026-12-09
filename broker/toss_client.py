@@ -281,7 +281,10 @@ class TossClient(MarketDataClient, TradingClient):
                 headers["X-Tossinvest-Account"] = self.account_seq
             if body is not None:
                 headers["Content-Type"] = "application/json"
-            assert self._session is not None
+            if self._session is None:
+                # 12-09 04:03: 페이퍼 운용 금액을 바꿔 엔진을 다시 켤 때 닫힌 클라이언트로 남은 준비 작업이 assert 로 죽어
+                # 'Task exception was never retrieved' 가 쏟아짐 → 호출하는 쪽이 이미 처리하는 BrokerError 로
+                raise BrokerError(0, "CLIENT_CLOSED", "연결을 닫는 중입니다")
             try:
                 async with self._session.request(method, f"{self.api.rest_base}{path}", params=params,
                                                  json=body, headers=headers) as r:

@@ -23,7 +23,7 @@ ICON = {
     "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏳", "FILL_GAP": "⚖️", "LANE": "🚀",
     # 경고: 종류마다 다른 그림 (예전엔 모두 ⚠️ 라 휴대폰 알림 목록에서 구분이 안 됨)
     "IP_BLOCKED": "🚫", "TOKEN": "🔑", "WS_DOWN": "📡", "CLOCK": "⏰", "SAFE_MODE": "🛡", "REJECT_PAUSE": "⛔",
-    "SELFCHECK": "🧰", "WAKE": "💤", "ODD_FILL": "❓", "STALL": "🐢",
+    "SELFCHECK": "🧰", "WAKE": "💤", "ODD_FILL": "❓", "STALL": "🐢", "EXPLORE": "🔬",
 }
 # 꼬리표·소제목 그림 (시장·구역을 한눈에)
 WHO_ICON = {"국내": "🇰🇷", "미국": "🇺🇸", "코인": "🪙", "장기": "🌱"}

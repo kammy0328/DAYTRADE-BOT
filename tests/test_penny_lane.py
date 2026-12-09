@@ -378,8 +378,8 @@ async def test_tuners_take_turns_and_release_on_error(data_dir):
         await asyncio.sleep(0.05)
         order.append(("end", who))
         raise RuntimeError("시세 실패")
-    a._dataset = lambda n: slow(n, "a")
-    b._dataset = lambda n: slow(n, "b")
+    a._dataset = lambda n, **kw: slow(n, "a")
+    b._dataset = lambda n, **kw: slow(n, "b")
     r = await asyncio.gather(a.run(), b.run(), return_exceptions=True)
     assert all(isinstance(x, RuntimeError) for x in r)
     assert [x[0] for x in order] == ["start", "end", "start", "end"]       # 겹치지 않음
