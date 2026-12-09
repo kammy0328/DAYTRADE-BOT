@@ -247,11 +247,13 @@
         const st = s.auto.status || "";
         const m = st.match(/(\d+)\/(\d+)/);
         prog = s.auto.exploring ? (m ? ` · 조합 탐색 ${m[1]}/${m[2]}` : " · 조합 탐색 준비 중")
-          : m ? ` · 다음 전략 계산 ${m[1]}/${m[2]}` : st.includes("시세") ? " · 다음 전략용 시세 받는 중" : " · 다음 전략 계산 중";
+          : m ? ` · 계산 ${m[1]}/${m[2]}${s.auto.eta_s ? ` · ${etaText(s.auto.eta_s)}` : ""}` : st.includes("시세") ? " · 다음 전략용 시세 받는 중" : " · 다음 전략 계산 중";
       }
       au.textContent = (s.auto.trade ? `전략: ${s.auto.label}` : "전략: 오늘은 관망") + prog;
       const dc = s.auto.doctor;
-      au.title = (s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략") + (s.auto.compare ? `\n\n실제 vs 리플레이\n${s.auto.compare}` : "")
+      const q = s.auto.queue || {};
+      const qtxt = q.now || (q.wait || []).length ? `\n\nPC 계산 순서 (한 번에 하나씩)\n지금: ${q.now || "없음"}${(q.wait || []).length ? `\n다음: ${q.wait.join(" → ")}` : ""}` : "";
+      au.title = (s.auto.status || "봇이 최근 성적으로 고른 오늘의 전략") + qtxt + (s.auto.compare ? `\n\n실제 vs 리플레이\n${s.auto.compare}` : "")
         + (dc && dc.verdict ? `\n\n자동 진단: ${dc.verdict}\n${dc.text}\n→ ${dc.action}` : "");
       au.classList.toggle("warn", !!(dc && ["신호를 놓침", "체결 차이", "시장 국면"].includes(dc.verdict)));
       au.classList.toggle("busy", !!s.auto.tuning);
@@ -281,6 +283,7 @@
     el.textContent = text;
     if (had && performance.now() > (S.noBumpUntil || 0)) { el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); }
   }
+  const etaText = (sec) => { const m = Math.round((sec || 0) / 60); return !sec ? "" : m < 1 ? "곧 끝" : m >= 60 ? `약 ${Math.floor(m / 60)}시간 ${String(m % 60).padStart(2, "0")}분 남음` : `약 ${m}분 남음`; };
   const reduceMotion = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   function tweenNumber(el, to, fmt, dur = 650) {
     const from = el.dataset.v === "" || el.dataset.v == null ? NaN : Number(el.dataset.v);
@@ -2471,6 +2474,19 @@
         + (r.candidates || []).map((c) => `<div class="rv-c">시험할 후보 <b>${escapeHtml(c.name)}</b> · ${escapeHtml(c.why || "")}<br><code>${escapeHtml(JSON.stringify(c.overrides))}</code></div>`).join("")
         + ((r.watch || []).length ? `<ul>${r.watch.map((x) => `<li>다음 주: ${escapeHtml(x)}</li>`).join("")}</ul>` : "") + "</div>").join("");
   }
+  // 대시보드 '다음 할 일' (자동 판단·조합 탐색·장기 모으기·동전주 분봉)
+  function renderNext(v) {
+    const card = $("#nextCard");
+    const rows = (v && v.rows) || [];
+    card.hidden = !rows.length;
+    if (!rows.length) return;
+    const q = v.queue || {};
+    $("#nextQ").textContent = q.now ? `지금 PC 계산: ${q.now}${(q.wait || []).length ? ` · 다음 ${q.wait.join(" → ")}` : ""}` : "PC 가 장 밖에서 하는 계산 · 30초마다";
+    const key = JSON.stringify(rows);
+    if ($("#nxRows").dataset.k === key) return;
+    $("#nxRows").dataset.k = key;
+    $("#nxRows").innerHTML = rows.map((r) => `<div class="nx-row${r.busy ? " busy" : ""}"><b>${escapeHtml(r.k)}</b><span>${escapeHtml(r.t)}</span></div>`).join("");
+  }
   // 조합 탐색: 시험한 수 · 통과 · 앞으로 검증 · 감도(값 하나만 바꿨을 때)
   const XP_ST = { nb: "이웃 확인 중", wait: "자리 대기", promoted: "앞으로 검증 중", spike: "한 점만 좋음", fwdfail: "새 날짜에서 실패",
     done: "교체 조건 미달", nbdone: "이웃 조합" };
@@ -2759,6 +2775,7 @@
     renderCompare(d.compare);
     renderCand(d.cand);
     renderReview(d.review);
+    renderNext(d.next);
     renderExplore(d.explore);
     renderStops(d.stops);
     renderMissed(d.missed);

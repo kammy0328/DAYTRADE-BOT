@@ -228,6 +228,7 @@ class Engine:
             self.tuner = AutoTuner(settings, self.md)
         self._tune_task: asyncio.Task | None = None
         self._exploring = False               # 조합 탐색 중 (_tune_task 를 같이 써서 장 시작 때 함께 멈춤)
+        self.collected: dict = {}             # 동전주 분봉 쌓기 (그날 한 번)
         self._snap_task: asyncio.Future | None = None
         self._intel_task: asyncio.Future | None = None
         self.intel = None                     # 재료(뉴스·공시) + Claude 판단: 화면에서 쓰는 실제 앱 엔진만
@@ -529,6 +530,25 @@ class Engine:
             if ev.get("t") in before or not any(w in t for w in ("올림:", "앞으로 검증 통과", "내림:")):
                 continue
             self.notifier.fire("EXPLORE", f"[{self.prof.label}] 조합 탐색: {t}", throttle_s=0)
+
+    async def _collect_penny(self, day: str) -> None:
+        """동전주 분봉을 매일 장 마감 뒤 쌓아 둔다 (자동 판단이 그날 못 돌아도 기록이 남게)."""
+        try:
+            n = await self.tuner.collect_today()
+            self.collected = {"day": day, "n": n, "at": self.clock.now().strftime("%H:%M")}
+            if n:
+                self.log("info", f"동전주 분봉 쌓기: 오늘 {n}종목 저장 (리플레이 기록이 하루씩 늘어남)", "auto")
+        except Exception as e:  # noqa: BLE001
+            self.collected = {"day": day, "n": 0, "err": repr(e)[:80]}
+            self.log("warn", f"동전주 분봉 쌓기 실패: {e!r} (내일 다시)", "auto")
+
+    @staticmethod
+    def _queue_view() -> dict:
+        try:
+            from backtest.auto_tune import queue_view
+            return queue_view()
+        except Exception:  # noqa: BLE001
+            return {}
 
     def _start_explore(self) -> None:
         if self._tune_task is not None and not self._tune_task.done():
@@ -1825,6 +1845,10 @@ class Engine:
                 and self.clock.monotonic() > self._tune_check_at):
             self._tune_check_at = self.clock.monotonic() + 600
             today = self.day.isoformat()
+            if (getattr(self.tuner, "lane", "") and self.phase == Phase.AFTER and not self.others_busy()
+                    and (self.collected or {}).get("day") != today):
+                self.collected = {"day": today, "n": None, "at": None}
+                asyncio.ensure_future(self._collect_penny(today))
             if (not self._tune_wait and getattr(self, "_fill_day", None) != today and self.phase == Phase.AFTER
                     and not (self._tune_task and not self._tune_task.done())):
                 try:
@@ -2908,6 +2932,8 @@ class Engine:
             "auto": {"label": self.auto_label(), "trade": self.s.wf_trade,
                      "tuning": bool(self._tune_task and not self._tune_task.done()),
                      "exploring": self._exploring,
+                     "eta_s": (self.tuner.progress or {}).get("eta_s") if self.tuner else None,
+                     "queue": self._queue_view(),
                      "status": self.tuner.status if self.tuner else "데모 모드는 기본 전략으로 움직입니다",
                      "pending": self._profile_dirty, "compare": self.last_compare, "doctor": self.doctor_view()},
             "lane": self.lane_info() if self.lane_info is not None else None,

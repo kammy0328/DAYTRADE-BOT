@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import random
+import time
 from datetime import date, datetime
 
 from backtest.walkforward import candidates, make_settings, write_active
@@ -298,6 +299,23 @@ def spa_pvalue(mat: dict, keys: list[str], base_key: str = DEFAULT, B: int = 100
 
 
 _PENDING: set[str] = set()    # 자동 판단(본 계산)이 계산 잠금을 기다리는 시장 → 조합 탐색은 바로 양보한다
+_HOLDER: dict = {"key": "", "what": "", "since": 0.0}    # 지금 계산 잠금을 쥔 일 (화면 '계산 순서' 표시용)
+_KEY_KO = {"kr": "국내", "us": "미국", "kr_penny": "국내 동전주", "us_penny": "미국 동전주"}
+
+
+def queue_view() -> dict:
+    """PC 계산 순서: 지금 하는 일과 기다리는 자동 판단 (한 번에 하나씩 돈다)."""
+    return {"now": (f"{_KEY_KO.get(_HOLDER['key'], _HOLDER['key'])} {_HOLDER['what']}" if _HOLDER["key"] else ""),
+            "wait": [f"{_KEY_KO.get(k, k)} 자동 판단" for k in sorted(_PENDING)]}
+
+
+def eta_text(sec: float | None) -> str:
+    if not sec or sec <= 0:
+        return ""
+    m = int(sec // 60)
+    if m < 1:
+        return "1분 안"
+    return f"약 {m // 60}시간 {m % 60:02d}분" if m >= 60 else f"약 {m}분"
 
 
 class AutoTuner:
@@ -310,6 +328,7 @@ class AutoTuner:
         self.path = DATA_DIR / f"wf_matrix_{self.key}.json"
         self.status = ""
         self.running = False
+        self.progress: dict = {}             # 계산 중: 남은 날짜·남은 시간 (화면 표시)
         self.last_result: dict | None = None
         self._build = dataset_builder        # 테스트에서 가짜 데이터셋 주입
         self.busy = None                     # 다른 시장이 장중이면 True 를 주는 함수 (계산을 잠시 멈춤)
@@ -349,6 +368,17 @@ class AutoTuner:
             return True
         # 장 마감 시각부터 (마감 직후 자동 판단이 바로 오늘을 넣게. 10분 여유를 두니 15:30 계산이 늘 오늘을 빼먹었다)
         return now >= datetime.combine(now.date(), close, tzinfo=tz)
+
+    async def collect_today(self) -> int:
+        """동전주: 장이 끝난 날 그날(과 전날) 분봉을 받아 캐시에 쌓는다. 토스가 동전주 지난 분봉을 며칠치만 줘서,
+        자동 판단이 그날 못 돌면 그 날짜는 영영 리플레이할 수 없었다 (12-09 국내 동전주 성적이 4일에 멈춘 이유).
+        계산 잠금은 쓰지 않는다 (네트워크만, 메모리 작음). 받은 종목 수를 돌려준다."""
+        if not self.lane or not self.session_done():
+            return 0
+        ds = await self._dataset(2, include_today=True)
+        n = len(ds.bars)
+        del ds
+        return n
 
     def needs_today(self) -> bool:
         """장이 끝난 평일인데 성적표에 오늘 칸이 없나 (마감 전에 돈 계산이 오늘을 뺐을 때 한 번 더 채우려고)."""
@@ -489,9 +519,14 @@ class AutoTuner:
             finally:
                 _PENDING.discard(self.key)
             got = True
+            _HOLDER.update(key=self.key, what="자동 판단", since=time.time())
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n, include_today=done)
             days: list[date] = ds.days()
+            plan = {nm: [d for d in days if d.isoformat() not in mat.get(nm, {})] for nm in cands}
+            left = sum(len(v) for v in plan.values())        # 남은 리플레이 날짜 수 (남은 시간 계산용)
+            self.progress = {"done": 0, "total": sum(1 for v in plan.values() if v), "left_days": left, "eta_s": None,
+                             "t0": time.time(), "days_done": 0}
             for i, (name, ov) in enumerate(cands.items()):
                 row = mat.setdefault(name, {})
                 todo = [d for d in days if d.isoformat() not in row]
@@ -511,7 +546,18 @@ class AutoTuner:
                     kw["lane"] = self.lane
                 drow = detail.setdefault(name, {})
                 for c0 in range(0, len(todo), CHUNK_DAYS):     # 나눠 계산·저장: 업데이트로 꺼져도 최대 몇 분만 다시
-                    per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, todo[c0:c0 + CHUNK_DAYS], **kw)
+                    t_c = time.time()
+                    part = todo[c0:c0 + CHUNK_DAYS]
+                    per_day = await asyncio.to_thread(_replay_blocking, self.market, ov2, ds, part, **kw)
+                    pg = self.progress
+                    pg["days_done"] += len(part)
+                    pg["left_days"] = max(0, pg["left_days"] - len(part))
+                    pg["spd"] = (time.time() - pg["t0"]) / max(1, pg["days_done"])     # 날짜 하루 계산에 걸린 평균 초
+                    pg["eta_s"] = pg["spd"] * pg["left_days"]
+                    pg["done"] = sum(1 for nm in cands if not [d for d in days if d.isoformat() not in mat.get(nm, {})])
+                    self.status = (f"전략 비교 중 {i + 1}/{len(cands)} · {label(name)}"
+                                   + (f" · 남은 시간 {eta_text(pg['eta_s'])}" if pg["eta_s"] else ""))
+                    del t_c
                     for d, v in per_day.items():
                         if isinstance(v, dict):
                             row[d] = v["ret"]
@@ -520,6 +566,8 @@ class AutoTuner:
                             row[d] = v
                     self.save(mat, detail, pen)
             del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김
+            _HOLDER.update(key="", what="", since=0.0)
+            self.progress = {}
             lock.release()
             got = False
             mat = {k: v for k, v in self.load().items() if k in cands}
@@ -532,6 +580,8 @@ class AutoTuner:
             return res
         finally:
             if got:
+                _HOLDER.update(key="", what="", since=0.0)
+                self.progress = {}
                 lock.release()
             self.running = False
 

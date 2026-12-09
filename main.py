@@ -777,6 +777,10 @@ class Runner:
                 pass
         out["review"] = self._review_view()
         try:
+            out["next"] = self._next_view()
+        except Exception:  # noqa: BLE001
+            logging.getLogger("main").debug("next view", exc_info=True)
+        try:
             from backtest import explore
             out["explore"] = {"on": bool(getattr(self.settings, "explore", True)),
                               "markets": {m: explore.view(m) for m in (getattr(self, "engines", {}) or {})}}
@@ -962,6 +966,48 @@ class Runner:
                 f"{k} {v.get('error', '')}" for k, v in res.items()), **self._review_view()}
         finally:
             self._review_running = False
+
+    def _next_view(self) -> dict:
+        """대시보드 '다음 할 일': 자동 판단·조합 탐색·장기 모으기·동전주 분봉이 지금 어디까지 왔고 다음에 언제 하는지."""
+        from backtest import explore
+        from backtest.auto_tune import eta_text, queue_view
+        rows = []
+        eng = getattr(self, "engines", {}) or {}
+        for m, e in eng.items():
+            t = e.tuner
+            if t is None:
+                continue
+            busy = bool(e._tune_task and not e._tune_task.done())
+            pg = t.progress or {}
+            if busy and getattr(e, "_exploring", False):
+                v = explore.view(m)
+                txt = f"조합 탐색 중 · 오늘 {v['today']}개 시험 · 교체 조건 통과 {v['passed']}개"
+            elif busy:
+                txt = (f"자동 판단 계산 중 · 남은 후보 {max(0, pg.get('total', 0) - pg.get('done', 0))}개"
+                       + (f" · {eta_text(pg.get('eta_s'))}" if pg.get("eta_s") else "") if pg else "자동 판단 준비 중 (시세 받는 중)")
+            else:
+                v = explore.view(m)
+                txt = (f"다음 자동 판단: 장 마감 뒤 · 지금 전략 {e.auto_label()}"
+                       + (f" · 조합 탐색 오늘 {v['today']}개" if v.get("today") else ""))
+            rows.append({"k": f"{e.prof.label} 단타", "t": txt, "busy": busy})
+        kr = eng.get("KR")
+        sv = getattr(kr, "saver", None)
+        if sv is not None:
+            v = sv.view()
+            names = " · ".join(i["name"] for i in v["basket"] if i["weight"] > 0)
+            rows.append({"k": "장기 모으기", "busy": False,
+                         "t": (f"다음 매수: 거래일 10시 이후 · 하루 {int(v['amount']):,}원 · {names}" if v["on"]
+                               else "멈춤 (장기 투자 탭에서 다시 시작)")})
+        pl = getattr(self, "penny", None)
+        for m, e in ((getattr(pl, "engines", None) or {}).items() if pl is not None else []):
+            c = getattr(e, "collected", None) or {}
+            mat = e.tuner.load() if e.tuner is not None else {}
+            nd = len({d for r in mat.values() for d in r})
+            got = (f"오늘 {c['n']}종목 분봉 저장" if c.get("n") else "오늘 분봉 받는 중" if c.get("day") and c.get("n") is None
+                   else "장 마감 뒤 오늘 분봉 저장")
+            rows.append({"k": f"{e.prof.label} 동전주", "busy": c.get("n") is None and bool(c.get("day")),
+                         "t": f"리플레이 기록 {nd}일 · {got}"})
+        return {"rows": rows, "queue": queue_view()}
 
     async def handle_explore(self, body: dict) -> dict:
         """조합 탐색 켜기/끄기 (설정 파일에 저장, 바로 적용. 끄면 하던 조합까지만 하고 멈춤)."""

@@ -675,7 +675,7 @@ def done_today(market: str, body: dict | None = None) -> int:
 async def session(tuner, should_stop, replay=None) -> str:
     """한 번의 탐색 (잠금을 잡고 시세 묶음을 만든 뒤 조합을 하나씩). 멈출 조건이면 하던 조합만 버리고 끝낸다.
     should_stop(): True 면 멈춤 (장 시작·본 계산 대기·다른 시장 장중·메모리 부족). replay: 테스트용 리플레이 함수."""
-    from backtest.auto_tune import DEFAULT, LOOKBACK, MATRIX_VERSION, MIN_DAYS, _PENDING, _replay_blocking, heavy_lock
+    from backtest.auto_tune import DEFAULT, LOOKBACK, MATRIX_VERSION, MIN_DAYS, _HOLDER, _PENDING, _replay_blocking, heavy_lock
     market = tuner.market
     replay = replay or _replay_blocking
     body = load(market)
@@ -722,6 +722,7 @@ async def session(tuner, should_stop, replay=None) -> str:
     try:
         await lock.acquire()
         got = True
+        _HOLDER.update(key=tuner.key, what="조합 탐색", since=time.time())
         if stop_now():                         # 잠금을 기다리는 동안 본 계산 요청·장 시작이 생겼으면 시세 묶음도 만들지 않음
             return ""
         tuner.status = "조합 탐색: 시세 묶음 준비 중"
@@ -806,6 +807,7 @@ async def session(tuner, should_stop, replay=None) -> str:
     finally:
         del ds
         if got:
+            _HOLDER.update(key="", what="", since=0.0)
             lock.release()
         save(market, body)
 

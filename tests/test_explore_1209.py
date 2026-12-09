@@ -488,3 +488,42 @@ async def test_main_run_saves_in_chunks(data_dir, monkeypatch):
     monkeypatch.setattr(t, "session_done", lambda: True)
     await t.run()
     assert calls == [8, 8, 4]
+
+
+async def test_progress_eta_and_queue(data_dir, monkeypatch):
+    keys = _keys(20)
+    seen = []
+
+    def rep(market, ov, ds, days, **kw):
+        seen.append((dict(at._HOLDER), at.queue_view()))
+        return {d.isoformat(): 0.001 for d in days}
+    monkeypatch.setattr(at, "_replay_blocking", rep)
+    monkeypatch.setattr(at, "candidates", lambda m, lane="": {"mom_base": {}, "rvol2": {"scanner.min_rvol": 2.0}})
+
+    async def build(n, **kw):
+        return FakeDS(keys)
+    t = at.AutoTuner(cs.Settings())
+    t._dataset = build
+    monkeypatch.setattr(t, "session_done", lambda: True)
+    await t.run()
+    assert seen[0][1]["now"] == "국내 자동 판단"
+    assert not at._HOLDER["key"] and t.progress == {}               # 끝나면 비움
+    assert at.eta_text(5400) == "약 1시간 30분" and at.eta_text(300) == "약 5분"
+
+
+async def test_penny_collect_only_for_lanes_after_close(data_dir, monkeypatch):
+    s = cs.Settings()
+    t = at.AutoTuner(s)
+    assert await t.collect_today() == 0                               # 동전주가 아니면 안 함
+    t.lane = "penny"
+    got = {}
+
+    async def build(n, **kw):
+        got.update(n=n, **kw)
+        from types import SimpleNamespace
+        return SimpleNamespace(bars={"A": [], "B": []})
+    t._dataset = build
+    monkeypatch.setattr(t, "session_done", lambda: False)
+    assert await t.collect_today() == 0                               # 장 끝나기 전엔 안 함
+    monkeypatch.setattr(t, "session_done", lambda: True)
+    assert await t.collect_today() == 2 and got == {"n": 2, "include_today": True}

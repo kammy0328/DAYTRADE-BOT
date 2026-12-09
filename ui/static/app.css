@@ -1491,3 +1491,12 @@ details[open] > :not(summary) { animation: logIn .25s ease; }
 }
 #runSec .set-row { grid-template-columns: 1fr auto; }
 #runSec .set-row .btn { padding: 0 16px; }
+
+/* 12-09: 대시보드 '다음 할 일' */
+.next-card { padding: 16px 24px 14px; border-bottom: 1px solid var(--line); }
+.nx-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 6px 24px; }
+.nx-row { display: grid; grid-template-columns: 104px 1fr; gap: 10px; font-size: 12.5px; color: var(--ink-2); padding: 5px 0;
+  border-bottom: 1px solid var(--line); align-items: baseline; }
+.nx-row b { color: var(--ink); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.nx-row.busy b::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #f2b33d; animation: breathe 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .nx-row.busy b::before { animation: none; } }
