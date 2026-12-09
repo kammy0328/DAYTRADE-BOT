@@ -18,6 +18,8 @@ def data_dir(tmp_path, monkeypatch):
     for mod in (at, wf, cs):
         monkeypatch.setattr(mod, "DATA_DIR", tmp_path)
     ex._PEEK.clear()
+    ex._LAST.clear()
+    ex._WANT.clear()
     return tmp_path
 
 
@@ -552,3 +554,27 @@ async def test_window_does_not_grow_backwards_on_restart(data_dir, monkeypatch):
     saved = json.loads((data_dir / "wf_matrix_kr.json").read_text())["matrix"]
     assert keys[0] not in seen and keys[1] not in seen
     assert len(saved["new"]) == 28 and len(saved["mom_base"]) == 28
+
+
+async def test_markets_take_turns_and_memory_after_loading_is_lenient(data_dir, monkeypatch):
+    """12-09: 미국이 10분마다 잠금을 다시 잡아 국내 탐색이 한 번도 못 돌았다 · 국내는 묶음을 만들자마자 메모리 85% 를 넘겨 멈췄다."""
+    import time as _t
+    keys = _keys(30)
+    _main_matrix(data_dir, keys, {"mom_base": [0.001] * 30})
+    rep, calls = _fake_replay(lambda ov, d: 0.0005)
+
+    async def build(n):
+        return FakeDS(keys)
+    ex._LAST.clear()
+    ex._WANT.clear()
+    ex._LAST["m"] = "KR"
+    ex._WANT["US"] = _t.time()                                        # 미국이 기다리는 중
+    msg = await ex.session(at.AutoTuner(cs.Settings(), dataset_builder=build), lambda: False, replay=rep)
+    assert msg == "" and not calls                                    # 국내는 방금 했으니 이번엔 양보
+    ex._WANT.clear()
+    seen = []
+    monkeypatch.setattr(ex, "mem_ok", lambda loaded=False: seen.append(loaded) or True)
+    monkeypatch.setattr(ex, "RUN_MAX", 2)
+    await ex.session(at.AutoTuner(cs.Settings(), dataset_builder=build), lambda: False, replay=rep)
+    assert calls and False in seen and True in seen                   # 묶음 전엔 엄격, 뒤엔 너그럽게
+    assert ex._LAST["m"] == "KR"

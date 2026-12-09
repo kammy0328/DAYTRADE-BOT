@@ -765,8 +765,14 @@ def sensitivity(market: str, body: dict) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------------------------- 실행
-def mem_ok() -> bool:
-    """윈도우: 남은 메모리 3GB 이상·사용률 85% 이하일 때만 (영상 작업 중엔 쉼)."""
+_WANT: dict[str, float] = {}   # 시장별로 탐색하려고 한 마지막 시각 (번갈아 하기)
+_LAST: dict[str, str] = {}     # 마지막으로 시세 묶음을 만들어 탐색한 시장
+
+
+def mem_ok(loaded: bool = False) -> bool:
+    """윈도우: 남은 메모리 3GB 이상·사용률 85% 이하일 때만 (영상 작업 중엔 쉼).
+    loaded: 시세 묶음을 이미 만든 뒤 → 그 묶음이 차지한 만큼 사용률이 오르므로 남은 메모리 1.5GB·사용률 95% 까지 봐 준다
+    (12-09: 국내는 묶음이 커서 만들자마자 85% 를 넘겨 한 조합도 못 끝내고 조용히 멈췄다)."""
     import sys
     if sys.platform != "win32":
         return True
@@ -783,6 +789,8 @@ def mem_ok() -> bool:
         m.dwLength = ctypes.sizeof(MS)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
             return True
+        if loaded:
+            return m.ullAvailPhys / 1e9 >= 1.5 and m.dwMemoryLoad <= 95
         return m.ullAvailPhys / 1e9 >= MIN_FREE_GB and m.dwMemoryLoad <= MAX_MEM_LOAD
     except Exception:  # noqa: BLE001
         return True
@@ -821,14 +829,27 @@ async def session(tuner, should_stop, replay=None) -> str:
         save(market, body)
         return body["status"]
 
+    loaded = {"ds": False}
+    why = {"t": ""}
+
     def stop_now() -> bool:
-        return bool(_PENDING) or should_stop() or not mem_ok()
+        if _PENDING or should_stop():
+            return True
+        if not mem_ok(loaded["ds"]):
+            why["t"] = "메모리가 모자라 쉽니다 (영상 작업 등이 끝나면 이어서)"
+            return True
+        return False
 
     def stopper() -> bool:                    # 리플레이 스레드가 하루 끝날 때마다 부름 → 멈출 때면 예외로 빠져나옴
         if stop_now():
             raise Stop()
         return False
 
+    now = time.time()
+    _WANT[market] = now
+    rivals = [m for m, t in _WANT.items() if m != market and now - t < 1500]
+    if _LAST.get("m") == market and rivals:
+        return ""                              # 12-09: 미국이 10분마다 잠금을 다시 잡아 국내가 한 번도 못 돌았다 → 번갈아
     if stop_now():
         return ""                              # 아무것도 안 함 (예전 상태 문구를 다시 로그에 남기지 않게)
     from backtest.walkforward import candidates
@@ -849,6 +870,8 @@ async def session(tuner, should_stop, replay=None) -> str:
             return ""
         tuner.status = "조합 탐색: 시세 묶음 준비 중"
         ds = await tuner._dataset(len(keys) + 2, include_today=tuner.session_done())
+        loaded["ds"] = True
+        _LAST["m"] = market
         dsd = {d.isoformat(): d for d in ds.days()}
         keys = [k for k in keys if k in dsd]
         if len(keys) < MIN_DAYS:
@@ -923,6 +946,9 @@ async def session(tuner, should_stop, replay=None) -> str:
                 inject(tuner)                       # 본 성적표에 바로 넣어 내일부터는 새 날짜만 계산
             n += 1
         if not n:
+            if why["t"]:
+                body["status"] = why["t"]
+                return why["t"]
             return ""
         body["status"] = f"조합 탐색: 이번에 {n}개 시험 (오늘 {done_today(market, body)}개 · 모두 {len(body['combos'])}개)"
         return body["status"]

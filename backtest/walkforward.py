@@ -96,7 +96,10 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
                    # 인버스 (사용자 요청으로 켬): 나스닥 인버스 PSQ / 지수가 -1% 넘게 내린 날만 / 잠금 30분 뒤에
                    "pb_am_psq": {**_PB_AM, "regime.inverse_symbols": ["PSQ"]},
                    "pb_am_inv_strict": {**_PB_AM, "regime.inverse_min_drop": 0.01},
-                   "pb_am_inv_wait30": {**_PB_AM, "regime.inverse_wait_min": 30}})
+                   "pb_am_inv_wait30": {**_PB_AM, "regime.inverse_wait_min": 30},
+                   # 12-10: 미국 36일 표에서 경제 일정 규칙(하루 종일 절반)이 기본 전략을 +0.60%p 깎았다 (일정 있는 5일).
+                   # '발표 직후 30분만 쉼' 은 규칙 끈 것과 같은 성적 → 지금 1등에 붙여 겨룬다 (국내는 규칙이 +0.22%p 도와 그대로)
+                   "pb_am_ev_skip": {**_PB_AM, "risk.event_mode": "open_skip"}})
     from backtest import ai_candidates, explore, missed_candidates
     return {**_BASE_CANDIDATES, **extra,
             "pb_morning": {"strategy.name": "pullback", "strategy.trading_windows": morning},
