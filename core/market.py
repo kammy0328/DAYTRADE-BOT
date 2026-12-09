@@ -59,10 +59,10 @@ US = MarketProfile(
         # 단계별 청산(본절 잠금·부분익절·ATR 트레일) + 손절폭 최소 1 ATR + 같은 종목 재진입 금지
         "risk.exit_mode": "staged", "risk.min_stop_atr": 1.0,
         "strategy.max_entries_per_symbol": 1,
-        # 12-09 사용자 요청 '인버스 켜': 시장 필터가 15분 넘게 잠기면 SH(S&P500 1배 인버스)를 사서 잠금 동안 보유
-        # (국내 KODEX 인버스와 같은 방식). 예전 19거래일 비교에선 미국 효과가 거의 없었다 → 나스닥 인버스(PSQ)·
-        # -1% 이상 내린 날만 등 변형을 자동 판단 후보로 함께 겨룬다
-        "regime.inverse_symbols": ["SH"], "regime.inverse_mode": "hold",
+        # 12-09 사용자 요청으로 SH 인버스를 켰지만 12-10 미국 32일 리플레이: 지금 전략 인버스 켬 -0.66% (거래 110회) vs
+        # 끔 +3.27% (26회), 기본 전략도 +0.81% → -3.22%. 미국 하락 잠금은 짧게 자주 풀려 인버스가 왕복 수수료 0.2% 만
+        # 반복해서 냈다 → 미국 기본은 다시 끔. 인버스 변형(-1% 넘게 내린 날만 +2.01% 등)은 후보로만 겨룬다
+        "regime.inverse_symbols": [], "regime.inverse_mode": "hold",
     },
 )
 

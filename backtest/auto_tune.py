@@ -68,7 +68,7 @@ CHUNK_DAYS = 8         # 이만큼 계산할 때마다 저장 (업데이트·재
 MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
 # v2: 1.1.17~1.1.20 은 리플레이 엔진이 '정지' 상태로 시작해 거래 0회로 기록됨 → 다시 계산
 
-MARKET_V = {"US": 1}    # 시장별 추가 버전 (그 시장 표만 새로 계산). US 1: 12-09 인버스(SH) 기본으로 켬
+MARKET_V = {"US": 2}    # 시장별 추가 버전 (그 시장 표만 새로 계산). US 1: 12-09 인버스(SH) 기본으로 켬 · 2: 12-10 다시 끔
 
 
 def mver(market: str):
@@ -105,7 +105,7 @@ LABELS = {
     "pb_am_inv_strict": "눌림 재돌파 오전 · 인버스는 -1% 넘게 내린 날만",
     "pb_am_inv_wait30": "눌림 재돌파 오전 · 인버스는 잠금 30분 뒤",
     "pb_am_inv_cool15": "눌림 재돌파 오전 · 인버스 손절 뒤 15분 쉼",
-    "pb_am_inv_off": "눌림 재돌파 오전 · 인버스 안 씀",
+    "pb_am_inv_sh": "눌림 재돌파 오전 · 인버스(SH)",
     "pb_am_ev_skip": "눌림 재돌파 오전 · 일정 발표 직후 30분만 쉼",
     "mom_morning": "모멘텀 돌파 (오전만)",
     "rvol2": "모멘텀 돌파 (거래량 2배부터)",
@@ -269,7 +269,8 @@ def challenger(market: str) -> dict | None:
     if not full(mat.get(act, {})):
         return cached()
     # 12-09: 다시 계산하는 동안 후보가 하나 끝날 때마다 1등이 바뀌어 후보 페이퍼를 저녁 내내 껐다 켰다 → 다 끝난 뒤에만 고른다
-    if any(not full(mat.get(c, {})) for c in cands if c not in CHALLENGER_SKIP and c in mat):
+    # 12-10: 표에 아직 안 들어온 후보를 빼고 봐서 계산 도중(06:31·07:02)에 또 바뀌었다 → 계산 중인 표면 어제 고른 것
+    if body.get("computing") or any(not full(mat.get(c, {})) for c in cands if c not in CHALLENGER_SKIP and c in mat):
         return cached()
     act_live = live_params(cands.get(act, {}))
     best, score = None, float("-inf")
@@ -412,7 +413,7 @@ class AutoTuner:
     def load(self) -> dict[str, dict[str, float]]:
         return self._read().get("matrix", {})
 
-    def save(self, mat: dict, detail: dict | None = None, penalty: int | None = None) -> None:
+    def save(self, mat: dict, detail: dict | None = None, penalty: int | None = None, computing: bool = False) -> None:
         body = self._read()
         detail = detail if detail is not None else body.get("detail", {})
         keys = sorted({d for row in mat.values() for d in row})[-KEEP_DAYS:]
@@ -422,7 +423,8 @@ class AutoTuner:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # settled: 장이 끝난 날만 계산하는 버전이 쓴 표 (예전 표는 마지막 날을 한 번 다시 계산)
         self.path.write_text(json.dumps({"market": self.market, "v": mver(self.market), "penalty": penalty if penalty is not None
-                                         else body.get("penalty", 0), "settled": True, "matrix": mat, "detail": detail},
+                                         else body.get("penalty", 0), "settled": True, "computing": computing,
+                                         "matrix": mat, "detail": detail},
                                         ensure_ascii=False), encoding="utf-8")
 
     def session_done(self) -> bool:
@@ -640,7 +642,8 @@ class AutoTuner:
                             drow[d] = {"trades": v.get("trades"), "slip": v.get("slip")}
                         else:
                             row[d] = v
-                    self.save(mat, detail, pen)
+                    self.save(mat, detail, pen, computing=True)
+            self.save(mat, detail, pen)           # 다 끝남 (후보 페이퍼는 이 표시가 꺼진 뒤에만 고름)
             del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김
             holder.update(key="", what="", since=0.0)
             self.progress = {}

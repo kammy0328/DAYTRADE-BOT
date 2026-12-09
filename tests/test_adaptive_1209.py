@@ -216,3 +216,23 @@ def test_challenger_never_picks_replay_only_validation_candidate(data_dir):
                                                  encoding="utf-8")
     ch = at.challenger("KR")
     assert ch is not None and not ch["name"].startswith("u250_")
+
+
+def test_challenger_keeps_yesterday_while_matrix_is_computing(data_dir):
+    days = _keys(12)
+    mat = {"mom_base": {d: 0.001 for d in days}, "mom_staged": {d: 0.005 for d in days}}
+    (data_dir / "wf_matrix_kr.json").write_text(json.dumps({"matrix": mat, "computing": True}), encoding="utf-8")
+    (data_dir / "active_params_kr.json").write_text(json.dumps({"pick": "mom_base"}), encoding="utf-8")
+    (data_dir / "challenger_kr.json").write_text(json.dumps({"name": "b2s_am_w", "active": "mom_base", "params": {}}),
+                                                 encoding="utf-8")
+    assert at.challenger("KR")["name"] == "b2s_am_w"
+    (data_dir / "wf_matrix_kr.json").write_text(json.dumps({"matrix": mat}), encoding="utf-8")
+    assert at.challenger("KR")["name"] == "mom_staged"
+
+
+def test_us_inverse_is_off_by_default_and_only_a_candidate():
+    from backtest.walkforward import candidates, make_settings
+    c = candidates("US")
+    assert make_settings("US", c["pb_morning"]).regime.inverse_symbols == []
+    assert make_settings("US", c["pb_am_inv_sh"]).regime.inverse_symbols == ["SH"]
+    assert make_settings("US", c["pb_am_inv_strict"]).regime.inverse_symbols == ["SH"]
