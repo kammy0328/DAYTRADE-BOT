@@ -221,7 +221,11 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
 .lg.stop::before { background: var(--down); }
 
 /* positions */
-.pos-list { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.pos-list { overflow-y: auto; overflow-x: hidden; min-height: 0; display: flex; flex-direction: column; gap: 10px;
+  scrollbar-width: none; -ms-overflow-style: none; }
+/* 보유 포지션: 스크롤 막대는 숨기고 휠·터치로만 (12-09 요청). 카드가 칸보다 넓어져 가로 막대가 생기지 않게 */
+.pos-list::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.pos-list > * { min-width: 0; max-width: 100%; box-sizing: border-box; }
 .empty { color: var(--ink-3); margin: 6px 0 0; max-width: 34ch; }
 .card {
   display: grid; grid-template-rows: 1fr; border-radius: var(--r); background: var(--raise);
