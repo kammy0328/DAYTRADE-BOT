@@ -200,3 +200,38 @@ def test_live_rebalance_never_sells_more_than_owned(tmp_path):
     asyncio.run(tr.tick())
     sells = [(s, q) for s, side, q in eng.trades if side == "SELL"]
     assert sells == [("379800", 2)]
+
+
+def test_short_data_retries_soon_and_full_history_uses_daily_url(tmp_path):
+    """12-10: range=max 는 월봉이라 '일봉 부족'으로 실패했고, 실패한 검증도 일주일 뒤에야 다시 했다."""
+    assert "period1=0" in T.YAHOO_ALL and "range" not in T.YAHOO_ALL
+    tr = T.TrendSleeves(SimpleNamespace(engines={}), tmp_path)
+    x = tr.book("US")
+    x["valid"] = {"ok": False, "why": "검증할 일봉이 부족합니다", "at": 9e12}     # 예전 버전이 남긴 기록
+    calls = []
+
+    class Ses:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    async def fake_proxy(ses, m):
+        calls.append(m)
+        days = _days(300)
+        return {s: _bars(days, lambda i: 100 + i) for s in ("SPY", "QQQ", "EFA", "SHY")}
+
+    async def fake_yahoo(ses, s, r):
+        return []
+    tr._proxy_series = fake_proxy
+    tr._yahoo = fake_yahoo
+    import aiohttp
+    orig = aiohttp.ClientSession
+    aiohttp.ClientSession = lambda **k: Ses()
+    try:
+        asyncio.run(tr.refresh("US"))
+    finally:
+        aiohttp.ClientSession = orig
+    assert calls == ["US"]                                      # 'rule' 이 없으면 바로 다시 검증
+    assert tr.book("US")["bad"] == 0                            # 자료 부족은 실패 횟수에 안 넣음

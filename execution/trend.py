@@ -52,6 +52,8 @@ PROXY = {
     "US": {"risk": [("SPY", None, False), ("QQQ", None, False), ("EFA", None, False)], "cash": "SHY"},
 }
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/{s}?interval=1d&range={r}"
+# 12-10: range=max 는 월봉으로 내려온다 (SPY 408줄) → 긴 기간은 기간을 숫자로 줘야 일봉
+YAHOO_ALL = "https://query1.finance.yahoo.com/v8/finance/chart/{s}?interval=1d&period1=0&period2={t}"
 
 
 # ------------------------------------------------------------------ 계산 (순수 함수)
@@ -183,7 +185,7 @@ def validate(market: str, series: dict[str, list[tuple[date, float]]]) -> dict:
     cash = p.get("cash")
     sim = simulate(series, risk, cash, p.get("cash_rate", 0.03), 0.0007 if market == "KR" else 0.0015)
     if len(sim["rule"]) < 252 * 5:
-        return {"ok": False, "why": "검증할 일봉이 부족합니다", "at": time.time()}
+        return {"ok": False, "why": "검증할 일봉이 부족합니다", "at": 0.0, "short": True}   # at=0: 30분 뒤 다시
     rule, hold = _stats(sim["rule"]), _stats(sim["hold"])
     n5 = 252 * 5
     rule5, hold5 = _stats(sim["rule"][-n5:]), _stats(sim["hold"][-n5:])
@@ -284,7 +286,8 @@ class TrendSleeves:
 
     # ---- 일봉 ----
     async def _yahoo(self, session, sym: str, rng: str) -> list[tuple[date, float]]:
-        async with session.get(YAHOO.format(s=sym, r=rng)) as r:
+        url = YAHOO_ALL.format(s=sym, t=int(time.time()) + 86400) if rng == "max" else YAHOO.format(s=sym, r=rng)
+        async with session.get(url) as r:
             d = await r.json(content_type=None)
         res = d["chart"]["result"][0]
         off = int(res["meta"].get("gmtoffset") or 0)
@@ -304,8 +307,9 @@ class TrendSleeves:
         need = [(s, y) for s, _n, y in u["risk"]] + [(u["cash"][0], u["cash"][2])]
         x = self.book(m)
         do_bars = force or now - self._bars_at.get(m, 0) > DATA_EVERY_S
-        do_valid = force or (now - float((x["valid"] or {}).get("at") or 0) > VALID_EVERY_S
-                             and now - self._valid_try.get(m, 0) > 1800)     # 실패하면 30분 뒤 다시
+        vv = x["valid"] or {}
+        due = now - float(vv.get("at") or 0) > VALID_EVERY_S or "rule" not in vv    # 제대로 된 검증이 아직 없으면 바로
+        do_valid = force or (due and now - self._valid_try.get(m, 0) > 1800)       # 실패하면 30분 뒤 다시
         if not do_bars and not do_valid:
             return
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), headers={"User-Agent": "Mozilla/5.0"}) as ses:
@@ -329,8 +333,12 @@ class TrendSleeves:
                     log.warning("%s 중기 추세 검증 자료 실패: %r", m, e)
                     return
                 prev_ok = bool((x["valid"] or {}).get("ok"))
+                if v.get("short") and prev_ok:
+                    log.warning("%s 중기 추세 검증 자료가 모자라 지난 결과를 유지합니다", m)
+                    return                                 # 자료 문제로 실거래를 내리지 않음 (30분 뒤 다시)
                 x["valid"] = {k: v[k] for k in v if k in ("ok", "why", "rule", "hold", "rule5", "hold5", "from", "at")}
-                x["bad"] = 0 if v["ok"] else int(x.get("bad") or 0) + 1
+                if not v.get("short"):                     # 자료 부족은 '검증 실패' 횟수에 넣지 않음
+                    x["bad"] = 0 if v["ok"] else int(x.get("bad") or 0) + 1
                 if prev_ok != v["ok"] or force:
                     log.info("%s 중기 추세 검증: %s", m, v["why"])
                 self._save()
