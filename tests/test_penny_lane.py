@@ -314,7 +314,8 @@ async def test_dataset_band_and_daily_reuse(tmp_path, monkeypatch):
     first = calls["daily"]
     main = load_settings("paper", market="KR")
     ds2 = await TD.build_from_toss(main, "KR", 3, top_n=10, progress=lambda *_: None, cli=Cli())
-    extra = set(main.regime.inverse_symbols) | set(main.regime.bull_symbols) | set(TD.INDEX_PROXY.values())
+    extra = (set(main.regime.inverse_symbols) | set(main.regime.bull_symbols) | set(TD.INDEX_PROXY.values())
+             | TD.KR_INVERSE_EXTRA)
     assert calls["daily"] - first == len(extra)                            # 전 종목 일봉은 다시 받지 않음 (지수 대용·인버스만)
     assert all(set(u) == {"000100", "000200"} for u in ds2.universe.values())
     assert (tmp_path / "daytrade_cache.sqlite3").exists()                  # 동전주도 메인 분봉 캐시를 같이 씀

@@ -199,7 +199,8 @@ async def propose(market: str, claude, mat: dict, detail: dict, cands: dict, ext
     d["items"] = [it for it in d["items"] if it["key"] in picked or now - it.get("created_ts", now) < KEEP_DAYS * 86400]
     tried = d.setdefault("tried", [])
     brief = build_brief(market, mat, detail, cands, {**extra, "tried": tried[-20:]})
-    out = await claude.ask_json(SYSTEM, json.dumps(brief, ensure_ascii=False, default=str), MODEL_SMART, 900, "candidates")
+    # 12-10: 900 은 답이 잘려 두 배로 다시 묻는 일이 잦았다 (한 번 더 내는 비용) → 처음부터 넉넉히
+    out = await claude.ask_json(SYSTEM, json.dumps(brief, ensure_ascii=False, default=str), MODEL_SMART, 1800, "candidates")
     d["last_run"] = today
     got = validate(market, (out or {}).get("candidates") if isinstance(out, dict) else None)
     seen = {json.dumps(t, sort_keys=True) for t in tried}

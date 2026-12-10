@@ -20,6 +20,7 @@ MARKETS_OF = {"KR": ("KOSPI", "KOSDAQ"), "US": ("NYSE", "NASDAQ", "AMEX")}
 
 
 INDEX_PROXY = {"KOSPI": "069500", "KOSDAQ": "229200"}   # KODEX 200 · KODEX 코스닥150
+KR_INVERSE_EXTRA = {"114800", "251340"}   # KODEX 인버스 · KODEX 코스닥150선물인버스 (후보 'ext2_kqinv' 용, 12-10)
 
 # 같은 날 같은 시장 전 종목 일봉은 한 번만 받는다 (메인 단타 계산 뒤 이어서 도는 동전주 탭 계산이 다시 받지 않게)
 _DAILY: dict[tuple, tuple] = {}          # (시장, 날짜) → (받은 시각, 받은 일봉 수, 종목, 일봉)
@@ -120,7 +121,7 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
             universe[d] = [s for _, s in vals[:top_n]]
         # 하락장 인버스 ETF: 순위(유니버스)에는 넣지 않고 분봉·전일 종가만 받아 둔다
         extra = sorted(set(settings.regime.inverse_symbols or []) | set(settings.regime.bull_symbols or [])
-                       | set(INDEX_PROXY.values()) if market == "KR"
+                       | set(INDEX_PROXY.values()) | KR_INVERSE_EXTRA if market == "KR"
                        else set(settings.regime.inverse_symbols or []) | US_INVERSE_EXTRA)   # 지수 대용·상승장 후보용 ETF
         for s in extra:
             try:

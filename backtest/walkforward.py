@@ -50,6 +50,7 @@ _BASE_CANDIDATES: dict[str, dict] = {
 
 
 _PB_AM = {"strategy.name": "pullback", "strategy.trading_windows": [["09:35", "10:45"]]}   # 미국 12-09 1등 (pb_morning)
+_INV60 = {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_weight": 0.6}   # 국내 12-10 1등 (ext2_invw60)
 
 
 def candidates(market: str, lane: str = "") -> dict[str, dict]:
@@ -146,6 +147,12 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             "ext3": {**_B2S, "strategy.max_vwap_extension": 0.03},
             "ext2_bull": {**_B2S, "strategy.max_vwap_extension": 0.02,
                           "regime.bull_symbols": ["069500"] if market == "KR" else ["SPY"], "regime.bull_exit_on_weak": False},
+            # 12-10 인버스 한도·코스닥 인버스 (국내, 내일부터 쓰는 '인버스 비중 60%' 위에서)
+            **({"ext2_invr75": {**_INV60, "regime.inverse_risk": 0.0075},
+                "ext2_kqinv": {**_INV60, "regime.inverse_symbols": ["114800", "251340"], "regime.inverse_pick": "weakest"},
+                "ext2_kqinv_r75": {**_INV60, "regime.inverse_symbols": ["114800", "251340"],
+                                   "regime.inverse_pick": "weakest", "regime.inverse_risk": 0.0075}}
+               if market == "KR" else {}),
             # 12-10 실거래: 인버스를 트레일링 스톱(1,234)으로 판 지 2초 만에 1,235 에 다시 사서 6분 뒤 시장 회복으로 정리.
             # 예전 inv_cool15 는 기본 전략 위라 지금 1등(VWAP 2%)과 직접 비교가 안 됨 → 지금 1등 위에서 겨룬다 (국내만)
             **({"ext2_cool15": {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_cooldown_min": 15},

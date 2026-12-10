@@ -1593,7 +1593,7 @@ class Engine:
             ch = [i.change for i in self.regime.indices.values() if i.price]
             if not ch or min(ch) > -r.inverse_min_drop:
                 return
-        sym = inv[0]
+        sym = self._pick_inverse(inv)
         ser = self.candles.series.get(sym)
         px = self.last_price(sym)
         atr = ser.atr(14) if ser is not None and ser.seeded else None
@@ -1606,6 +1606,21 @@ class Engine:
         sig = EntrySignal(sym, px, px - r.inverse_trail_atr * atr,
                           f"하락장 대응 인버스 (시장 필터 {r.inverse_wait_min}분 이상 잠금: {self.regime.lock_reason})", 0.0, atr)
         await self._try_entry(sig)
+
+    INVERSE_INDEX = {"114800": "KOSPI", "251340": "KOSDAQ"}     # 인버스 ETF → 따라가는 지수
+
+    def _pick_inverse(self, inv: list) -> str:
+        """weakest: 그 순간 더 많이 내린 지수의 인버스 (12-10 코스닥 인버스 후보). 지수 값을 모르면 첫 번째."""
+        if getattr(self.s.regime, "inverse_pick", "first") != "weakest" or len(inv) < 2:
+            return inv[0]
+        best, low = inv[0], None
+        for s in inv:
+            st = self.regime.indices.get(self.INVERSE_INDEX.get(s, ""))
+            if st is None or not st.price:
+                continue
+            if low is None or st.change < low:
+                best, low = s, st.change
+        return best
 
     def _inverse_view(self, now) -> dict | None:
         r = self.s.regime
@@ -1723,8 +1738,10 @@ class Engine:
         if sym in self.risk.hold_symbols and sig.stop_hint:
             stop = float(round_to_tick(sig.stop_hint, "down", sec))     # 인버스 보유: ATR×k 스톱
         g = self.s.regime
-        w = float(getattr(g, "inverse_weight", 0.0) or 0.0) if sym in (g.inverse_symbols or []) else 0.0
-        qty = self.risk.size(sig.price, stop, bp, weight=w or None)
+        is_inv = sym in (g.inverse_symbols or [])
+        w = float(getattr(g, "inverse_weight", 0.0) or 0.0) if is_inv else 0.0
+        rk = float(getattr(g, "inverse_risk", 0.0) or 0.0) if is_inv else 0.0
+        qty = self.risk.size(sig.price, stop, bp, weight=w or None, risk=rk or None)
         if qty < 1:
             why0 = getattr(self.risk, 'last_size_why', '') or '자금/리스크 한도'
             self.log("info", f"{name} 진입 수량 0: {why0}", "signal")

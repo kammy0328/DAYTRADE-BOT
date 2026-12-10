@@ -218,13 +218,16 @@ class RiskManager:
             stop = min(stop, entry - sig.atr * r.min_stop_atr)
         return float(round_to_tick(stop, "down", sec_type))
 
-    def size(self, price: float, stop: float, buying_power: float, weight: float | None = None) -> int:
+    def size(self, price: float, stop: float, buying_power: float, weight: float | None = None,
+             risk: float | None = None) -> int:
         if price <= 0:
             return 0
         r = self.r
         t = self.tier()
         if weight:                                   # 인버스처럼 따로 정한 비중
             t = {**t, "weight": float(weight)}
+        if risk:                                     # 인버스처럼 따로 정한 1회 손실 한도
+            t = {**t, "risk": float(risk)}
         caps = {"종목당 비중": self.capital * t["weight"], "1회 주문 한도": t["max_order"], "주문가능 현금": buying_power * 0.98}
         limit_by = min(caps, key=caps.get)
         budget = caps[limit_by]

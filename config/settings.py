@@ -163,6 +163,10 @@ class RegimeSettings:
     inverse_max_hold_min: int = 0
     inverse_flat_band: float = 0.003
     inverse_weight: float = 0.0            # hold: 인버스 한 번에 넣는 비중 (운용 금액 대비, 0 = 일반 종목과 같음)
+    # 12-10: 비중을 60%→80% 로 올려도 같은 결과 = 1회 손실 한도(운용 금액의 0.5%)가 먼저 걸림 → 인버스만 따로 (0 = 일반과 같음)
+    inverse_risk: float = 0.0
+    # first: inverse_symbols 첫 번째만 / weakest: 그 순간 더 많이 내린 지수의 인버스 (코스피 114800 · 코스닥 251340)
+    inverse_pick: str = "first"
     # 상승장 대응: 모든 지수가 당일 bull_min_up 이상 오르고 5분봉이 20이평 위에 bull_above_bars 봉 넘게 머무는 상태가
     # bull_wait_min 분 이어지면 지수 ETF 를 사서 보유 (고점 - 1분 ATR×k 스톱, 시장 잠금이나 강세가 꺾이면 정리). 비우면 끔
     bull_symbols: list = field(default_factory=list)
