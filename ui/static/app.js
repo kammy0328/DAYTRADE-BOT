@@ -2821,6 +2821,29 @@
     }
   }
   $("#btnAsk").addEventListener("click", () => askOpen($("#askPanel").hidden));
+  // 12-11 간단히 보기: 기본은 핵심만 (자산·오늘 손익·자동매매 켜고 끄기·보유·최근 활동). 분석 패널은 '자세히'에서
+  const SIMPLE_KEY = "ui.simple";
+  function setSimple(on) {
+    document.body.classList.toggle("simple", on);
+    const b = $("#btnSimple");
+    b.textContent = on ? "자세히" : "간단히";
+    b.setAttribute("aria-pressed", String(!on));
+    b.title = on ? "분석 패널까지 모두 보기 (단축키 V)" : "핵심만 보기 (단축키 V)";
+    try { localStorage.setItem(SIMPLE_KEY, on ? "1" : "0"); } catch (e) { /* 저장 못 해도 화면은 바뀜 */ }
+    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));   // 숨겼다 보인 차트 크기 다시 맞춤
+  }
+  {
+    let on = true;
+    try { const v = localStorage.getItem(SIMPLE_KEY); if (v !== null) on = v === "1"; } catch (e) { /* 기본: 간단히 */ }
+    setSimple(on);
+  }
+  $("#btnSimple").addEventListener("click", () => setSimple(!document.body.classList.contains("simple")));
+  document.addEventListener("keydown", (e) => {
+    if ((e.key === "v" || e.key === "V") && !e.ctrlKey && !e.metaKey && !e.altKey
+        && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || "") && !document.querySelector("dialog[open]")) {
+      setSimple(!document.body.classList.contains("simple"));
+    }
+  });
   $("#askClose").addEventListener("click", () => askOpen(false));
   $("#askClear").addEventListener("click", async () => {
     $("#askLog").innerHTML = "";

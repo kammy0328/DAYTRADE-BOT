@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <script>window.UI_TOKEN = "__UI_TOKEN__";</script>
 </head>
-<body class="booting">
+<body class="simple booting">
 <div class="winctl" id="winctl" hidden>
   <button type="button" id="wMin" aria-label="최소화" title="최소화"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
   <button type="button" id="wMax" aria-label="최대화 / 이전 크기" title="최대화"><svg class="i-max" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg><svg class="i-restore" viewBox="0 0 10 10"><rect x="1.5" y="3" width="5.5" height="5.5"/><path d="M3 3V1.5h5.5V7H7"/></svg></button>
@@ -58,6 +58,7 @@
     <div class="bar-right drag-region">
       <time class="clock" id="clock">--:--:--</time>
       <span class="phase" id="phase">연결 중</span>
+      <button class="ask-btn simple-btn" id="btnSimple" type="button" title="간단히 보기 / 자세히 보기 (단축키 V)" aria-pressed="false">자세히</button>
       <button class="ask-btn" id="btnAsk" type="button" title="봇에게 묻기 (Claude) · 단축키 /" aria-expanded="false" aria-controls="askPanel">묻기</button>
       <button class="gear" id="btnSettings" type="button" title="설정" aria-label="설정">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6.6a3.4 3.4 0 100 6.8 3.4 3.4 0 000-6.8z"/><path d="M8.6 2.2h2.8l.4 2.1 1.5.8 2-.8 1.4 2.4-1.6 1.4v1.8l1.6 1.4-1.4 2.4-2-.8-1.5.8-.4 2.1H8.6l-.4-2.1-1.5-.8-2 .8-1.4-2.4 1.6-1.4V8.1L3.3 6.7l1.4-2.4 2 .8 1.5-.8z"/></svg>

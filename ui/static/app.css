@@ -1546,3 +1546,26 @@ body.leaving { opacity: 0; }
   opacity: 0; transform: translate(-50%, -8px); pointer-events: none; transition: opacity .25s ease, transform .3s var(--ease); }
 .ws-lost.in { opacity: 1; transform: translate(-50%, 0); }
 .ws-lost .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); animation: breathe 1.4s ease-in-out infinite; }
+
+/* ---------- 12-11 간단히 보기 (기본) : 핵심만 남기고 분석 패널은 '자세히'에서 ---------- */
+/* 국내·미국 화면: 지수 카드·감시 종목·차트·오늘 통계를 숨기고 보유와 활동만 넓게 */
+body.simple .runway-right .idx,
+body.simple .grid .watch, body.simple .grid .chart-panel,
+body.simple .lower .today { display: none !important; }
+body.simple .grid, body.simple .lower { grid-template-columns: minmax(0, 1fr); }
+body.simple .grid .panel, body.simple .lower .panel { border-left: 0; }
+/* 대시보드: 자산 숫자 · 오늘 카드 · 전략별 현황만 */
+body.simple #nextCard, body.simple #todayCard, body.simple #adv, body.simple .as-chart,
+body.simple .dash-mid > .panel:nth-child(2), body.simple #cmpPanel, body.simple #rvPanel, body.simple #xpPanel,
+body.simple .dash-ins, body.simple .dash-low { display: none !important; }
+body.simple .assets, body.simple .dash-mid { grid-template-columns: minmax(0, 1fr); }
+/* 장기 투자: 요약 카드 · 계획(켜고 끄기) · 중기 추세 카드만 */
+body.simple .hold-mid > .panel:first-child, body.simple .hold-low { display: none !important; }
+body.simple .hold-mid { grid-template-columns: minmax(0, 1fr); }
+body.simple .hold-mid .panel { border-left: 0; border-right: 0; }
+/* 코인: 현물·선물 탭은 요약과 거래 기록, 김프 탭은 요약과 헤지 상태 */
+body.simple .lane-mid, body.simple .lane .coin-low > .panel:last-child,
+body.simple .coin:not(.lane) .coin-mid > .panel:first-child,
+body.simple .coin:not(.lane) .coin-low > .panel:first-child { display: none !important; }
+body.simple .coin-mid, body.simple .coin-low { grid-template-columns: minmax(0, 1fr); }
+body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
