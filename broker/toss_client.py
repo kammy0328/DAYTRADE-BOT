@@ -105,6 +105,8 @@ class TossClient(MarketDataClient, TradingClient):
         self.err_counts: dict[str, int] = {}   # API 오류 (코드별, 데이터 품질 기록용. 기록할 때 비운다)
         self.retry_429 = 0                     # 한도 초과로 기다린 횟수
         self._market_hours_fns: list[Callable[[], bool]] = []
+        self._hours_by_mk: dict[str, Callable[[], bool]] = {}
+        self._stale_streak = 0                 # 받을 게 없어 '끊김'으로 다시 붙은 횟수 (체결이 오면 0)
 
     def register(self, market: str, *, on_tick=None, on_order_update=None, on_conditional_update=None,
                  on_reconnected=None, on_alert=None, is_market_hours=None) -> None:
@@ -113,6 +115,7 @@ class TossClient(MarketDataClient, TradingClient):
                                   "reconn": on_reconnected, "alert": on_alert}
         if is_market_hours:
             self._market_hours_fns.append(is_market_hours)
+            self._hours_by_mk[market] = is_market_hours
         if on_alert:
             self.on_alert = self._fanout_alert
 
@@ -129,6 +132,18 @@ class TossClient(MarketDataClient, TradingClient):
         if not self._market_hours_fns:
             return self._is_market_hours()
         return any(f() for f in self._market_hours_fns)
+
+    def _ticks_expected(self) -> bool:
+        """지금 열린 시장에 구독 종목이 있나 (체결이 와야 정상인 상태)."""
+        if not self._hours_by_mk:
+            return bool(self._desired_ticks) and self._any_market_hours()
+        for mk, fn in self._hours_by_mk.items():
+            try:
+                if self._codes(mk) and fn():
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
 
     @property
     def _desired_ticks(self) -> list[str]:
@@ -694,8 +709,12 @@ class TossClient(MarketDataClient, TradingClient):
             if self._token_version != token_v:
                 return  # 토큰이 바뀌면 이전 연결은 곧 auth-revoked → 선제 재연결
             idle = time.monotonic() - self.conn.last_msg_mono
-            if self._desired_ticks and self._any_market_hours() and idle > self.api.ws_stale_s:
+            # 12-11: 미국장 중 미국 감시 종목이 비고 국내(닫힌 장) 종목만 구독돼 체결이 안 오자 8초마다 다시 붙기를
+            # 1시간 넘게 반복했다 → 열린 시장에 구독 종목이 있을 때만 끊김으로 보고, 다시 붙어도 조용하면 기다리는 시간을 늘린다
+            limit = self.api.ws_stale_s * (2 ** min(self._stale_streak, 4))
+            if self._ticks_expected() and idle > limit:
                 self.conn.last_error = f"stale {idle:.0f}s"
+                self._stale_streak += 1
                 return
 
     async def _ws_reader(self) -> None:
@@ -725,6 +744,7 @@ class TossClient(MarketDataClient, TradingClient):
             data = frame.get("data") or {}
             if topic.startswith("trade:kr:") or topic.startswith("trade:us:"):
                 mk = "KR" if topic.startswith("trade:kr:") else "US"
+                self._stale_streak = 0
                 cb = self._h(mk, "tick", self.on_tick)
                 sym = topic[9:]
                 fol = [f["tick"] for f in self._followers.values()
