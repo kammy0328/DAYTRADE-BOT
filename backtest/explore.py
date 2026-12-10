@@ -44,6 +44,7 @@ DAY_MAX = 150          # 하루 최대 (시장별)
 KEEP = 800             # 기록 보관 조합 수 (오래된 탈락부터 지움)
 MIN_FREE_GB = 3.0      # PC 남은 메모리가 이보다 적으면 쉼 (영상 작업 등과 겹칠 때)
 MAX_MEM_LOAD = 85      # 메모리 사용률(%)이 이보다 높으면 쉼
+READY_FREE_GB = 0.8    # 본 계산의 시세 묶음을 이어 쓸 때: 남은 메모리가 이보다 적으면 쉼 (PC 가 디스크로 밀려나기 직전)
 
 
 class Stop(Exception):
@@ -769,7 +770,7 @@ _WANT: dict[str, float] = {}   # 시장별로 탐색하려고 한 마지막 시�
 _LAST: dict[str, str] = {}     # 마지막으로 시세 묶음을 만들어 탐색한 시장
 
 
-def mem_ok(loaded: bool = False) -> bool:
+def mem_ok(loaded: bool | str = False) -> bool:
     """윈도우: 남은 메모리 3GB 이상·사용률 85% 이하일 때만 (영상 작업 중엔 쉼).
     loaded: 시세 묶음을 이미 만든 뒤 → 그 묶음이 차지한 만큼 사용률이 오르므로 남은 메모리 1.5GB·사용률 95% 까지 봐 준다
     (12-09: 국내는 묶음이 커서 만들자마자 85% 를 넘겨 한 조합도 못 끝내고 조용히 멈췄다)."""
@@ -789,6 +790,8 @@ def mem_ok(loaded: bool = False) -> bool:
         m.dwLength = ctypes.sizeof(MS)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
             return True
+        if loaded == "ready":                  # 본 계산이 이미 만든 묶음을 빌려 씀 → 새로 잡는 메모리가 거의 없음
+            return m.ullAvailPhys / 1e9 >= READY_FREE_GB
         if loaded:
             return m.ullAvailPhys / 1e9 >= 1.5 and m.dwMemoryLoad <= 95
         return m.ullAvailPhys / 1e9 >= MIN_FREE_GB and m.dwMemoryLoad <= MAX_MEM_LOAD
@@ -802,7 +805,7 @@ def done_today(market: str, body: dict | None = None) -> int:
     return sum(1 for c in b["combos"].values() if datetime.fromtimestamp(c.get("t", 0)).strftime("%Y-%m-%d") == today)
 
 
-async def session(tuner, should_stop, replay=None) -> str:
+async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
     """한 번의 탐색 (잠금을 잡고 시세 묶음을 만든 뒤 조합을 하나씩). 멈출 조건이면 하던 조합만 버리고 끝낸다.
     should_stop(): True 면 멈춤 (장 시작·본 계산 대기·다른 시장 장중·메모리 부족). replay: 테스트용 리플레이 함수."""
     from backtest.auto_tune import DEFAULT, LOOKBACK, MIN_DAYS, _HOLDER, _PENDING, _replay_blocking, heavy_lock, mver
@@ -829,7 +832,7 @@ async def session(tuner, should_stop, replay=None) -> str:
         save(market, body)
         return body["status"]
 
-    loaded = {"ds": False}
+    loaded = {"ds": "ready" if ds_ready is not None else False}
     why = {"t": ""}
 
     def stop_now() -> bool:
@@ -848,7 +851,7 @@ async def session(tuner, should_stop, replay=None) -> str:
     now = time.time()
     _WANT[market] = now
     rivals = [m for m, t in _WANT.items() if m != market and now - t < 1500]
-    if _LAST.get("m") == market and rivals:
+    if _LAST.get("m") == market and rivals and ds_ready is None:
         return ""                              # 12-09: 미국이 10분마다 잠금을 다시 잡아 국내가 한 번도 못 돌았다 → 번갈아
     if stop_now():
         return ""                              # 아무것도 안 함 (예전 상태 문구를 다시 로그에 남기지 않게)
@@ -863,14 +866,17 @@ async def session(tuner, should_stop, replay=None) -> str:
     n = 0
     got = False
     try:
-        await lock.acquire()
-        got = True
-        _HOLDER.update(key=tuner.key, what="조합 탐색", since=time.time())
-        if stop_now():                         # 잠금을 기다리는 동안 본 계산 요청·장 시작이 생겼으면 시세 묶음도 만들지 않음
-            return ""
-        tuner.status = "조합 탐색: 시세 묶음 준비 중"
-        ds = await tuner._dataset(len(keys) + 2, include_today=tuner.session_done())
-        loaded["ds"] = True
+        if ds_ready is not None:               # 12-10: 본 계산이 방금 만든 묶음(잠금도 본 계산이 쥐고 있음)을 그대로 씀
+            ds = ds_ready
+        else:
+            await lock.acquire()
+            got = True
+            _HOLDER.update(key=tuner.key, what="조합 탐색", since=time.time())
+            if stop_now():                     # 잠금을 기다리는 동안 본 계산 요청·장 시작이 생겼으면 시세 묶음도 만들지 않음
+                return ""
+            tuner.status = "조합 탐색: 시세 묶음 준비 중"
+            ds = await tuner._dataset(len(keys) + 2, include_today=tuner.session_done())
+            loaded["ds"] = True
         _LAST["m"] = market
         dsd = {d.isoformat(): d for d in ds.days()}
         keys = [k for k in keys if k in dsd]

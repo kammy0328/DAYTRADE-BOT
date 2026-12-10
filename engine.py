@@ -241,6 +241,8 @@ class Engine:
         if self.mode in ("paper", "live") and isinstance(self.md, TossClient) and (not self.shadow or self.variant == "penny"):
             from backtest.auto_tune import AutoTuner
             self.tuner = AutoTuner(settings, self.md)
+            if not self.shadow and not self.tuner.lane:
+                self.tuner.explore_stop = self._explore_stop_hard   # 본 계산 뒤 같은 묶음으로 조합 탐색 (12-10)
         self._tune_task: asyncio.Task | None = None
         self._exploring = False               # 조합 탐색 중 (_tune_task 를 같이 써서 장 시작 때 함께 멈춤)
         self.collected: dict = {}             # 동전주 분봉 쌓기 (그날 한 번)
@@ -558,6 +560,12 @@ class Engine:
         except Exception:  # noqa: BLE001
             pass
         return not self._explore_stop()
+
+    def _explore_stop_hard(self) -> bool:
+        """본 계산 묶음으로 이어 하는 탐색을 멈출 조건 (본 계산 중이라 '본 계산 먼저' 같은 조건은 빼고)."""
+        if self._stopping or not getattr(self.s, "explore", True):
+            return True
+        return self._is_market_hours() or self.others_busy()
 
     def _explore_stop(self) -> bool:
         """탐색을 멈춰야 하나 (리플레이 스레드가 하루 계산할 때마다 부른다 · 읽기만 함)."""

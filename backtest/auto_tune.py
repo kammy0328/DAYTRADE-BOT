@@ -601,7 +601,10 @@ class AutoTuner:
             window = have[-min(LOOKBACK, max(len(have), MIN_DAYS)):]
             # 새로 넣은 후보가 지난 날짜 기록이 없으면 그 기간을 다시 받아 같은 날들로 비교한다
             missing = any(any(d not in mat.get(c, {}) for d in window) for c in cands)
-            n = FIRST_DAYS + 2 if len(have) < MIN_DAYS else (len(window) + 2 if missing else 3)
+            # 12-10: 조합 탐색은 PC 메모리 85% 넘으면 묶음을 따로 못 만들어 한 번도 돌지 못했다 (국내·미국 0개)
+            # → 오늘 탐색 몫이 남았으면 본 계산이 전체 기간 묶음을 받고, 끝난 뒤 그 묶음으로 탐색까지 이어서 한다
+            want_x = self._explore_wanted(len(have), done)
+            n = FIRST_DAYS + 2 if len(have) < MIN_DAYS else (len(window) + 2 if missing or want_x else 3)
             while self.busy is not None and self.busy():       # 시세 받기도 토스 API 를 많이 써서 장중엔 기다린다
                 self.status = "다른 시장이 장중이라 전략 계산을 잠시 멈췄습니다 (장이 끝나면 이어서)"
                 await asyncio.sleep(30)
@@ -665,11 +668,13 @@ class AutoTuner:
                             row[d] = v
                     self.save(mat, detail, pen, computing=True)
             self.save(mat, detail, pen)           # 다 끝남 (후보 페이퍼는 이 표시가 꺼진 뒤에만 고름)
-            del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김
-            holder.update(key="", what="", since=0.0)
+            keep = ds if want_x and len(days) >= MIN_DAYS else None
+            del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김 (탐색할 땐 판단 뒤에)
             self.progress = {}
-            lock.release()
-            got = False
+            if keep is None:
+                holder.update(key="", what="", since=0.0)
+                lock.release()
+                got = False
             mat = {k: v for k, v in self.load().items() if k in cands}
             if self.lane:
                 res = self.decide_lane(mat)
@@ -690,6 +695,18 @@ class AutoTuner:
                 res["anomaly"] = warn
                 self.status = f"자동 판단 자료 이상: {warn}. 기본 전략으로 매매합니다"
                 log.warning("%s %s", self.market, self.status)
+            if keep is not None:                   # 다음 거래일 전략을 정한 뒤, 같은 묶음으로 조합 탐색
+                st0 = self.status
+                try:
+                    from backtest import explore
+                    msg = await explore.session(self, self._explore_stop_now, ds_ready=keep)
+                    if msg:
+                        log.info("%s %s", self.market, msg)
+                except Exception:  # noqa: BLE001 — 탐색이 실패해도 자동 판단 결과는 그대로
+                    log.warning("%s 조합 탐색 (본 계산 묶음) 실패", self.market, exc_info=True)
+                finally:
+                    del keep
+                    self.status = st0
             return res
         finally:
             if got:
@@ -697,6 +714,24 @@ class AutoTuner:
                 self.progress = {}
                 lock.release()
             self.running = False
+
+    explore_stop = None        # 엔진이 넣어 줌: 탐색을 멈출 조건 (장 시작·프로그램 종료·탐색 끔)
+
+    def _explore_stop_now(self) -> bool:
+        if self.busy is not None and self.busy():
+            return True
+        f = self.explore_stop
+        return bool(f()) if f is not None else False
+
+    def _explore_wanted(self, n_have: int, done: bool) -> bool:
+        """본 계산 뒤 같은 묶음으로 조합 탐색을 할까: 메인 단타 · 성적 20일 이상 · 장 끝남 · 오늘 몫 남음 · 멈출 조건 없음."""
+        if self.lane or self.explore_stop is None or n_have < MIN_DAYS or not done:
+            return False
+        try:
+            from backtest import explore
+            return explore.done_today(self.market) < explore.DAY_MAX and not self._explore_stop_now()
+        except Exception:  # noqa: BLE001
+            return False
 
     def _ordered(self, cands: dict) -> dict:
         """계산 순서: 기본 → 지금 쓰는 전략 → 지난 2등 → 나머지. 표를 새로 만들 때 '지금 vs 2등' 비교(후보 페이퍼)가

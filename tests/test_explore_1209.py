@@ -578,3 +578,56 @@ async def test_markets_take_turns_and_memory_after_loading_is_lenient(data_dir, 
     await ex.session(at.AutoTuner(cs.Settings(), dataset_builder=build), lambda: False, replay=rep)
     assert calls and False in seen and True in seen                   # 묶음 전엔 엄격, 뒤엔 너그럽게
     assert ex._LAST["m"] == "KR"
+
+
+async def test_main_run_lends_full_dataset_to_explorer(data_dir, monkeypatch):
+    """12-10: 조합 탐색이 메모리 85% 기준에 막혀 국내·미국 모두 0개였다 → 본 계산이 전체 기간 묶음을 받아
+    다음 거래일 전략을 정한 뒤, 같은 묶음(잠금도 그대로)으로 탐색까지 이어서 한다. 엔진이 없으면(테스트·리플레이) 안 함."""
+    keys = _keys(24)
+    body = {"market": "KR", "v": at.MATRIX_VERSION, "penalty": 0, "settled": True,
+            "matrix": {"mom_base": {d: 0.001 for d in keys[2:]}}, "detail": {}}
+    (data_dir / "wf_matrix_kr.json").write_text(json.dumps(body))
+    monkeypatch.setattr(at, "_replay_blocking", lambda m, ov, ds, days, **kw: {d.isoformat(): 0.001 for d in days})
+    monkeypatch.setattr(at, "candidates", lambda m, lane="": {"mom_base": {}})
+    asked, lent = [], []
+
+    async def build(n, **kw):
+        asked.append(n)
+        return FakeDS(keys)
+
+    async def sess(tuner, stop, replay=None, ds_ready=None):
+        lent.append((ds_ready, at.heavy_lock().locked(), stop()))
+        return "탐색 3개"
+    monkeypatch.setattr(ex, "session", sess)
+    t = at.AutoTuner(cs.Settings())
+    t._dataset = build
+    monkeypatch.setattr(t, "session_done", lambda: True)
+    await t.run()
+    assert asked == [3] and not lent                     # 엔진이 안 붙은 튜너: 평소처럼 3일만, 탐색 안 함
+    t.explore_stop = lambda: False
+    await t.run()
+    assert asked[-1] == 24 and len(lent) == 1             # 전체 기간을 받고
+    ds, locked, stopped = lent[0]
+    assert isinstance(ds, FakeDS) and locked and not stopped
+    assert not at.heavy_lock().locked()                   # 끝나면 잠금을 놓음
+    t.explore_stop = lambda: True                         # 장 시작 등 → 탐색 안 하고 3일만
+    await t.run()
+    assert asked[-1] == 3 and len(lent) == 1
+
+
+async def test_session_with_lent_dataset_skips_lock_and_build(data_dir, monkeypatch):
+    keys = _keys(25)
+    _main_matrix(data_dir, keys, {"mom_base": [0.001] * 25})
+    monkeypatch.setattr(ex, "RUN_MAX", 3)
+    rep, calls = _fake_replay(lambda ov, d: 0.0005)
+
+    async def build(n):
+        raise AssertionError("묶음을 새로 만들면 안 됨")
+    tuner = at.AutoTuner(cs.Settings(), dataset_builder=build)
+    await at.heavy_lock().acquire()                         # 본 계산이 잠금을 쥔 채로 빌려줌
+    try:
+        monkeypatch.setattr(ex, "mem_ok", lambda loaded=False: loaded == "ready")   # 빌린 묶음은 느슨한 기준
+        msg = await ex.session(tuner, lambda: False, replay=rep, ds_ready=FakeDS(keys))
+    finally:
+        at.heavy_lock().release()
+    assert calls and "3개" in msg
