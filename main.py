@@ -458,6 +458,7 @@ class Runner:
         self._tg = None
         self._alloc_wake = asyncio.Event()
         upd_task = asyncio.create_task(self._update_loop())
+        self._clean_task = asyncio.create_task(self._cleanup_loop())
         # 코인 (김프 감시 + 페이퍼): 공개 시세만 쓰므로 모드와 상관없이 항상 돈다
         from coin.kimp import KimpMonitor
 
@@ -1419,6 +1420,18 @@ class Runner:
         u.clear_pending()
         n = u.prune()
         lg.info("업데이트 시작 점검 통과 (v%s)%s", to, f" · 오래된 설치 파일 {n}개 정리" if n else "")
+
+    async def _cleanup_loop(self) -> None:
+        """찌꺼기 파일 정리 (core/cleanup.py): 켜진 뒤 3분, 그 뒤 하루 한 번. 업데이트 진행 중엔 건너뜀."""
+        await asyncio.sleep(180)
+        while True:
+            try:
+                u = self.updater
+                await asyncio.to_thread(__import__("core.cleanup", fromlist=["run"]).run, u.build,
+                                        str((u.latest or {}).get("version") or ""))
+            except Exception:  # noqa: BLE001 — 정리 실패는 매매와 무관
+                logging.getLogger("main").debug("찌꺼기 정리 실패", exc_info=True)
+            await asyncio.sleep(24 * 3600)
 
     async def _update_loop(self) -> None:
         last = 0.0
