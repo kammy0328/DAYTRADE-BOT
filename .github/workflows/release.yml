@@ -37,7 +37,11 @@ jobs:
         id: ver
         run: |
           $v = "1.1.${{ github.run_number }}"
-          $info = @{ version = $v; sha = "${{ github.sha }}"; built_at = (Get-Date).ToUniversalTime().ToString("s") + "Z" }
+          # 매매 코드 지문 (화면·테스트·문서 제외): 새 버전과 같으면 앱이 화면 파일만 바꿔 끼운다 (core/ui_patch.py)
+          $ch = (python tools/code_hash.py).Trim()
+          if (-not $ch) { throw "code_hash failed" }
+          $info = @{ version = $v; sha = "${{ github.sha }}"; code_hash = $ch; built_at = (Get-Date).ToUniversalTime().ToString("s") + "Z" }
+          "code_hash=$ch" >> $env:GITHUB_OUTPUT
           $info | ConvertTo-Json | Set-Content -Encoding utf8 build_info.json
           "version=$v" >> $env:GITHUB_OUTPUT
       - name: Build (folder, for installer)
@@ -88,11 +92,14 @@ jobs:
           if (-not $notes) { $notes = "" }
           New-Item -ItemType Directory -Force pub | Out-Null
           Copy-Item DaytradeBot-Setup.exe, DaytradeBot.exe pub\
+          Compress-Archive -Path ui\static\* -DestinationPath pub\ui.zip
           $h = (Get-FileHash pub\DaytradeBot-Setup.exe -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item pub\DaytradeBot-Setup.exe).Length
+          $uh = (Get-FileHash pub\ui.zip -Algorithm SHA256).Hash.ToLower()
           $manifest = [ordered]@{
             version = "${{ steps.ver.outputs.version }}"; sha = "${{ github.sha }}";
             setup = "DaytradeBot-Setup.exe"; sha256 = $h; size = $size;
+            code_hash = "${{ steps.ver.outputs.code_hash }}"; ui_zip = "ui.zip"; ui_sha256 = $uh;
             exe = "DaytradeBot.exe"; built_at = (Get-Date).ToUniversalTime().ToString("s") + "Z"; notes = $notes.Trim()
           }
           $manifest | ConvertTo-Json | Set-Content -Encoding utf8 pub\version.json

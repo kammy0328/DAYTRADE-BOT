@@ -1533,3 +1533,16 @@ details[open] > :not(summary) { animation: logIn .25s ease; }
 .nx-row b { color: var(--ink); font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .nx-row.busy b::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #f2b33d; animation: breathe 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .nx-row.busy b::before { animation: none; } }
+
+/* 12-10 화면만 업데이트: 새 화면을 불러오기 전에 잠깐 흐려짐 (뚝 끊기지 않게) */
+body { transition: opacity .25s ease; }
+body.leaving { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { body { transition: none; } }
+
+/* 12-10 프로그램과 연결이 끊기면 위에 안내 (업데이트·재시작 동안 화면이 멈춘 듯 보이지 않게) */
+.ws-lost { position: fixed; top: 10px; left: 50%; z-index: 90; display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 999px; background: #111; border: 1px solid var(--line-2);
+  color: var(--ink); font-size: 12.5px; box-shadow: 0 6px 24px rgba(0, 0, 0, .45);
+  opacity: 0; transform: translate(-50%, -8px); pointer-events: none; transition: opacity .25s ease, transform .3s var(--ease); }
+.ws-lost.in { opacity: 1; transform: translate(-50%, 0); }
+.ws-lost .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); animation: breathe 1.4s ease-in-out infinite; }

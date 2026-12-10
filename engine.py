@@ -55,6 +55,20 @@ def _reason_kind(reason: str) -> str:
     sym = reason.split(" ", 1)[0]
     return f"{sym} {'급락' if '급락' in reason else '이평'}"
 
+
+RESUME_WINDOW_S = 600
+
+
+def resume_mark(on: bool) -> dict:
+    """업데이트·모드 전환으로 껐다 켤 때 '실행 중이던 상태 이어가기' 표시 (10분 동안 유효)."""
+    return {"on": bool(on), "at": time.time()}
+
+
+def resume_ok(v) -> bool:
+    if isinstance(v, dict):
+        return bool(v.get("on")) and time.time() - float(v.get("at") or 0) < RESUME_WINDOW_S
+    return bool(v)                       # 예전 형식 (true/false)
+
 class Engine:
     def __init__(self, settings: Settings, clock: Clock | None = None, md=None, trading=None, shadow: bool = False,
                  variant: str = "paper", lane_live: bool = False):
@@ -214,10 +228,9 @@ class Engine:
             if self.paper is not None:
                 self.paper.cash = cap
         elif self.interactive:
-            resume = self.db.kv_get(f"resume_running:{self.market}", False, shared=True)
-            self.risk.manual_pause = not bool(resume)
-            if resume:
-                self.db.kv_set(f"resume_running:{self.market}", False, shared=True)
+            self.risk.manual_pause = not resume_ok(self.db.kv_get(f"resume_running:{self.market}", False, shared=True))
+            # 12-10: 예전엔 읽자마자 지워서, 업데이트 설치가 켜진 프로그램을 한 번 더 껐다 켜자(설치 두 번 실행) 정지 상태로 켜졌다.
+            # 이제 10분 동안은 유효하게 두고, 사용자가 정지를 누르면 그때 지운다
         self.saver = None
         self._saver_px_at = 0.0
         if self.interactive and self.market == "KR" and not self.shadow:
@@ -2663,6 +2676,7 @@ class Engine:
                 self.db.kv_set("shadow_running", False)
             else:
                 self.db.kv_set("user_halt", True, shared=True)
+                self.db.kv_set(f"resume_running:{self.market}", False, shared=True)   # 정지를 눌렀으면 재시작 이어가기 취소
             await self.om.cancel_all(Purpose.ENTRY, "킬스위치")
             self.log("warn", "자동 매매 정지: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
             self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 정지했습니다", 0)

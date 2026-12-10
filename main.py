@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT))
 from broker.toss_client import REQ_PRIO, TossClient  # noqa: E402
 from config.settings import APP_DIR, DATA_DIR, ENV_PATH, USER_DIR, load_settings, set_env_value  # noqa: E402,F401
 from core.vault import Vault  # noqa: E402
-from engine import Engine  # noqa: E402
+from engine import Engine, resume_mark  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
 
 
@@ -405,14 +405,33 @@ class Runner:
         from core.updater import Updater
         self.updater = Updater()
         self.ui.on_update = self.handle_update
+        # 화면만 업데이트한 적이 있으면 그 화면 파일로 (매매 코드가 바뀐 버전을 설치했으면 예전 패치는 지움)
+        from core import ui_patch
+        from ui import server as _srv
+        try:
+            ui_patch.cleanup(self.updater.code_hash, self.updater.build)
+            self.updater.refresh_ui()
+            a = ui_patch.active(self.updater.code_hash, self.updater.build)
+            if a:
+                _srv.set_static_dir(a[0])
+        except Exception:  # noqa: BLE001
+            logging.getLogger("main").warning("화면 패치 읽기 실패, 설치본 화면으로 엽니다", exc_info=True)
+        # 지난 업데이트가 되돌려졌거나 설치가 안 끝났으면 알림
+        try:
+            self.updater.notice = self.updater.after_start()
+        except Exception:  # noqa: BLE001
+            self.updater.notice = ""
+        if self.updater.notice:
+            logging.getLogger("main").warning(self.updater.notice)
         # 설치 점검: 빠지거나 깨진 파일·시간대·구성 요소 (문제가 있으면 화면 안내 + '다시 설치')
         from core import selfcheck
-        from ui.server import STATIC as _STATIC
         try:
-            self.issues = selfcheck.run(_STATIC)
+            self.issues = selfcheck.run(_srv.static_dir())
         except Exception as e:  # noqa: BLE001
             self.issues = [f"설치 점검 실패: {e!r}"[:200]]
         self.updater.issues = self.issues
+        self._engines_up = False
+        asyncio.create_task(self._post_update_check())
         self.ui.on_telegram = self.handle_telegram
         self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
@@ -1314,6 +1333,7 @@ class Runner:
             await e.start()
             if ip_note:
                 e.status_msg = ip_note
+        self._engines_up = True
         # 페이퍼는 항상 켠다: 실거래로 도는 시장마다 옆에 가상 매매 엔진 (알고리즘 개선용 기록). 꺼지면 5분마다 다시 켠다
         await self._ensure_paper()
         keeper = asyncio.create_task(self._paper_keeper())
@@ -1367,6 +1387,39 @@ class Runner:
                 pass
         return new
 
+    async def _post_update_check(self) -> None:
+        """업데이트 직후 시작 점검. 통과하면 .ok (업데이트 배치가 지켜보기를 끝냄), 코드 문제면 .bad (배치가 이전 버전으로 되돌림).
+        토스 연결 실패 같은 네트워크 문제는 버전 탓이 아니라 되돌리지 않는다."""
+        u = self.updater
+        pend = u.pending()
+        to = str(pend.get("to") or "")
+        if not to or to != u.build:
+            return
+        lg = logging.getLogger("main")
+        for _ in range(180):                         # 엔진이 켜질 때까지 최대 3분
+            if self._engines_up or self._stop_evt.is_set():
+                break
+            await asyncio.sleep(1)
+        if not self._engines_up:
+            lg.warning("업데이트 뒤 3분 안에 엔진이 켜지지 않았습니다 (연결 대기일 수 있어 되돌리지 않음)")
+            return
+        await asyncio.sleep(20)                      # 엔진 루프가 바로 죽지 않는지 잠깐 지켜봄
+        bad = [i for i in (self.issues or []) if i.startswith(("설치 파일", "구성 요소", "화면 파일"))]
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            for t in list(getattr(e, "_tasks", []) or []):
+                if t.done() and not t.cancelled() and t.exception() is not None:
+                    bad.append(f"{m} 엔진 오류: {type(t.exception()).__name__}")
+                    break
+        if bad:
+            why = " · ".join(bad)[:200]
+            lg.error("업데이트 시작 점검 실패: %s (이전 버전 v%s 로 되돌립니다)", why, pend.get("from"))
+            u.mark_health(to, False, why)
+            return
+        u.mark_health(to, True)
+        u.clear_pending()
+        n = u.prune()
+        lg.info("업데이트 시작 점검 통과 (v%s)%s", to, f" · 오래된 설치 파일 {n}개 정리" if n else "")
+
     async def _update_loop(self) -> None:
         last = 0.0
         while True:
@@ -1376,7 +1429,9 @@ class Runner:
                 ver = (self.updater.latest or {}).get("version")
                 if self.updater.available and ver != getattr(self, "_upd_logged", None):
                     self._upd_logged = ver              # 같은 버전은 한 번만 (예전엔 10분마다 같은 줄)
-                    logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)", ver, self.updater.current)
+                    logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)%s", ver, self.updater.current,
+                                                   " · 화면만 바뀜 (다시 켜지 않고 적용)" if self.updater.ui_only else "")
+                await self.updater.prefetch()          # 설치 파일 미리 받아 두기 (누르면 받는 시간 없이 바로 설치)
             # 사용자가 '보유 정리 후 설치'로 예약했으면: 보유가 없거나 장이 끝나면 그때 설치
             if getattr(self, "_upd_pending", False) and not self._held_in_market():
                 self._upd_pending = False
@@ -1403,6 +1458,20 @@ class Runner:
             return {**u.status(), "pending": bool(getattr(self, "_upd_pending", False))}
         if getattr(self, "_upd_installing", False):     # 12-10: 같은 설치가 1초 사이 두 번 눌려 두 번 시작됐다
             return {**u.status(), "ok": True, "msg": "이미 설치를 시작했습니다. 잠시 뒤 프로그램이 다시 켜집니다."}
+        await u.check()
+        if getattr(u, "ui_only", False) and not force:                    # 화면만 바뀜: 다시 켜지 않고 화면 파일만 바꿔 끼움 (매매는 그대로)
+            from core import ui_patch
+            from ui import server as _srv
+            try:
+                ver = str(u.latest["version"])
+                d = ui_patch.apply(await u.download_ui(), ver, u.code_hash)
+                _srv.set_static_dir(d)
+                u.refresh_ui()
+            except Exception as e:  # noqa: BLE001
+                return {**u.status(), "ok": False, "msg": f"화면 업데이트 실패 (그대로 씁니다): {e}"}
+            logging.getLogger("main").info("화면만 업데이트했습니다 (v%s, 매매는 멈추지 않음)", ver)
+            return {**u.status(), "ok": True, "reload": True,
+                    "msg": f"화면만 바뀐 업데이트라 다시 켜지 않고 적용했습니다 (v{ver}). 화면을 새로 불러옵니다."}
         held = self._held_in_market()
         if held and not now:
             await u.check()
@@ -1424,7 +1493,7 @@ class Runner:
         # 보유 중이어도 업데이트 가능: 포지션·기록은 저장했다가 다시 켜질 때 그대로 이어 받는다.
         # 실행 중이던 시장은 다시 켜진 뒤에도 실행 상태로 이어간다
         for m, e in self.engines.items():
-            e.db.kv_set(f"resume_running:{m}", not e.risk.manual_pause, shared=True)
+            e.db.kv_set(f"resume_running:{m}", resume_mark(not e.risk.manual_pause), shared=True)
             e._persist_state()
         self._upd_installing = True
         try:
@@ -1688,7 +1757,7 @@ class Runner:
         logging.getLogger("main").warning("미국 모드: %s", "페이퍼 (실거래 중에도)" if paper else "전체 모드를 따름")
         if self.settings.mode == "live":                 # 실거래 중이면 엔진을 다시 띄워 바로 반영
             for e in self.engines.values():
-                e.db.kv_set(f"resume_running:{e.market}", not e.risk.manual_pause, shared=True)
+                e.db.kv_set(f"resume_running:{e.market}", resume_mark(not e.risk.manual_pause), shared=True)
             self._switch_to = self.settings.mode
             self._switch_evt.set()
         live = self.settings.mode == "live"

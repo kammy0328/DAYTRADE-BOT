@@ -31,11 +31,32 @@ ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital",
                 "refresh_account"}
 
 
+_STATIC_DIR = [STATIC]       # 화면만 업데이트하면 data/ui_patch/ui-<버전> 으로 바뀐다 (core/ui_patch.py)
+
+
+def static_dir() -> Path:
+    return _STATIC_DIR[0]
+
+
+def set_static_dir(p: Path) -> None:
+    _STATIC_DIR[0] = Path(p)
+
+
 def _asset_ver() -> str:
+    d = static_dir()
     try:
-        return str(int(max((STATIC / f).stat().st_mtime for f in ("app.js", "app.css", "index.html"))))
+        return str(int(max((d / f).stat().st_mtime for f in ("app.js", "app.css", "index.html")))) + (
+            "" if d == STATIC else f"-{d.name}")
     except OSError:
         return "0"
+
+
+async def _static(req: web.Request) -> web.StreamResponse:
+    base = static_dir().resolve()
+    p = (base / req.match_info.get("tail", "")).resolve()
+    if base not in p.parents or not p.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(p)
 
 
 @web.middleware
@@ -225,7 +246,7 @@ class UIServer:
         self.app.router.add_get("/api/intel", self.intel)
         self.app.router.add_post("/api/intel", self.intel)
         self.app.router.add_get("/ws", self.ws)
-        self.app.router.add_static("/static", STATIC, show_index=False)
+        self.app.router.add_get("/static/{tail:.+}", _static)
         self.runner: web.AppRunner | None = None
 
     @property
@@ -546,7 +567,7 @@ class UIServer:
     async def index(self, req: web.Request) -> web.StreamResponse:
         if not self._auth(req):
             return web.Response(status=403, text="이 창은 단타봇 프로그램에서만 열 수 있습니다.")
-        html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__UI_TOKEN__", self.token)
+        html = (static_dir() / "index.html").read_text(encoding="utf-8").replace("__UI_TOKEN__", self.token)
         # 화면 파일이 바뀌면 주소도 바뀌게 (창이 예전 app.js/app.css 를 캐시로 쓰지 않도록)
         html = html.replace("/static/app.css", f"/static/app.css?v={_asset_ver()}") \
                    .replace("/static/app.js", f"/static/app.js?v={_asset_ver()}")

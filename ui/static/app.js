@@ -1197,10 +1197,23 @@
     const t = $("#updToast");
     if (show) {
       $("#utTitle").textContent = `새 버전 v${u.latest} 이 있습니다 (지금 v${u.current})`;
-      $("#utNotes").textContent = u.notes || "업데이트를 누르면 내용을 확인한 뒤 설치합니다";
+      $("#utNotes").textContent = (u.notes || "업데이트를 누르면 내용을 확인한 뒤 설치합니다") + updHow(u);
+    }
+    // 지난 업데이트가 시작 점검을 통과하지 못해 되돌려졌으면 한 번 알림 (설치 점검 안내 자리)
+    if (u.notice && !S.updNoticeShown) {
+      S.updNoticeShown = true;
+      renderFix({ ...u, issues: [u.notice] });
+      $("#fxTitle").textContent = "업데이트를 되돌렸습니다";
+      $("#fxGo").hidden = true;
     }
     if (show && t.hidden) { t.hidden = false; requestAnimationFrame(() => t.classList.add("in")); }
     else if (!show && !t.hidden) { t.classList.remove("in"); setTimeout(() => { t.hidden = true; }, 300); }
+  }
+  // 이번 업데이트가 어떻게 설치되는지 한 줄 (화면만 → 다시 켜지 않음 / 설치 파일 미리 받아 둠)
+  function updHow(u) {
+    if (u.ui_only) return " · 화면만 바뀜: 다시 켜지 않고 바로 적용 (매매는 그대로)";
+    if (u.prefetched) return " · 설치 파일을 미리 받아 둬서 바로 설치됩니다";
+    return "";
   }
   // 설치 점검: 빠지거나 깨진 파일이 있으면 '다시 설치' (같은 버전이라도 최신 설치 파일로)
   let fixArm = null, fixHidden = false;
@@ -1236,6 +1249,7 @@
     $("#updOk").hidden = !(u.available && u.installable);
     $("#updNotes").hidden = !(u.available && u.notes);
     $("#updNotes").textContent = u.notes ? `바뀐 점: ${u.notes}` : "";
+    if (u.available && u.installable && !u.pending) $("#updMsg").textContent = updHow(u).replace(/^ · /, "");
     if (u.available && u.installable) {
       $("#updTitle").textContent = `새 버전 v${u.latest} 이 있습니다 (지금 v${u.current})`;
     } else if (u.available) {
@@ -1251,13 +1265,19 @@
   $("#updForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const now = $("#updOk").dataset.now === "1";
-    $("#updOk").disabled = true; $("#updMsg").textContent = "설치 파일을 받는 중… (몇십 초 걸릴 수 있습니다)";
+    $("#updOk").disabled = true;
+    $("#updMsg").textContent = UPD && UPD.ui_only ? "화면 파일을 받는 중…"
+      : UPD && UPD.prefetched ? "설치를 시작합니다…" : "설치 파일을 받는 중… (몇십 초 걸릴 수 있습니다)";
     const r = await fetch(`/api/update?t=${T}${now ? "&now=1" : ""}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
     $("#updOk").disabled = false;
     $("#updMsg").textContent = r.msg || "";
     // 장중 보유 중이면 '보유 정리 후 자동 설치'로 예약된다. 그래도 지금 설치하려면 한 번 더
     if (r.pending) { $("#updOk").dataset.now = "1"; $("#updOk").textContent = "그래도 지금 설치"; }
     if (!r.ok) { $("#updOk").hidden = true; checkUpdate(); }
+    if (r.ok && r.reload) {                       // 화면만 업데이트: 창만 새로 불러옴 (서버·매매는 그대로)
+      $("#updOk").hidden = true;
+      setTimeout(() => { document.body.classList.add("leaving"); setTimeout(() => location.reload(), 260); }, 900);
+    }
   });
 
   // ------------------------------------------------------------ 키보드 단축키
@@ -1631,7 +1651,7 @@
   }
   setInterval(() => { if (S.view === "hold") svRefresh(); }, 2000);
   // ------------------------------------------------------------ 중기 추세 (국내 · 미국)
-  const TRD = { at: 0, data: null, key: {} };
+  const TRD = { at: 0, data: null, key: {}, num: {} };
   async function trendRefresh(force) {
     if (!force && performance.now() - TRD.at < 10000) return;
     TRD.at = performance.now();
@@ -1669,6 +1689,25 @@
     const valid = va.why ? `<p class="tr-valid">${va.ok ? "<b>검증 통과</b> · " : "<b>검증 미통과</b> · "}${escapeHtml(va.why.replace(/^검증 실패: /, ""))}</p>` : "";
     box.innerHTML = head + top + `<p class="tr-why">${escapeHtml(v.why || "상태를 확인하는 중")}</p>` + rows + valid
       + `<p class="tr-note">${escapeHtml(v.note || "15:21~15:27 종가 단일가에 사서 다음 날 시가에 팝니다")}${recent ? " · 최근 " + recent : ""}</p>`;
+    trTween(box, id, live ? v.live_pnl : v.paper_value, won);
+  }
+  // 카드를 다시 그린 뒤 큰 숫자만 이전 값 → 새 값으로 (처음 그릴 때는 그대로)
+  function trTween(box, id, to, fmt) {
+    const el = box.querySelector(".tr-v");
+    const prev = TRD.num[id];
+    TRD.num[id] = to;
+    if (!el || to == null || prev == null || prev === to || reduceMotion()) return;
+    const tn = el.firstChild;                      // 숫자 텍스트 노드 (뒤의 <small> 은 그대로)
+    if (!tn || tn.nodeType !== 3) return;
+    const t0 = performance.now(), dur = 650;
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      tn.textContent = fmt(prev + (to - prev) * e);
+      if (k < 1) requestAnimationFrame(step);
+    };
+    tn.textContent = fmt(prev);
+    requestAnimationFrame(step);
+    el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump");
   }
   function renderTrend(m, v) {
     const box = $(`#tr${m}`);
@@ -1699,6 +1738,7 @@
     const next = `다음 맞춤: ${v.next ? v.next.slice(0, 7) : "다음 달"} 첫 거래일 ${krw ? "09:30" : "10:00(현지)"} 이후`;
     const note = `<p class="tr-note">${escapeHtml(v.note || "")}${v.note ? " · " : ""}${next}</p>`;
     box.innerHTML = head + top + list + valid + note;
+    trTween(box, m, val, money);
   }
   document.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-tr-share]");
@@ -2581,6 +2621,7 @@
   const XP_ST = { nb: "이웃 확인 중", wait: "자리 대기", promoted: "앞으로 검증 중", spike: "한 점만 좋음", fwdfail: "새 날짜에서 실패",
     done: "교체 조건 미달", nbdone: "이웃 조합" };
   const ppx = (v) => (v == null ? "-" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}%p`);
+  const XPW = {};                                  // 조합 탐색 진행 막대: 항목별 마지막 길이 (다시 그릴 때 거기서부터 채움)
   function renderExplore(v) {
     v = v || {};
     const on = v.on !== false;
@@ -2597,10 +2638,13 @@
       const head = `<div class="xp-sum">시험 <b>${x.n || 0}</b>개 (오늘 ${x.today || 0}) · 최근 10일에서 걸러짐 ${x.rejected10 || 0} · 전체 기간 ${x.full || 0} · 교체 조건 통과 <b>${x.passed || 0}</b></div>`;
       const pg = x.progress || {};
       const share = pg.values_total ? pg.values / pg.values_total : 0;
-      const bar = (d, t) => `<span class="xp-bar"><i style="width:${t ? Math.round(d / t * 100) : 0}%"></i></span>`;
+      const bar = (d, t, k) => {
+        const w = t ? Math.round(d / t * 100) : 0, from = XPW[`${m}:${k}`] ?? 0;
+        return `<span class="xp-bar"><i style="width:${from}%" data-w="${w}" data-k="${escapeHtml(`${m}:${k}`)}"></i></span>`;
+      };
       const prog = pg.values_total ? `<p class="xp-h">진행률</p><ul class="xp-prog">`
-        + `<li><span>시험해 본 값</span>${bar(pg.values, pg.values_total)}<b>${pg.values}/${pg.values_total}</b> <small>${Math.round(share * 100)}%</small></li>`
-        + (pg.fams || []).map((f) => `<li><span>${escapeHtml(f.label)}</span>${bar(f.done, f.total)}<b>${f.done}/${f.total}</b></li>`).join("")
+        + `<li><span>시험해 본 값</span>${bar(pg.values, pg.values_total, "all")}<b>${pg.values}/${pg.values_total}</b> <small>${Math.round(share * 100)}%</small></li>`
+        + (pg.fams || []).map((f) => `<li><span>${escapeHtml(f.label)}</span>${bar(f.done, f.total, f.label)}<b>${f.done}/${f.total}</b></li>`).join("")
         + `</ul>` + ((pg.untried || []).length ? `<p class="muted">아직 안 해 본 값이 있는 항목: ${pg.untried.map(escapeHtml).join(", ")}</p>` : "") : "";
       const lk = x.lookback;
       const lkHtml = lk ? `<p class="xp-h">비교 기간</p><ul><li><b>${lk.lb}거래일</b>`
@@ -2620,6 +2664,9 @@
         + (ev ? `<p class="xp-h">최근 일</p><ul>${ev}</ul>` : "")
         + `<p class="muted">${escapeHtml(x.status || "")}</p></div>`;
     }).join("");
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      $("#xpBody").querySelectorAll(".xp-bar i[data-w]").forEach((i) => { i.style.width = i.dataset.w + "%"; XPW[i.dataset.k] = Number(i.dataset.w); });
+    }));
   }
   $("#xpToggle").addEventListener("click", async () => {
     const on = $("#xpToggle").dataset.on !== "1";
@@ -3136,7 +3183,7 @@
   let ws, retry = 0;
   function connect() {
     ws = new WebSocket(`ws://${location.host}/ws?t=${T}`);
-    ws.onopen = () => { retry = 0; };
+    ws.onopen = () => { retry = 0; clearTimeout(S.wsLostT); $("#wsLost").classList.remove("in"); };
     ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
       const shadow = isShadowKey(m.m), base = shadow ? m.m.slice(0, -2) : m.m;
@@ -3166,7 +3213,12 @@
         case "report": renderReport(m.data); break;
       }
     };
-    ws.onclose = () => { setTimeout(connect, Math.min(5000, 500 * 2 ** retry++)); };
+    ws.onclose = () => {
+      // 12-10: 프로그램과 연결이 끊겨도 화면이 멈춘 것처럼만 보였다 → 1.5초 넘게 끊기면 위에 안내를 띄움 (다시 붙으면 사라짐)
+      clearTimeout(S.wsLostT);
+      S.wsLostT = setTimeout(() => $("#wsLost").classList.add("in"), 1500);
+      setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
+    };
   }
 
   // ------------------------------------------------------------ 체결 소리 (작게)
