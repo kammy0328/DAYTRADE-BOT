@@ -147,6 +147,11 @@ LABELS = {
 }
 from config.penny import PENNY_LABELS as _PL  # noqa: E402
 LABELS.update(_PL)
+# 후보에서 빠졌지만 PC 의 active_params 에 남아 있을 수 있는 이름 (12-10: 미국 기본이 인버스 끔이 되며 pb_am_inv_off 삭제
+# → 재시작 로그·후보 페이퍼 설명에 'pb_am_inv_off' 가 그대로 보였다). 후보 목록에는 넣지 않고 이름만 풀어 준다.
+RETIRED_LABELS = {
+    "pb_am_inv_off": "눌림 재돌파 오전 · 인버스 안 씀",
+}
 
 
 PAPER_CALIB_MIN = 20      # 체결가 비교(매수·매도 각각)가 이만큼(같은 거래 10쌍) 쌓이면 페이퍼 비교로 체결 보정
@@ -305,6 +310,8 @@ def label(name: str | None) -> str:
         return "관망"
     if name in LABELS:
         return LABELS[name]
+    if name in RETIRED_LABELS:
+        return RETIRED_LABELS[name]
     if name.startswith("miss_"):
         from backtest import missed_candidates
         return missed_candidates.labels().get(name, name)
