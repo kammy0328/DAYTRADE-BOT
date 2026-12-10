@@ -248,6 +248,11 @@ class Engine:
         self._tuned_day: str | None = None
         self._profile_dirty = False
         self._apply_auto_hold()
+        self.guard: dict = {}
+        try:
+            self._apply_guard()                       # 재시작해도 안전장치 단계 유지
+        except Exception:  # noqa: BLE001
+            log.debug("안전장치 읽기 실패", exc_info=True)
 
         self.phase = Phase.CLOSED
         self.day: date = self.clock.now().date()
@@ -346,12 +351,41 @@ class Engine:
                + (f"\n리플레이 체결 보정 {rep['penalty_ticks']}틱 적용 중" if rep.get("penalty_ticks") else "")
                + (f"\n가상 결과가 리플레이보다 꾸준히 나빠 체결 보정을 {rep['lane_bump']}틱으로 올렸습니다" if rep.get("lane_bump") else "")
                + (f"\n진단: {doc['verdict']} · {doc['text']} → {doc['action']}" if doc.get("verdict") not in (None, "기록 부족") else ""))
+        g = rep.get("guard")
+        if g:
+            txt += f"\n실거래 안전장치: {g['text']}"
+            self._apply_guard(g, rep.get("guard_prev", 0))
         self.last_compare = txt
         self.journal.write(self.clock.now(), "compare", **rep)
         from storage.day_report import write_day_report
         write_day_report(self)
         self.log("info", "실제 vs 리플레이: " + txt.replace("\n", " · "))
         self.notifier.fire("COMPARE", "실제 vs 리플레이\n" + txt, 0)
+
+    GUARD_TXT = {1: "수량 절반", 2: "신규 매수 멈춤 (페이퍼는 계속)"}
+
+    def _apply_guard(self, g: dict | None = None, prev: int | None = None) -> None:
+        """실거래 안전장치 (12-10): 최근 5일 실제가 리플레이보다 1%p 넘게 나쁘면 수량 절반, 10일 2%p 넘게 나쁘면 신규 매수 멈춤.
+        차이가 0.5%p 안으로 돌아오면 원래대로. 실거래 메인 엔진에만."""
+        if self.mode != "live" or getattr(self, "shadow", False) or self.tuner is None:
+            return
+        if g is None:
+            from backtest.auto_tune import _read_calib
+            try:
+                g = _read_calib(self.tuner.calib_path).get("guard") or {}
+            except Exception:  # noqa: BLE001
+                g = {}
+        lv = int(g.get("level", 0) or 0)
+        self.risk.guard_factor = 0.5 if lv == 1 else 1.0
+        msg = f"실거래 안전장치: {g.get('text', '')} → {self.GUARD_TXT.get(lv, '')}"
+        if lv == 2:
+            self.risk.auto_hold = msg
+        elif self.risk.auto_hold.startswith("실거래 안전장치"):
+            self.risk.auto_hold = ""
+        self.guard = {"level": lv, **{k: g.get(k) for k in ("gap5", "gap10", "n", "text")}}
+        if prev is not None and prev != lv:
+            what = self.GUARD_TXT.get(lv, "원래 수량으로 돌아감")
+            self._alert("GUARD", f"{msg if lv else '실거래 안전장치 풀림: ' + g.get('text', '')} ({what})")
 
     def doctor_view(self) -> dict | None:
         """자동 진단 (최근 실제 vs 리플레이). 비교 기록은 장 마감 뒤에만 늘어나므로 한 번 읽어 두고 비교 때 갱신."""
@@ -837,10 +871,17 @@ class Engine:
         iso = today.isoformat()
         st = db.kv_get("autoblock", {}, shared=True) or {}
         off = db.kv_get("autoblock_off", {}, shared=True) or {}
+        # 12-10: 인버스·상승장 ETF 는 국면 대응 수단이라 빼지 않는다. 리플레이는 늘 살 수 있다고 계산하는데
+        # 실거래만 2주 막히면 검증한 전략과 다르게 돈다 (12-10 KODEX 인버스가 이렇게 막혔음)
+        hedge = set(self._inverse()) | set(self._bull())
         if not self.shadow:
             added = []
+            gone = [v.get("name", k) for k, v in st.items() if k in hedge]
+            st = {k: v for k, v in st.items() if k not in hedge}
+            if gone:
+                self.log("info", f"국면 대응 ETF 는 자주 진 종목 제외에서 뺍니다 (리플레이와 같게): {', '.join(gone)}", "scanner")
             for sym, a in losing_symbols(db).items():
-                if (st.get(sym) or {}).get("until", "") >= iso or off.get(sym, "") >= iso:
+                if sym in hedge or (st.get(sym) or {}).get("until", "") >= iso or off.get(sym, "") >= iso:
                     continue
                 st[sym] = {"name": a["name"], "until": (today + timedelta(days=BLOCK_DAYS)).isoformat(), "since": iso,
                            "reason": f"자주 진 종목: 최근 {a['n']}회 중 {a['win']}승 · 수익률 합 {a['ret'] * 100:+.1f}%"}
@@ -850,7 +891,8 @@ class Engine:
             if added:
                 self.log("info", f"자주 진 종목을 2주 동안 신규 매수에서 뺍니다: {', '.join(added)}", "scanner")
         self.scanner.auto_block = {k: f"{v['reason']} ({v['until'][5:].replace('-', '/')}까지 제외)"
-                                   for k, v in st.items() if v.get("until", "") >= iso and off.get(k, "") < iso}
+                                   for k, v in st.items() if v.get("until", "") >= iso and off.get(k, "") < iso
+                                   and k not in hedge}
         self.autoblock_view = [{"symbol": k, "name": v.get("name", k), "reason": v["reason"], "until": v["until"]}
                                for k, v in sorted(st.items()) if k in self.scanner.auto_block]
 
@@ -2997,4 +3039,5 @@ class Engine:
             snap["logs"] = list(self.events.log_history)[-150:]
             snap["settings"] = self.settings_view()
             snap["clock_skew"] = self.clock_skew
+            snap["guard"] = self.guard
         return snap

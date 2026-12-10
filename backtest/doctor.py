@@ -59,3 +59,31 @@ def lane_bump(hist: list[dict], cal: dict) -> int | None:
     if gap < LANE_BUMP_GAP and cur < LANE_BUMP_MAX:
         return cur + 1
     return None
+
+
+# ------------------------------------------------------------------ 실거래 안전장치 (12-10)
+GUARD_HALF = (5, -0.01)     # 최근 5번 실거래 비교에서 실제가 리플레이보다 합계 1%p 넘게 나쁘면 수량 절반
+GUARD_STOP = (10, -0.02)    # 최근 10번에서 2%p 넘게 나쁘면 실거래 신규 매수 멈춤 (페이퍼는 계속)
+GUARD_BACK = -0.005         # 최근 5번 차이가 0.5%p 안으로 돌아오면 원래대로
+
+
+def live_guard(hist: list[dict], prev: int = 0) -> dict:
+    """실거래가 같은 날 리플레이를 못 따라가면 단계적으로 줄인다. 장이 나빠 리플레이도 잃은 날은 차이가 작아 걸리지 않는다.
+    반환: {level: 0 정상 · 1 절반 · 2 멈춤, gap5, gap10, n, text}"""
+    rows = sorted((h for h in hist if h.get("mode") == "live" and h.get("actual_pct") is not None
+                   and h.get("replay_pct") is not None), key=lambda h: h.get("day", ""))
+    gaps = [h["actual_pct"] - h["replay_pct"] for h in rows]
+    g5 = sum(gaps[-GUARD_HALF[0]:]) if len(gaps) >= GUARD_HALF[0] else None
+    g10 = sum(gaps[-GUARD_STOP[0]:]) if len(gaps) >= GUARD_STOP[0] else None
+    if g10 is not None and g10 < GUARD_STOP[1]:
+        level = 2
+    elif g5 is not None and g5 < GUARD_HALF[1]:
+        level = 2 if prev == 2 and g10 is not None and g10 < GUARD_STOP[1] / 2 else 1
+    elif g5 is not None and g5 >= GUARD_BACK:
+        level = 0
+    else:
+        level = min(prev, 1)              # -1%p ~ -0.5%p: 멈춤은 풀되 절반은 유지 (오락가락하지 않게)
+    f = lambda v: "-" if v is None else f"{v * 100:+.2f}%p"   # noqa: E731
+    text = (f"실거래 {len(gaps)}일 · 리플레이와 차이 최근 5일 {f(g5)} · 10일 {f(g10)}"
+            + ("" if len(gaps) >= GUARD_HALF[0] else " (5일부터 판단)"))
+    return {"level": level, "gap5": g5, "gap10": g10, "n": len(gaps), "text": text}

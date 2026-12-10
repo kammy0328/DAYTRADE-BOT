@@ -146,6 +146,11 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             "ext3": {**_B2S, "strategy.max_vwap_extension": 0.03},
             "ext2_bull": {**_B2S, "strategy.max_vwap_extension": 0.02,
                           "regime.bull_symbols": ["069500"] if market == "KR" else ["SPY"], "regime.bull_exit_on_weak": False},
+            # 12-10 실거래: 인버스를 트레일링 스톱(1,234)으로 판 지 2초 만에 1,235 에 다시 사서 6분 뒤 시장 회복으로 정리.
+            # 예전 inv_cool15 는 기본 전략 위라 지금 1등(VWAP 2%)과 직접 비교가 안 됨 → 지금 1등 위에서 겨룬다 (국내만)
+            **({"ext2_cool15": {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_cooldown_min": 15},
+                "ext2_strict": {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_min_drop": 0.01}}
+               if market == "KR" else {}),
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
             "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%

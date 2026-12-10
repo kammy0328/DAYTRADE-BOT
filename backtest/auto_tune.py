@@ -94,6 +94,8 @@ LABELS = {
     "ext2_invw80": "거래량 2배 + 단계별 청산 · VWAP 2% · 인버스 비중 80%",
     "ext3": "거래량 2배 + 단계별 청산 · VWAP 이격 +3% 까지",
     "ext2_bull": "거래량 2배 + 단계별 청산 · VWAP 2% · 상승장 지수 ETF",
+    "ext2_cool15": "거래량 2배 + 단계별 청산 · VWAP 2% · 인버스 판 뒤 15분 쉼",
+    "ext2_strict": "거래량 2배 + 단계별 청산 · VWAP 2% · 인버스는 -1% 넘게 내린 날만",
     "pb_am2": "눌림 재돌파 오전 + 마감 1시간",
     "pb_am_rvol2": "눌림 재돌파 오전 · 거래량 2배부터",
     "pb_am_amt10": "눌림 재돌파 오전 · 거래대금 1천만 달러부터",
@@ -517,8 +519,14 @@ class AutoTuner:
         cal["penalty_ticks"] = _final_pen(cal)
         _write_calib(self.calib_path, cal)
         rep["penalty_ticks"] = cal["penalty_ticks"]
-        from backtest.doctor import diagnose
+        from backtest.doctor import diagnose, live_guard
         rep["doctor"] = diagnose(hist, int(cal["penalty_ticks"]))
+        if not self.lane:                          # 실거래 안전장치 (메인 단타만)
+            g = live_guard(hist, int((cal.get("guard") or {}).get("level", 0)))
+            rep["guard_prev"] = int((cal.get("guard") or {}).get("level", 0))
+            cal["guard"] = g
+            _write_calib(self.calib_path, cal)
+            rep["guard"] = g
         return rep
 
     # ------------------------------------------------------------------ 실행

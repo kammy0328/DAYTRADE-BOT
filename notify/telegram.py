@@ -20,7 +20,7 @@ log = logging.getLogger("telegram")
 ICON = {
     "SUMMARY": "📊", "WEEKLY": "🗓", "BRIEF": "🔔", "REPORT": "📋", "COMPARE": "🔍",
     "ALLOC": "💰", "ASSET": "📉", "SAVE": "🌱", "ARM": "▶️", "HALT": "⏸",
-    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏳", "FILL_GAP": "⚖️", "LANE": "🚀",
+    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏳", "FILL_GAP": "⚖️", "LANE": "🚀", "GUARD": "🚦",
     # 경고: 종류마다 다른 그림 (예전엔 모두 ⚠️ 라 휴대폰 알림 목록에서 구분이 안 됨)
     "IP_BLOCKED": "🚫", "TOKEN": "🔑", "WS_DOWN": "📡", "CLOCK": "⏰", "SAFE_MODE": "🛡", "REJECT_PAUSE": "⛔",
     "SELFCHECK": "🧰", "WAKE": "💤", "ODD_FILL": "❓", "STALL": "🐢", "EXPLORE": "🔬",

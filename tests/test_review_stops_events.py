@@ -136,3 +136,22 @@ def test_weekly_report_has_review_and_stops():
           "stops": {"KR": {"live": {"n": 9, "recovered": 5, "recovered_pct": 0.55, "hint": "손절 폭이 좁을 수 있음"}}}}
     txt = format_weekly(ov, now)
     assert "[AI 주간 진단]" in txt and "손절 9회 중" in txt
+
+
+def test_autoblock_skips_regime_etfs(settings, data_dir):
+    """인버스·상승장 ETF 는 국면 대응 수단이라 자주 진 종목 제외에 넣지 않고, 이미 들어 있으면 뺀다 (12-10)."""
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings)
+    try:
+        e.s.regime.inverse_symbols = ["INV"]
+        e.db.kv_set("autoblock", {"INV": {"name": "인버스", "until": "2099-01-01", "since": "2026-12-10", "reason": "x"}},
+                    shared=True)
+        e.db._query = lambda sql, args=(): ([{"symbol": s, "name": s, "net": -100, "entry_price": 1000, "qty": 10}
+                                             for s in ("A", "INV")] * 3 if "FROM trades" in sql else [])
+        e._refresh_autoblock()
+        assert "A" in e.scanner.auto_block and "INV" not in e.scanner.auto_block
+        e.db._query = type(e.db)._query.__get__(e.db)
+        assert "INV" not in (e.db.kv_get("autoblock", {}, shared=True) or {})
+    finally:
+        e.db.close()

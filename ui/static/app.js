@@ -269,6 +269,7 @@
     if (s.risk.safe_mode) notes.push(`안전 모드: ${s.risk.safe_mode}. 잔고가 다시 맞으면 자동으로 풀립니다.`);
     if (s.risk.event_factor < 1 && s.risk.event_reason) notes.push(`경제 일정: 지금 매수 수량 절반 (${s.risk.event_reason})`);
     if (s.risk.vol_factor < 1 && s.risk.vol_reason) notes.push(`변동성 큰 동안 매수 수량 절반: ${s.risk.vol_reason}`);
+    if (s.guard && s.guard.level === 1) notes.push(`실거래 안전장치: 수량 절반 (${s.guard.text}). 차이가 0.5%p 안으로 돌아오면 원래대로.`);
     if (s.risk.paused) notes.push(`신규 진입 일시 중단: ${s.risk.pause_reason}`);
     if (s.risk.slow_reason) notes.push(s.risk.slow_reason);
     renderCapTip(s);

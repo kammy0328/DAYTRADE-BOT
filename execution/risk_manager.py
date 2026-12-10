@@ -237,7 +237,8 @@ class RiskManager:
                 why = (f"손절폭이 넓음: 1주 손실 {price - stop:,.2f} > 거래당 허용 손실 {self.capital * t['risk']:,.0f}"
                        f" (운용 금액의 {t['risk'] * 100:.2f}%)")
             qty = min(qty, risk_qty)
-        f = self.size_factor * self.event_factor_now() * getattr(self, "vol_factor", 1.0)
+        f = (self.size_factor * self.event_factor_now() * getattr(self, "vol_factor", 1.0)
+             * getattr(self, "guard_factor", 1.0))      # 실거래 안전장치 (실제가 리플레이를 못 따라가면 절반)
         if f < 1.0 and qty > 1:
             qty = max(1, math.floor(qty * f))
         self.last_size_why = why if qty < 1 else ""      # '진입 수량 0' 이유 (화면·로그)
