@@ -39,6 +39,8 @@ class SymbolSeries:
         self.hist_cum: dict[int, float] = {}  # minute_of_day -> 과거 평균 누적 거래량
         self.seeded = False
         self.daily_atr: float | None = None   # 일봉 ATR(14) — ORB 손절폭 기준
+        self.prev_close: float | None = None  # 전일 종가 (시초 갭 계산)
+        self.prev_change: float | None = None  # 전일 등락률 (전일 급등주 필터)
         self.or_high: float | None = None     # 시초 구간(Opening Range) 고가/저가
         self.or_low: float | None = None
         self.or_state = ""                    # "" 미판정 | armed | skip | done
@@ -59,6 +61,34 @@ class SymbolSeries:
             return None
         base = self.hist_cum[max(keys)]
         return self.cum_vol / base if base > 0 else None
+
+    def today_open(self, now: datetime, open_hm: str) -> float | None:
+        """오늘 정규장 첫 1분봉 시가 (아직 없으면 None)."""
+        h, m = (int(x) for x in open_hm.split(":"))
+        o = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        for b in self.bars1:
+            if b.start >= o and b.start.date() == now.date():
+                return b.open
+        c = self.cur1
+        if c is not None and c.start >= o and c.start.date() == now.date():
+            return c.open
+        return None
+
+    def day_gate(self, now: datetime, open_hm: str, min_gap: float, prev_min: float) -> str:
+        """급등주 필터: 통과하면 '', 아니면 이유. 기준 값이 없으면(전일 종가 모름) 사지 않는다."""
+        if prev_min > 0:
+            if self.prev_change is None:
+                return "전일 등락률 모름"
+            if self.prev_change < prev_min:
+                return f"전일 {self.prev_change * 100:+.1f}% < {prev_min * 100:.0f}%"
+        if min_gap > 0:
+            op = self.today_open(now, open_hm)
+            if not self.prev_close or op is None:
+                return "시초 갭 모름"
+            g = op / self.prev_close - 1
+            if g < min_gap:
+                return f"시초 갭 {g * 100:+.1f}% < {min_gap * 100:.0f}%"
+        return ""
 
     def closed1(self, n: int) -> list[Candle]:
         return list(self.bars1)[-n:] if n > 0 else []

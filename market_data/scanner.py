@@ -374,13 +374,18 @@ class Scanner:
         if cached and cached[0] == now.date():
             ser = self.candles.get(symbol)
             ser.hist_cum, ser.daily_atr = cached[1], cached[2]
+            ser.prev_close, ser.prev_change = (cached[3], cached[4]) if len(cached) > 4 else (None, None)
             return
         days = self.sc.rvol_lookback_days
         try:
             daily = await self.md.get_daily_candles(symbol, max(days + 2, 16))
         except BrokerError:
             daily = []
-        self.candles.get(symbol).daily_atr = daily_atr([d for d in daily if d["t"].date() < now.date()])
+        past = [d for d in daily if d["t"].date() < now.date() and d.get("c")]
+        ser0 = self.candles.get(symbol)
+        ser0.daily_atr = daily_atr(past)
+        ser0.prev_close = float(past[-1]["c"]) if past else None                       # 12-10 시초 갭·전일 급등 필터
+        ser0.prev_change = (float(past[-1]["c"]) / float(past[-2]["c"]) - 1) if len(past) >= 2 and past[-2]["c"] else None
         past_days = [d["t"].date() for d in daily if d["t"].date() < now.date()][-days:]
         result = []
         for d in past_days:
@@ -413,4 +418,4 @@ class Scanner:
         if result:
             self.candles.set_history_profile(symbol, result)
         ser = self.candles.get(symbol)
-        self._hist[symbol] = (now.date(), ser.hist_cum, ser.daily_atr)
+        self._hist[symbol] = (now.date(), ser.hist_cum, ser.daily_atr, ser.prev_close, ser.prev_change)

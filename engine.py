@@ -1035,7 +1035,8 @@ class Engine:
                 asyncio.ensure_future(self._exit(sig.symbol, sig.qty, sig.reason, sig.note))
         elif self._tick_strategy and self.phase == Phase.TRADING and t.symbol in self.scanner.watch:
             ser = self.candles.series.get(t.symbol)
-            if ser is not None and ser.seeded and not self._past_entry_window() and not self._outside_windows():
+            if (ser is not None and ser.seeded and not self._past_entry_window() and not self._outside_windows()
+                    and not self._day_gate(ser)):
                 es = self.strategy.on_tick(t.symbol, t.price, ser, self.clock.now())
                 if es is not None:
                     asyncio.ensure_future(self._try_entry(es))
@@ -1126,6 +1127,8 @@ class Engine:
         if not ser or not ser.seeded:
             return
         if symbol in self.risk.hold_symbols:          # 인버스 보유 모드는 단타 신호로 사지 않음
+            return
+        if self._day_gate(ser):                       # 급등주 후보: 시초 갭·전일 급등 조건 (기본은 꺼짐)
             return
         sig = self.strategy.on_bar_close(symbol, bar, ser, self.clock.now())
         if sig is not None:
@@ -1656,6 +1659,12 @@ class Engine:
             return False
         from strategy.pullback import in_windows
         return not in_windows(self.clock.now().astimezone(self.tz), w)
+
+    def _day_gate(self, ser) -> str:
+        st = self.s.strategy
+        if not (st.min_gap_pct > 0 or st.prev_day_min_change > 0):
+            return ""
+        return ser.day_gate(self.clock.now(), self.s.profile.open_hm, st.min_gap_pct, st.prev_day_min_change)
 
     async def _try_entry(self, sig: EntrySignal) -> None:
         sym = sig.symbol

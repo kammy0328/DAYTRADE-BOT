@@ -197,6 +197,9 @@ class StrategySettings:
     entry_offset_ticks: int = 1       # 지정가 = 현재가 + N틱
     entry_window_end: str = ""        # 이 시각(현지) 이후 신규 진입 안 함. 빈 값이면 schedule.entry_cutoff 까지
     min_atr_cost_mult: float = 0.0    # 1분봉 ATR/가격 ≥ 왕복비용 × k 인 종목만 (0이면 미사용)
+    # 12-10 급등주 미리 잡기 후보 (리플레이로 겨룸, 0 = 미사용)
+    min_gap_pct: float = 0.0          # 오늘 시가가 전일 종가보다 이만큼 이상 높게 시작한 종목만 (시초 갭)
+    prev_day_min_change: float = 0.0  # 전일 등락률이 이만큼 이상인 종목만 (전일 급등주 다음 날)
 
 
 @dataclass

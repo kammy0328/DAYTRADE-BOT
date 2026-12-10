@@ -151,6 +151,9 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             **({"ext2_cool15": {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_cooldown_min": 15},
                 "ext2_strict": {**_B2S, "strategy.max_vwap_extension": 0.02, "regime.inverse_min_drop": 0.01}}
                if market == "KR" else {}),
+            # 12-10 '급등주 미리 찾아 들어가기': 시초 갭으로 시작한 종목 · 전일 급등주 다음 날 (리플레이로 겨룸, 이길 때만 바뀜)
+            # 시초 구간 돌파(ORB)는 12-07 전 종목 대상으로 국내 -6.4%·미국 -5.0% 였다 → 갭 종목만 + 단계 청산으로 다시 본다
+            **_surge(market),
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
             "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%
@@ -160,6 +163,21 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             **missed_candidates.active(market),          # 막힌 신호가 자꾸 올랐던 조건만 한 단계 낮춘 후보
             **ai_candidates.active(market),            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
             **explore.active(market)}                  # 조합 탐색에서 올린 조합 (최대 3개, 앞으로 검증을 통과해야 고름)
+
+
+def _surge(market: str) -> dict:
+    """급등주 후보 (12-10). 지금 시장별 1등 위에 조건을 얹은 것 + 시초 구간 돌파 변형."""
+    lead = {**_B2S, "strategy.max_vwap_extension": 0.02} if market == "KR" else dict(_PB_AM)
+    orb_staged = {"strategy.name": "orb", "risk.exit_mode": "staged"}   # 손절은 ORB(시초 저가·일봉 ATR), 청산만 단계별
+    return {
+        "gap3_orb": {"strategy.name": "orb", "strategy.min_gap_pct": 0.03},                 # 갭 3%+ · 시초 5분 고가 돌파 · 장 마감까지
+        "gap3_orb_st": {**orb_staged, "strategy.min_gap_pct": 0.03},                       # 같은 진입 · 단계별 청산
+        "gap3_lead": {**lead, "strategy.min_gap_pct": 0.03},                               # 지금 1등을 갭 3%+ 종목에서만
+        # 급등주는 장중 등락률이 감시 상한(국내 12%)을 넘기 쉬워 빠진다 → 상한 20% 로 넓힌 변형도 같이
+        "gap3_lead_wide": {**lead, "strategy.min_gap_pct": 0.03, "scanner.change_max": 0.20},
+        "prev10_lead": {**lead, "strategy.prev_day_min_change": 0.10},                     # 지금 1등을 전일 +10% 종목에서만
+        "prev10_pb": {"strategy.name": "pullback", "strategy.prev_day_min_change": 0.10},  # 전일 급등주 다음 날 눌림 재돌파
+    }
 
 
 def make_settings(market: str, overrides: dict, base: Settings | None = None, lane: str = "") -> Settings:
