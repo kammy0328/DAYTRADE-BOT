@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -284,6 +285,14 @@ class Updater:
         log_path = setup.with_suffix(".log")
         pid = os.getpid()
         image = re.split(r"[\\/]", str(app_exe))[-1]          # 실행 파일 이름만 (tasklist·taskkill 용)
+        app_dir = str(app_exe)[: -len(image)].rstrip("\\/") or "."
+        lock = setup.with_name("install.lock")
+        # 12-10: 설치가 끝났는지 종료 코드로만 봐서, 성공해도 다시 설치를 돌리거나(두 번째 설치가 _internal 을 지우다
+        # 파일이 쓰는 중이라 멈춤 → 설치가 반쯤 지워짐), 덜 된 설치로 프로그램을 켰다 → 설치된 버전·화면 파일·웹뷰 파일로 확인
+        check = (f'findstr /C:"{to}" "{app_dir}\\install_manifest.json" >nul 2>&1 && '
+                 f'if exist "{app_dir}\\_internal\\ui\\static\\app.js" '
+                 f'if exist "{app_dir}\\_internal\\webview\\lib\\runtimes\\win-arm64\\native\\WebView2Loader.dll" set ok=1')
+        verify = ["set ok=0", check] if to else ["set ok=1"]
         # 프로그램이 완전히 꺼질 때까지 기다린 뒤 설치한다 (최대 3분). 예전엔 3초만 기다려서, 아직 종료 중인
         # 프로그램이 파일을 잡고 있는 동안 설치가 _internal 을 지우고 다시 깔다 일부 파일(tzdata)이 빠진 적이 있다
         bat.write_text("\r\n".join([
@@ -298,15 +307,31 @@ class Updater:
             "ping -n 2 127.0.0.1 >nul",
             "goto wait",
             ":go",
+            # 같은 업데이트 배치가 두 번 돌지 않게 (폴더 만들기는 한 번만 성공함)
+            f'mkdir "{lock}" 2>nul || exit /b 0',
+            f'taskkill /IM "{image}" /F >nul 2>&1',
             "ping -n 3 127.0.0.1 >nul",
             f'"{setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{log_path}"',
-            "if errorlevel 1 (",
-            "  ping -n 6 127.0.0.1 >nul",
-            f'  "{setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{log_path}.retry"',
-            ")",
+            *verify,
+            "if %ok%==1 goto installed",
+            f'taskkill /IM "{image}" /F >nul 2>&1',
+            "ping -n 8 127.0.0.1 >nul",
+            f'"{setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{log_path}.retry"',
+            *verify,
+            "if %ok%==1 goto installed",
+        ] + ([                                           # 두 번 다 덜 됐으면 지금 버전으로 다시 설치
+            f'"{prev}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{prev.with_suffix(".restore.log")}"',
+            f'echo 설치가 끝나지 않아 v{self.build} 로 다시 설치함> "{health_file(to, False)}"',
+            f'rmdir "{lock}" 2>nul',
             "ping -n 2 127.0.0.1 >nul",
             f'start "" "{app_exe}"',
-        ] + (self._watch_lines(prev, app_exe, image, to) if prev and to else []) + [""]), encoding="utf-8")
+            "goto end",
+        ] if prev and to else []) + [
+            ":installed",
+            f'rmdir "{lock}" 2>nul',
+            "ping -n 2 127.0.0.1 >nul",
+            f'start "" "{app_exe}"',
+        ] + (self._watch_lines(prev, app_exe, image, to) if prev and to else [":end"]) + [""]), encoding="utf-8")
         return bat
 
     @staticmethod
@@ -348,6 +373,12 @@ class Updater:
             health_file(to, ok).unlink(missing_ok=True)
         (upd_dir() / "pending.json").write_text(json.dumps({"from": self.build, "to": to, "prev": str(prev or "")}),
                                               encoding="utf-8")
+        lk = upd_dir() / "install.lock"                   # 지난 업데이트가 중간에 끊겨 남은 표시 (10분 넘은 것만)
+        if lk.exists() and time.time() - lk.stat().st_mtime > 600:
+            try:
+                lk.rmdir()
+            except OSError:
+                pass
         bat = self.write_script(setup, Path(sys.executable), prev, to)
         # 검은 cmd 창이 보이지 않게: VBScript 로 배치를 '숨김(0)' 창으로 실행
         vbs = bat.with_suffix(".vbs")

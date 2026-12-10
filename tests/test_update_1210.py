@@ -184,3 +184,52 @@ def test_resume_flag_survives_double_start(monkeypatch):
     assert not eng.resume_ok(v)                               # 오래된 표시는 무시
     assert not eng.resume_ok(eng.resume_mark(False))
     assert eng.resume_ok(True) and not eng.resume_ok(False)   # 예전 형식
+
+
+def test_batch_verifies_install_and_runs_once(data, tmp_path):
+    """12-10 밤: 성공한 설치 뒤 한 번 더 설치가 돌아 _internal 을 지우다 멈춰 설치가 반쯤 지워졌다 (웹뷰 파일 없음 → 안 켜짐)."""
+    u = up.Updater()
+    u.current = u.build = "1.1.126"
+    d = up.upd_dir()
+    d.mkdir(parents=True)
+    prev = d / "DaytradeBot-Setup-1.1.126.exe"
+    txt = u.write_script(d / "DaytradeBot-Setup-1.1.127.exe", up.Path(r"C:\A\DaytradeBot.exe"), prev, "1.1.127").read_text(
+        encoding="utf-8")
+    assert "install.lock" in txt and "|| exit /b 0" in txt                     # 배치 두 번 실행 방지
+    assert 'findstr /C:"1.1.127"' in txt and "win-arm64" in txt and "ui\\static\\app.js" in txt
+    assert "if errorlevel 1 (\r\n  ping -n 6" not in txt                       # 종료 코드만 보고 다시 설치하지 않음
+    assert txt.index(":installed") > txt.index("Setup-1.1.126.restore.log")      # 두 번 다 덜 되면 지금 버전으로
+    assert txt.count("goto installed") == 2
+
+
+async def test_update_double_click_is_blocked_before_network(monkeypatch):
+    import asyncio
+    import main as m
+    r = m.Runner.__new__(m.Runner)
+    gate = asyncio.Event()
+
+    class U:
+        def status(self):
+            return {}
+    r.updater = U()
+
+    async def slow(u, now, force):
+        await gate.wait()
+        return {"ok": True, "msg": "first"}
+    r._handle_update_apply = slow
+    t1 = asyncio.create_task(r.handle_update(True))
+    await asyncio.sleep(0)
+    second = await r.handle_update(True)
+    assert "진행 중" in second["msg"]
+    gate.set()
+    assert (await t1)["msg"] == "first"
+
+
+def test_start_crash_marks_new_version_bad(data, monkeypatch):
+    import main as m
+    d = up.upd_dir()
+    d.mkdir(parents=True)
+    (d / "pending.json").write_text(json.dumps({"from": "1.1.122", "to": "1.1.126"}))
+    monkeypatch.setattr(up, "build_info", lambda: {})                           # 설치가 덜 돼 버전 파일 없음 → dev
+    m._mark_start_failed(RuntimeError("Cannot find win-arm64"))
+    assert "win-arm64" in up.health_file("1.1.126", False).read_text(encoding="utf-8")

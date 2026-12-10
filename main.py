@@ -1456,8 +1456,17 @@ class Runner:
             if refresh:
                 await u.check()
             return {**u.status(), "pending": bool(getattr(self, "_upd_pending", False))}
-        if getattr(self, "_upd_installing", False):     # 12-10: 같은 설치가 1초 사이 두 번 눌려 두 번 시작됐다
-            return {**u.status(), "ok": True, "msg": "이미 설치를 시작했습니다. 잠시 뒤 프로그램이 다시 켜집니다."}
+        if getattr(self, "_upd_installing", False) or getattr(self, "_upd_busy", False):
+            # 12-10: 같은 설치가 1초 사이 두 번 눌려 두 번 시작됐다. 예전 표시는 버전 확인(네트워크)을 기다린 '뒤'에 켜져
+            # 두 번째 누름도 통과했다 → 기다리기 전에 바로 표시 (두 번째 설치가 첫 설치를 지우다 멈춰 설치가 깨졌다)
+            return {**u.status(), "ok": True, "msg": "이미 업데이트를 진행 중입니다. 잠시만 기다려 주세요."}
+        self._upd_busy = True
+        try:
+            return await self._handle_update_apply(u, now, force)
+        finally:
+            self._upd_busy = False
+
+    async def _handle_update_apply(self, u, now: bool, force: bool) -> dict:
         await u.check()
         if getattr(u, "ui_only", False) and not force:                    # 화면만 바뀜: 다시 켜지 않고 화면 파일만 바꿔 끼움 (매매는 그대로)
             from core import ui_patch
@@ -2108,6 +2117,20 @@ def _loop_errors(loop, ctx) -> None:
     loop.default_exception_handler(ctx)
 
 
+def _mark_start_failed(e: BaseException) -> None:
+    """켜다가 죽으면: 방금 설치한 버전이면 '시작 점검 실패'를 남겨 업데이트 배치가 이전 버전으로 되돌리게 한다 (12-10:
+    설치가 덜 된 채 켜져 오류 창이 뜬 동안 프로그램이 살아 있어 되돌리기를 하지 못했다)."""
+    try:
+        from core.updater import Updater
+        u = Updater()
+        pend = u.pending()
+        to = str(pend.get("to") or "")
+        if to and u.build in (to, "dev"):            # 방금 설치한 버전 (설치가 덜 돼 버전 파일이 없으면 dev)
+            u.mark_health(to, False, f"켜다가 오류: {type(e).__name__}: {e}"[:200])
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="토스증권 단타 자동매매")
     ap.add_argument("--mode", choices=["demo", "paper", "live"], default=None)
@@ -2116,7 +2139,12 @@ def main() -> None:
     ap.add_argument("--headless", action="store_true", help="UI 창 없이 실행")
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--speed", type=float, default=None, help="데모 시계 배속 (기본 6)")
-    Runner(ap.parse_args()).run()
+    try:
+        Runner(ap.parse_args()).run()
+    except BaseException as e:
+        if not isinstance(e, (KeyboardInterrupt, SystemExit)):
+            _mark_start_failed(e)
+        raise
 
 
 if __name__ == "__main__":
