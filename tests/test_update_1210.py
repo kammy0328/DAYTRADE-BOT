@@ -20,7 +20,8 @@ def _zip(files: dict) -> bytes:
     return b.getvalue()
 
 
-UI = {"index.html": "<html>new</html>", "app.js": "//new", "app.css": "/*new*/", "fonts/a.woff2": "x"}
+UI = {"index.html": "<html>new</html>", "app.js": "//new", "app.css": "/*new*/", "fonts/a.woff2": "x",
+      "vendor/LICENSE-lightweight-charts": "MIT"}
 
 
 @pytest.fixture
@@ -98,6 +99,9 @@ def test_rollback_script_and_after_start(data, tmp_path):
     bat = u.write_script(d / "DaytradeBot-Setup-1.1.121.exe", tmp_path / "DaytradeBot.exe", prev, "1.1.121")
     txt = bat.read_text(encoding="utf-8")
     assert "health-1.1.121.ok" in txt and "health-1.1.121.bad" in txt and str(prev) in txt and ":back" in txt
+    assert 'IMAGENAME eq DaytradeBot.exe"' in txt
+    txt = u.write_script(d / "s.exe", up.Path(r"C:\Apps\DaytradeBot\DaytradeBot.exe"), prev, "1.1.121").read_text(encoding="utf-8")
+    assert 'taskkill /IM "DaytradeBot.exe"' in txt                   # 윈도 경로에서도 이름만
     # 되돌려진 뒤 예전 버전이 켜짐: 알림 + 그 버전은 다시 권하지 않음
     (d / "pending.json").write_text(json.dumps({"from": "1.1.120", "to": "1.1.121"}))
     u.mark_health("1.1.121", False, "KR 엔진 오류: TypeError")

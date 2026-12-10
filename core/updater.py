@@ -283,7 +283,7 @@ class Updater:
         bat = setup.with_name("run_update.bat")
         log_path = setup.with_suffix(".log")
         pid = os.getpid()
-        image = app_exe.name
+        image = re.split(r"[\\/]", str(app_exe))[-1]          # 실행 파일 이름만 (tasklist·taskkill 용)
         # 프로그램이 완전히 꺼질 때까지 기다린 뒤 설치한다 (최대 3분). 예전엔 3초만 기다려서, 아직 종료 중인
         # 프로그램이 파일을 잡고 있는 동안 설치가 _internal 을 지우고 다시 깔다 일부 파일(tzdata)이 빠진 적이 있다
         bat.write_text("\r\n".join([

@@ -77,7 +77,8 @@ def apply(data: bytes, version: str, code_hash: str) -> Path:
         if info.is_dir() or name.endswith("/") or not name:      # Windows 압축은 폴더 항목을 'fonts\' 로 남기기도 함
             continue
         parts = name.split("/")
-        if not name or ".." in parts or ":" in name or not name.lower().endswith(ALLOWED):
+        ok_ext = name.lower().endswith(ALLOWED) or parts[-1].upper().startswith("LICENSE")   # 확장자 없는 라이선스 문서
+        if not name or ".." in parts or ":" in name or not ok_ext:
             raise ValueError(f"화면 묶음에 허용되지 않은 파일: {info.filename}")
         total += info.file_size
         if total > MAX_BYTES:
