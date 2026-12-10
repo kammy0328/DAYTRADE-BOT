@@ -233,3 +233,28 @@ def test_start_crash_marks_new_version_bad(data, monkeypatch):
     monkeypatch.setattr(up, "build_info", lambda: {})                           # 설치가 덜 돼 버전 파일 없음 → dev
     m._mark_start_failed(RuntimeError("Cannot find win-arm64"))
     assert "win-arm64" in up.health_file("1.1.126", False).read_text(encoding="utf-8")
+
+
+async def test_engine_remembers_last_user_start(settings):
+    """12-10 밤: 깨진 업데이트를 손으로 다시 설치하니 '정지'로 켜졌다 → 마지막으로 누른 시작/정지를 기억."""
+    from engine import Engine
+    settings.mode = "demo"
+    e = Engine(settings)
+    try:
+        assert e.risk.manual_pause                         # 처음엔 정지
+        await e.command("resume")
+        assert e.db.kv_get("user_run:KR", False, shared=True) is True
+    finally:
+        e.db.close()
+    e2 = Engine(settings)
+    try:
+        assert not e2.risk.manual_pause                    # 다시 켜도 실행 상태
+        await e2.command("halt")
+        assert e2.db.kv_get("user_run:KR", True, shared=True) is False
+    finally:
+        e2.db.close()
+    e3 = Engine(settings)
+    try:
+        assert e3.risk.manual_pause                        # 정지를 눌렀으면 정지로
+    finally:
+        e3.db.close()

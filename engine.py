@@ -228,7 +228,10 @@ class Engine:
             if self.paper is not None:
                 self.paper.cash = cap
         elif self.interactive:
-            self.risk.manual_pause = not resume_ok(self.db.kv_get(f"resume_running:{self.market}", False, shared=True))
+            # 12-10 밤: 업데이트가 깨져 손으로 다시 설치하니(10분 넘게 지남) 정지 상태로 켜졌다 → 사용자가 마지막으로
+            # 누른 상태(시작/정지)를 기억해 그대로 켠다. 업데이트·모드 전환 표시(10분)도 계속 인정
+            self.risk.manual_pause = not (resume_ok(self.db.kv_get(f"resume_running:{self.market}", False, shared=True))
+                                          or bool(self.db.kv_get(f"user_run:{self.market}", False, shared=True)))
             # 12-10: 예전엔 읽자마자 지워서, 업데이트 설치가 켜진 프로그램을 한 번 더 껐다 켜자(설치 두 번 실행) 정지 상태로 켜졌다.
             # 이제 10분 동안은 유효하게 두고, 사용자가 정지를 누르면 그때 지운다
         self.saver = None
@@ -2711,6 +2714,7 @@ class Engine:
             else:
                 self.db.kv_set("user_halt", True, shared=True)
                 self.db.kv_set(f"resume_running:{self.market}", False, shared=True)   # 정지를 눌렀으면 재시작 이어가기 취소
+                self.db.kv_set(f"user_run:{self.market}", False, shared=True)
             await self.om.cancel_all(Purpose.ENTRY, "킬스위치")
             self.log("warn", "자동 매매 정지: 신규 진입을 멈추고 미체결 매수를 취소했습니다. 보유 종목은 손절·익절 규칙대로 관리합니다")
             self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 정지했습니다", 0)
@@ -2728,6 +2732,7 @@ class Engine:
                 self.db.kv_set("shadow_running", True)
             else:
                 self.db.kv_set("user_halt", False, shared=True)
+                self.db.kv_set(f"user_run:{self.market}", True, shared=True)          # 다음에 켤 때도 실행 상태로
             self.log("info", "페이퍼 자동 매매 시작 (실거래와 따로)" if self.shadow else "자동 매매 시작")
             self.notifier.fire("HALT", f"[{self.prof.label}] 자동 매매를 시작했습니다", 0)
         elif cmd == "close_all":
