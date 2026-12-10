@@ -329,6 +329,17 @@ class Engine:
             out[k.lower()] = {"ticks": round(t / n, 2) if n else None, "bps": round(b / n, 1) if n else None, "n": n}
         return out
 
+    def _compare_due(self) -> bool:
+        """오늘(시장 현지) 장이 끝났고, 오늘 실제 vs 리플레이를 아직 기록하지 않았나."""
+        if self.tuner is None or self.day != self.clock.now().astimezone(self.tz).date() or not self.tuner.session_done():
+            return False
+        from backtest.auto_tune import _read_calib
+        try:
+            hist = _read_calib(self.tuner.calib_path).get("history") or []
+        except Exception:  # noqa: BLE001
+            hist = []
+        return not any(h.get("day") == self.day.isoformat() for h in hist)
+
     def _compare(self, day: str, pick: str, pct: float, n: int, slip: dict) -> None:
         """오늘 실제 결과와 같은 날 리플레이를 비교해 알림 (백테스트를 믿어도 되는지 매일 확인)."""
         try:
@@ -478,13 +489,19 @@ class Engine:
             self.tuner.status = "다른 시장 장중이라, 장이 모두 끝나면 다음 전략을 계산합니다"
             return
         self._tuned_day = self.day.isoformat()
-        traded_day = self.day.isoformat() if reason == "장 마감" and self.s.wf_trade else None
+        # 12-10: 예전엔 '장 마감' 계산일 때만 비교해서, 미국은 06:00 계산이 '오늘 성적 채우기'로 돌거나 재시작 뒤 '시작'으로 돌아
+        # 실제 vs 리플레이가 한 번도 기록되지 않았다 (exec_calib_us 에 실거래 기록 0) → 오늘 장이 끝났고 아직 비교 안 했으면 이유와 상관없이
+        traded_day = self.day.isoformat() if self.s.wf_trade and self._compare_due() else None
         traded_pick = self._today_pick
         try:      # 재시작하면 메모리의 오늘 거래 목록이 비므로 기록(DB)에서 센다
-            n_today = max(len(self.pf.trades), len(self.db.trades_for_day(self.day.isoformat())))
+            rows = self.db.trades_for_day(self.day.isoformat())
         except Exception:  # noqa: BLE001
-            n_today = len(self.pf.trades)
-        actual = (self.pf.daily_pnl() / self.risk.capital if self.risk.capital else 0.0, n_today, self.exec_stats())
+            rows = []
+        n_today = max(len(self.pf.trades), len(rows))
+        pnl = self.pf.daily_pnl()
+        if not self.pf.trades and not self.pf.positions and rows:      # 재시작 뒤: 메모리 손익이 비어 기록에서 합친다
+            pnl = sum(float(r.get("net") or 0) for r in rows)
+        actual = (pnl / self.risk.capital if self.risk.capital else 0.0, n_today, self.exec_stats())
 
         async def go():
             self.log("info", f"자동 판단 시작 ({reason}): 후보 전략을 최근 거래일로 다시 비교합니다")

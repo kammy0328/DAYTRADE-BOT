@@ -50,3 +50,25 @@ def test_engine_applies_guard(monkeypatch, tmp_path):
     e.mode = "paper"
     Engine._apply_guard(e, {"level": 2, "text": "t"}, 0)
     assert e.risk.auto_hold == ""                            # 페이퍼엔 안 걸림
+
+
+def test_compare_due_regardless_of_tune_reason(tmp_path):
+    """12-10: 미국은 장 마감 계산이 '오늘 성적 채우기'·'시작'으로 돌아 비교가 한 번도 안 남았다."""
+    import json
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+    from engine import Engine
+    cal = tmp_path / "c.json"
+    done = {"v": True}
+    e = SimpleNamespace(day=date(2026, 12, 9), tz=timezone.utc,
+                        clock=SimpleNamespace(now=lambda: datetime(2026, 12, 9, 21, tzinfo=timezone.utc)),
+                        tuner=SimpleNamespace(calib_path=cal, session_done=lambda: done["v"]))
+    assert Engine._compare_due(e)                                   # 기록 없음 → 비교
+    cal.write_text(json.dumps({"history": [{"day": "2026-12-09"}]}), encoding="utf-8")
+    assert not Engine._compare_due(e)                               # 이미 비교함
+    cal.write_text("{}", encoding="utf-8")
+    done["v"] = False
+    assert not Engine._compare_due(e)                               # 장이 아직 안 끝남
+    done["v"] = True
+    e.day = date(2026, 12, 8)
+    assert not Engine._compare_due(e)                               # 지난 날 (오늘 거래일 아님)

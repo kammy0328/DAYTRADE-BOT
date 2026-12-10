@@ -1401,6 +1401,8 @@ class Runner:
             if refresh:
                 await u.check()
             return {**u.status(), "pending": bool(getattr(self, "_upd_pending", False))}
+        if getattr(self, "_upd_installing", False):     # 12-10: 같은 설치가 1초 사이 두 번 눌려 두 번 시작됐다
+            return {**u.status(), "ok": True, "msg": "이미 설치를 시작했습니다. 잠시 뒤 프로그램이 다시 켜집니다."}
         held = self._held_in_market()
         if held and not now:
             await u.check()
@@ -1424,10 +1426,12 @@ class Runner:
         for m, e in self.engines.items():
             e.db.kv_set(f"resume_running:{m}", not e.risk.manual_pause, shared=True)
             e._persist_state()
+        self._upd_installing = True
         try:
             setup = await u.download()
             u.launch(setup)
         except Exception as e:  # noqa: BLE001
+            self._upd_installing = False
             u.state, u.error = "error", str(e)
             return {**u.status(), "ok": False, "msg": str(e)}
         logging.getLogger("main").warning("업데이트 설치를 위해 종료합니다 (%s → %s)", u.current, u.latest.get("version"))
