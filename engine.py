@@ -2892,7 +2892,8 @@ class Engine:
                     frac = 1.0
                 return await self.my.sell(str(a.get("symbol", "")), frac or 1.0)
             if cmd == "my_hold":
-                return self.my.hold(str(a.get("symbol", "")), "up" if a.get("kind") == "up" else "stop")
+                k = str(a.get("kind") or "stop")
+                return self.my.hold(str(a.get("symbol", "")), k if k in ("up", "sig") else "stop")
             try:
                 return self.my.set_pct(str(a.get("key") or "stop_pct"), float(a.get("pct", 0.1)), a.get("symbol") or None)
             except (TypeError, ValueError):

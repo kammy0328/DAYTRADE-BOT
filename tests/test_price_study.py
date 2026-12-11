@@ -79,3 +79,38 @@ def test_search_stocks_ranks_exact_and_prefix():
     assert [x["symbol"] for x in r["items"]] == ["005930", "005935"]
     assert asyncio.run(e.search_stocks("0357"))["items"][0]["name"] == "카카오"
     assert asyncio.run(e.search_stocks("물산"))["items"][0]["symbol"] == "028260"
+
+
+def _momo(n=260, seed=1):
+    """추세가 이어지는 종목 (오르든 내리든 며칠 같은 방향): 저점 이탈 뒤 더 빠지는 경향."""
+    rnd = random.Random(seed)
+    px, rows, drift = 100.0, [], 0.0
+    t0 = datetime(2026, 1, 1)
+    for i in range(n):
+        drift = 0.85 * drift + rnd.gauss(0, 0.006)
+        o = px
+        c = px * (1 + drift + rnd.gauss(0, 0.01))
+        rows.append({"t": t0 + timedelta(days=i), "o": o, "h": max(o, c) * 1.005, "l": min(o, c) * 0.995, "c": c, "v": 1e6})
+        px = c
+    return rows
+
+
+def test_stop_study_momentum_says_cut_meanrev_says_hold():
+    mo = ps.study_stop({str(i): _momo(seed=i) for i in range(40)})
+    mr = ps.study_stop({str(i): _series("mr", n=260, seed=i) for i in range(40)})
+    assert mo["low20"]["verdict"] == "손절" and mo["low20"]["vs_base"] < 0
+    assert mr["low20"]["verdict"] in ("버팀", "차이 없음") and mr["low20"].get("vs_base", 0) > mo["low20"]["vs_base"]
+
+
+def test_stop_eval_verdicts():
+    rows = _momo(seed=7)
+    p = ps._prep(rows)
+    # 마지막 날을 강제로 20일 저점 아래로
+    rows[-1] = {**rows[-1], "c": min(r["l"] for r in rows[-21:-1]) * 0.97, "l": min(r["l"] for r in rows[-21:-1]) * 0.96}
+    glob = {"low20": {"verdict": "손절", "vs_base": -0.02, "t": -3.1, "n": 500}}
+    ev = ps.stop_eval(rows, glob, held_avg=rows[-1]["c"] * 1.02)
+    assert ev["verdict"] == "손절 신호" and any(x["k"] == "low20" for x in ev["on"])
+    assert ps.stop_eval(rows, None)["verdict"] == "검증 전"
+    calm = _series("mr", n=200, seed=2)
+    ev2 = ps.stop_eval(calm, {"low20": {"verdict": "손절"}}, held_avg=calm[-1]["c"] * 2, stop_pct=0.1)
+    assert ev2["below_stop"] and ev2["verdict"] in ("손절선 아래", "손절 신호")

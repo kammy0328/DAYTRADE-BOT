@@ -624,6 +624,7 @@ class Runner:
             return {"ok": False, "msg": "실거래에서만 계산합니다"}
         led = self.__dict__.get("_ledger") or TossLedger(DATA_DIR)
         self._ledger = led
+        self._ledger_attach()                    # 엔진이 새로 생겼거나(모드 전환·재시작) 아직 안 붙었으면
         try:
             await led.refresh(live[0].md, full=full)
             led.error = ""
@@ -748,7 +749,13 @@ class Runner:
             await asyncio.sleep(1800)
 
     async def _ledger_loop(self) -> None:
-        """토스 기준 이번 달 손익: 시작 3분 뒤 전체 기간, 그다음 10분마다 최근 5일만."""
+        """토스 기준 이번 달 손익: 시작 3분 뒤 전체 기간, 그다음 10분마다 최근 5일만.
+        12-11: 이 작업이 엔진보다 먼저 시작해 주문 내역을 붙일 엔진이 없었다 → 차트에 '내 매수·매도'가 안 보임.
+        엔진이 생길 때까지 기다렸다 붙이고, 계산할 때마다 다시 붙인다."""
+        for _ in range(120):
+            if getattr(self, "engines", None):
+                break
+            await asyncio.sleep(1)
         try:
             self._ledger_attach()
         except Exception:  # noqa: BLE001
@@ -872,8 +879,10 @@ class Runner:
         return bool(await tg.propose(text, accept, decline, decline_label, key=key, accept_label=accept_label))
 
     def _my_resolve(self, key: str):
-        """내 주식 버튼 (key = my(손절)/mu(익절·급등) + 시장 2자 + 종목 + 날짜 10자): 다시 켠 뒤에도 오늘 물은 것이면 이어서."""
+        """내 주식 버튼 (key = my(손절선)/ms(차트 손절 신호)/mu(익절·급등) + 시장 2자 + 종목 + 날짜 10자):
+        다시 켠 뒤에도 오늘 물은 것이면 이어서."""
         up = key.startswith("mu")
+        sig = key.startswith("ms")
         m, sym, day = key[2:4], key[4:-10], key[-10:]
         e = (getattr(self, "engines", {}) or {}).get(m)
         my = getattr(e, "my", None)
@@ -884,12 +893,12 @@ class Runner:
             return (await my.sell(sym))["msg"]
 
         async def decline() -> str:
-            return my.hold(sym, "up" if up else "stop")["msg"]
+            return my.hold(sym, "up" if up else "sig" if sig else "stop")["msg"]
         return (accept, decline, "계속 보유", "전부 매도") if up else (accept, decline, "오늘은 보류", "손절")
 
     def _tg_resolve(self, key: str):
         """다시 켠 뒤 눌린 텔레그램 버튼: 같은 제안이 아직 남아 있으면 그 제안의 수락·거절."""
-        if key[:2] in ("my", "mu") and len(key) > 16:
+        if key[:2] in ("my", "mu", "ms") and len(key) > 16:
             return self._my_resolve(key)
         it = next((i for i in getattr(getattr(self, "alloc", None), "items", []) or []
                    if i.get("key") == key and (i.get("action") or {}).get("kind") == "cmd"), None)

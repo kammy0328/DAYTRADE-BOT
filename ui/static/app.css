@@ -1682,3 +1682,7 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 .rec-t .up { color: var(--up); } .rec-t .down { color: var(--down); }
 .my-ins .small { font-size: 11px; }
 @media (max-width: 1350px) { .sq-k { display: none; } .gsearch { max-width: 260px; min-width: 150px; } .gsearch input { padding-right: 10px; } }
+.my-ins .sv { padding: 1px 7px; border-radius: 5px; background: var(--raise-2); }
+.my-ins .sv.bad { background: rgba(79, 140, 255, .18); color: #9cc0ff; }
+.my-ins .sv.good { background: rgba(255, 92, 92, .16); color: #ff9a9a; }
+.my-ins .sv.warn { background: rgba(242, 179, 61, .16); color: var(--amber); }

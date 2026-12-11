@@ -35,6 +35,8 @@ class MyStocks:
         self.busy: set[str] = set()
         self.prev: dict[str, tuple[str, float]] = {}     # 종목 → (날짜, 전일 종가): 화면의 '오늘 등락' 표시용
         self.runs: dict[str, tuple[float, float, float]] = {}   # 종목 → (조회 시각, 최근 30분 저점, 30분 상승률)
+        self.sigs: dict[str, tuple[float, dict]] = {}           # 종목 → (계산 시각, 차트 손절 판단)
+        self.daily: dict[str, tuple[str, list]] = {}            # 종목 → (날짜, 일봉 200개)
 
     # ------------------------------------------------------------------ 계산
     def save(self) -> None:
@@ -118,6 +120,8 @@ class MyStocks:
                          "held_today": a_stop.get("state") == "hold",
                          "up_asked": a_up.get("state") == "asked", "up_held": a_up.get("state") == "hold",
                          "net_if_sold": (last - h.avg_price) * q - self._exit_cost(sym, last, q),
+                         "sig": (self.sigs.get(sym) or (0, None))[1],
+                         "sig_asked": bool(self._ask(sym, "sig")),
                          "last_buy": next((f["at"] for f in reversed(fl) if f["side"] == "BUY"), None),
                          "last_sell": next((f["at"] for f in reversed(fl) if f["side"] == "SELL"), None)})
         rows.sort(key=lambda r: r["pct"])
@@ -199,6 +203,8 @@ class MyStocks:
             return
         await self._load_prev()
         await self._load_runs()
+        await self._load_sigs()
+        late = self._near_close()
         for r in self.rows:
             sym = r["symbol"]
             if sym in self.busy:
@@ -206,8 +212,61 @@ class MyStocks:
             if r["below"]:
                 if not self._ask(sym, "stop"):
                     await self._ask_stop(r)
+            elif late and (r.get("sig") or {}).get("verdict") == "손절 신호" and not self._ask(sym, "sig"):
+                await self._ask_sig(r)
             elif r.get("up") and not self._ask(sym, r["up"]):
                 await self._ask_up(r, r["up"])
+
+    def _near_close(self) -> bool:
+        """차트 손절 신호는 종가 기준이라 장 마감 1시간 전부터만 묻는다 (장중에 켜졌다 꺼지는 것 줄이기)."""
+        try:
+            from datetime import datetime
+            now = datetime.now(self.e.tz)
+            hm = now.hour * 60 + now.minute
+            return hm >= (14 * 60 + 30 if self.e.market == "KR" else 15 * 60)
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _load_sigs(self, every_s: float = 1800) -> None:
+        """보유 종목마다 30분에 한 번: 일봉으로 차트 손절 신호 판단 (일봉은 하루 한 번 받고 오늘 값만 지금 가격으로)."""
+        md = getattr(self.e, "md", None)
+        if md is None or not hasattr(md, "get_daily_candles"):
+            return
+        from execution.price_study import stop_eval
+        glob = (getattr(self.e, "price_study", None) or {}).get("stop")
+        day = self._day()
+        for r in self.rows:
+            sym = r["symbol"]
+            hit = self.sigs.get(sym)
+            if hit and time.time() - hit[0] < every_s:
+                continue
+            try:
+                dd = self.daily.get(sym)
+                if not dd or dd[0] != day:
+                    dd = self.daily[sym] = (day, await md.get_daily_candles(sym, 200))
+                rows = [dict(x) for x in dd[1]]
+                if rows:
+                    rows[-1]["c"] = r["last"]
+                ev = stop_eval(rows, glob, r["avg"], r["stop_pct"])
+                self.sigs[sym] = (time.time(), {"verdict": ev["verdict"], "why": ev["why"],
+                                                "on": [x["label"] for x in ev.get("on", [])]})
+                r["sig"] = self.sigs[sym][1]
+            except Exception:  # noqa: BLE001
+                self.sigs[sym] = (time.time(), None)
+
+    async def _ask_sig(self, r: dict) -> None:
+        from core.market import fmt_money, fmt_px
+        self._set_ask(r["symbol"], "sig", "asked", px=r["last"])
+        r["sig_asked"] = True
+        m = self.e.market
+        sg = r.get("sig") or {}
+        text = (f"📉 내 주식 차트 손절 신호: {r['name']}\n{sg.get('why', '')}\n"
+                f"{r['qty']}주 · 평균 {fmt_px(r['symbol'], r['avg'])} → 지금 {fmt_px(r['symbol'], r['last'])} "
+                f"({r['pct'] * 100:+.1f}%, {fmt_money(m, r['pnl'], signed=True)})\n\n"
+                f"과거 일봉 검증에서 이 신호 뒤 더 버티면 평소보다 나빴던 신호입니다. 손절을 누르고 한 번 더 확인하면 "
+                f"시장가로 {r['qty']}주를 모두 팝니다. 판단은 직접 하시고, 프로그램 화면에서 근거를 볼 수 있습니다.")
+        self.e.log("warn", f"내 주식 {r['name']} 차트 손절 신호 ({sg.get('why', '')}) · 확인을 기다립니다", "alert")
+        await self._send(r, text, "손절", "오늘은 보류", "sig")
 
     async def _send(self, r: dict, text: str, accept_label: str, decline_label: str, kind: str) -> None:
         if self.propose is None:
@@ -219,7 +278,7 @@ class MyStocks:
 
         async def decline(sym=sym, kind=kind) -> str:
             return self.hold(sym, kind)["msg"]
-        prefix = "my" if kind == "stop" else "mu"
+        prefix = {"stop": "my", "sig": "ms"}.get(kind, "mu")
         try:
             await self.propose(text, accept, decline, decline_label, f"{prefix}{m}{sym}{self._day()}", accept_label)
         except Exception:  # noqa: BLE001
@@ -262,7 +321,7 @@ class MyStocks:
             kind = (r or {}).get("up") or "tp"
         self._set_ask(sym, kind, "hold")
         name = (r or {}).get("name", sym)
-        what = "손절하지 않고 보류" if kind == "stop" else "팔지 않고 계속 보유"
+        what = "손절하지 않고 보류" if kind in ("stop", "sig") else "팔지 않고 계속 보유"
         self.e.log("info", f"내 주식 {name}: 오늘은 {what}", "alert")
         return {"ok": True, "msg": f"{name} 오늘은 {what}합니다 (내일 다시 확인)"}
 
@@ -286,7 +345,7 @@ class MyStocks:
             return {"ok": False, "msg": f"{r['name']} 매도 주문이 체결되지 않았습니다: {why}"}
         pnl = (px - r["avg"]) * got - cost
         if got >= int(r["qty"]):                     # 다 팔았으면 오늘 남은 질문도 끝
-            for kind in ("stop", "tp", "spike"):
+            for kind in ("stop", "tp", "spike", "sig"):
                 if self._ask(sym, kind):
                     self._set_ask(sym, kind, "sold")
         self.st["sold"] = (list(self.st.get("sold") or []) + [{
@@ -321,7 +380,8 @@ class MyStocks:
         v = self.view()
         out = [f"[{self.e.prof.label}] 내 주식 {len(self.rows)}종목 · {fmt_money(self.e.market, v['pnl'], signed=True)} ({v['pct'] * 100:+.1f}%)"]
         for r in self.rows:
-            flag = (" 🛑손절선 아래" if r["below"] else " 📈익절선 위" if r.get("up") == "tp"
+            sg = (r.get("sig") or {}).get("verdict")
+            flag = (" 🛑손절선 아래" if r["below"] else " 📉차트 손절 신호" if sg == "손절 신호" else " 📈익절선 위" if r.get("up") == "tp"
                     else " 📈급등" if r.get("up") == "spike" else "")
             day = f" (오늘 {r['day_chg'] * 100:+.1f}%)" if r.get("day_chg") is not None else ""
             out.append(f"  {r['name']} {r['qty']}주 {fmt_px(r['symbol'], r['last'])} "

@@ -47,7 +47,22 @@ def _prep(rows: list[dict]) -> dict | None:
     l = [float(r["l"]) for r in rows]
     c = [float(r["c"]) for r in rows]
     tr = [h[0] - l[0]] + [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(1, len(c))]
-    return {"o": o, "h": h, "l": l, "c": c, "tr": tr, "n": len(c)}
+    return {"o": o, "h": h, "l": l, "c": c, "tr": tr, "n": len(c), "rsi": _rsi_series(c)}
+
+
+def _rsi_series(c: list[float], n: int = 14) -> list[float | None]:
+    out: list[float | None] = [None] * len(c)
+    if len(c) <= n:
+        return out
+    g = [max(c[i] - c[i - 1], 0.0) for i in range(1, len(c))]
+    lo = [max(c[i - 1] - c[i], 0.0) for i in range(1, len(c))]
+    ag, al = sum(g[:n]) / n, sum(lo[:n]) / n
+    out[n] = 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+    for i in range(n + 1, len(c)):
+        ag = (ag * (n - 1) + g[i - 1]) / n
+        al = (al * (n - 1) + lo[i - 1]) / n
+        out[i] = 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+    return out
 
 
 def _atr(p, d, n=14):
@@ -144,6 +159,133 @@ def sim_sell(p, d, m: str, mk: str = "KR") -> float | None:
     return px * (1 - cs) / c0 - 1
 
 
+# ---------------------------------------------------------------------- 손절 신호 (12-11 요청: 차트로 손절할지)
+STOP_H = 10
+STOP_CONDS = {
+    "low20": "20일 저점 아래로 마감",
+    "down": "20일선·60일선 아래 하락 추세",
+    "trail": "20일 고점에서 하루 변동폭 2배 넘게 밀림",
+    "drop2": "이틀 동안 하루 변동폭 2배 넘게 하락",
+    "rsi30": "RSI 30 아래 (과매도)",
+}
+
+
+def stop_conds(p, d) -> set[str]:
+    """d일 종가 기준으로 켜진 손절 후보 신호."""
+    if d < 60:
+        return set()
+    c, a = p["c"][d], _atr(p, d)
+    out = set()
+    if c < min(p["l"][d - 20:d]):
+        out.add("low20")
+    ma20, ma60 = sum(p["c"][d - 19:d + 1]) / 20, sum(p["c"][d - 59:d + 1]) / 60
+    if c < ma20 < ma60:
+        out.add("down")
+    if c < max(p["c"][d - 19:d + 1]) - 2 * a:
+        out.add("trail")
+    if c < p["c"][d - 2] - 2 * a:
+        out.add("drop2")
+    r = p["rsi"][d]
+    if r is not None and r < 30:
+        out.add("rsi30")
+    return out
+
+
+def _fwd(p, d) -> float | None:
+    """신호 다음 날 시가에 파는 대신 STOP_H 일 더 들고 있었다면 (+ 면 버티는 쪽이 나았음)."""
+    if d + STOP_H >= p["n"]:
+        return None
+    return p["c"][d + STOP_H] / p["o"][d + 1] - 1
+
+
+def study_stop_rows(p) -> dict:
+    """한 종목: 신호별 [버텼을 때 수익들], 그리고 모든 날의 기준값."""
+    ev = {k: [] for k in STOP_CONDS}
+    base = []
+    for d in range(60, p["n"]):
+        f = _fwd(p, d)
+        if f is None:
+            break
+        base.append(f)
+        for k in stop_conds(p, d):
+            ev[k].append(f)
+    return {"ev": ev, "base": base}
+
+
+def study_stop(series: dict[str, list[dict]]) -> dict:
+    """여러 종목: 신호가 켜졌을 때 STOP_H 일 더 버틴 수익이 평소보다 나빴나 (종목마다 같은 무게, t 값)."""
+    per = {k: [] for k in STOP_CONDS}
+    pooled = {k: [] for k in STOP_CONDS}
+    for rows in series.values():
+        p = _prep(rows)
+        if p is None:
+            continue
+        r = study_stop_rows(p)
+        if not r["base"]:
+            continue
+        b = statistics.fmean(r["base"])
+        for k, xs in r["ev"].items():
+            pooled[k] += xs
+            if len(xs) >= 3:
+                per[k].append(statistics.fmean(xs) - b)
+    out = {}
+    for k in STOP_CONDS:
+        xs = per[k]
+        if len(xs) < 10:
+            out[k] = {"n": len(pooled[k]), "symbols": len(xs), "verdict": "모름"}
+            continue
+        mu = statistics.fmean(xs)
+        sd = statistics.pstdev(xs)
+        t = mu / (sd / math.sqrt(len(xs))) if sd else 0.0
+        pm = statistics.fmean(pooled[k]) if pooled[k] else 0.0
+        out[k] = {"n": len(pooled[k]), "symbols": len(xs), "vs_base": mu, "t": t, "hold_mean": pm,
+                  "neg": sum(1 for x in pooled[k] if x < 0) / len(pooled[k]) if pooled[k] else 0.0,
+                  "verdict": "손절" if mu < 0 and t <= -2 else "버팀" if mu > 0 and t >= 2 else "차이 없음"}
+    return out
+
+
+def stop_eval(rows: list[dict], glob_stop: dict | None, held_avg: float | None = None, stop_pct: float = 0.10) -> dict:
+    """지금 이 종목에 켜진 손절 신호와, 그 신호가 과거에 어땠는지(전체 검증 · 이 종목)로 판단."""
+    p = _prep(rows)
+    if p is None:
+        return {"verdict": "모름", "why": "일봉이 60개보다 적습니다"}
+    d = p["n"] - 1
+    on = stop_conds(p, d)
+    own = study_stop_rows(p)
+    ob = statistics.fmean(own["base"]) if own["base"] else 0.0
+    items = []
+    for k in sorted(on):
+        g = (glob_stop or {}).get(k) or {}
+        xs = own["ev"].get(k) or []
+        items.append({"k": k, "label": STOP_CONDS[k], "glob": g.get("verdict"), "glob_vs": g.get("vs_base"),
+                      "glob_t": g.get("t"), "glob_n": g.get("n"), "glob_hold": g.get("hold_mean"),
+                      "own_n": len(xs), "own_vs": (statistics.fmean(xs) - ob) if xs else None})
+    loss = (p["c"][d] / held_avg - 1) if held_avg else None
+    below_stop = loss is not None and stop_pct > 0 and loss <= -stop_pct
+    cut = [x for x in items if x["glob"] == "손절"]
+    hold = [x for x in items if x["glob"] == "버팀"]
+    if not glob_stop:
+        verdict = "검증 전"
+        why = "전체 검증이 아직 없어 신호만 보여 줍니다"
+    elif cut:
+        verdict = "손절 신호"
+        why = " · ".join(x["label"] for x in cut) + " (과거에 이 신호 뒤 더 버티면 평소보다 나빴음)"
+    elif hold and not below_stop:
+        verdict = "버티는 쪽"
+        why = " · ".join(x["label"] for x in hold) + " (과거엔 이 신호 뒤 버티는 쪽이 나았음)"
+    elif below_stop:
+        verdict = "손절선 아래"
+        why = f"평균단가 대비 {loss * 100:.1f}% · 정해 둔 손절선 −{stop_pct * 100:.0f}% 아래"
+    elif items:
+        verdict = "주의"
+        why = "신호는 켜졌지만 과거에 손절·버팀 어느 쪽도 뚜렷하게 낫지 않았음"
+    else:
+        verdict = "신호 없음"
+        why = "검증한 손절 신호가 지금 하나도 켜져 있지 않음"
+    return {"verdict": verdict, "why": why, "on": items, "loss": loss, "below_stop": below_stop, "h": STOP_H,
+            "all": {k: STOP_CONDS[k] for k in STOP_CONDS}}
+
+
 def _stats(xs: list[float]) -> dict:
     if not xs:
         return {"n": 0}
@@ -212,6 +354,7 @@ def study_many(series: dict[str, list[dict]], mk: str = "KR") -> dict:
                 out[k][m]["fill"] = statistics.fmean(fills[m]) if fills[m] else 0.0
     out["best_buy"] = _pick(out["buy"])
     out["best_sell"] = _pick(out["sell"])
+    out["stop"] = study_stop(series)
     return out
 
 
@@ -260,6 +403,7 @@ def recommend(rows: list[dict], mk: str, glob: dict | None, held_avg: float | No
         out["sell_stop"] = peak - 2 * a
     if held_avg:
         out["held_avg"] = held_avg
+    out["stop_eval"] = stop_eval(rows, (glob or {}).get("stop"), held_avg)
     return out
 
 

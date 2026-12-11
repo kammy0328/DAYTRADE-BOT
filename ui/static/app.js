@@ -900,7 +900,7 @@
     }
     const key = JSON.stringify(rows.map((r) => [r.symbol, r.qty, Math.round(r.last * 100), r.below, r.asked, r.held_today,
       r.stop_pct, r.up, r.up_held, r.day_chg == null ? null : Math.round(r.day_chg * 1000),
-      r.run_chg == null ? null : Math.round(r.run_chg * 1000), S.myOpen === r.symbol]));
+      r.run_chg == null ? null : Math.round(r.run_chg * 1000), S.myOpen === r.symbol, r.sig && r.sig.verdict, r.last_buy, r.last_sell]));
     const list = $("#myList");
     if (list.dataset.key === key) return;
     list.dataset.key = key;
@@ -917,6 +917,9 @@
           (r.qty >= 2 ? `<button class="btn sm ghost" data-sell="${sym}" data-frac="0.5">절반 매도</button>` : "") +
           `<button class="btn sm ghost" data-hold="${sym}" data-kind="up">계속 보유</button></div>`;
         tag = `<span class="my-tag good">${r.up === "tp" ? `익절 알림 +${Math.round(r.tp_pct * 100)}% 넘음` : `30분 급등 ${pct(r.run_chg, 1)} (기준 +${Math.round(r.run_pct * 100)}%)`} · 지금 팔면 약 ${signed(r.net_if_sold)}</span>`;
+      } else if (r.sig && r.sig.verdict === "손절 신호") {
+        acts = `<div class="my-act"><button class="btn sm danger" data-sell="${sym}">손절 ${r.qty.toLocaleString()}주</button><button class="btn sm ghost" data-hold="${sym}" data-kind="sig">오늘은 보류</button></div>`;
+        tag = `<span class="my-tag bad">차트 손절 신호 · ${escapeHtml(r.sig.why || "")}</span>`;
       } else if (r.below && r.held_today) tag = `<span class="my-tag">오늘 손절 보류</span>`;
       else if (r.up && r.up_held) tag = `<span class="my-tag">오늘 계속 보유</span>`;
       const day = (r.day_chg == null ? "" : ` · 오늘 <span class="${cls(r.day_chg)}">${pct(r.day_chg, 1)}</span>`) +
@@ -937,6 +940,23 @@
   }
   const p1 = (v) => (v == null ? "-" : `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)}%`);
   // 적정 매수가 · 추천 매도가 (과거 일봉으로 방법별로 다시 돌려 고른 것)
+  // 손절 판단: 지금 켜진 차트 신호 + 그 신호가 과거(전체 검증 · 이 종목)에 어땠는지
+  function stopHtml(se, held) {
+    if (!se || !held) return "";
+    const tone = { "손절 신호": "bad", "손절선 아래": "bad", "버티는 쪽": "good", "주의": "warn" }[se.verdict] || "";
+    let h = `<h4>손절 판단</h4><p class="kv"><span>판단</span><b class="sv ${tone}">${escapeHtml(se.verdict)}</b>` +
+      (se.loss != null ? ` <span>평균 대비</span><b class="${cls(se.loss)}">${p1(se.loss)}</b>` : "") + `</p>`;
+    h += `<p class="small">${escapeHtml(se.why || "")}</p>`;
+    if (se.on && se.on.length) {
+      h += `<table class="rec-t"><thead><tr><th>지금 켜진 신호</th><th>과거 결과</th><th>${se.h}일 더 버티면</th><th>이 종목</th></tr></thead><tbody>` +
+        se.on.map((x) => `<tr><td>${escapeHtml(x.label)}</td><td>${escapeHtml(x.glob || "검증 전")}${x.glob_t != null ? ` (t ${x.glob_t.toFixed(1)})` : ""}</td>` +
+          `<td class="${cls(x.glob_vs)}">${x.glob_vs != null ? p1(x.glob_vs) + " (평소 대비)" : "-"}</td>` +
+          `<td class="${cls(x.own_vs)}">${x.own_vs != null ? p1(x.own_vs) + ` · ${x.own_n}번` : "-"}</td></tr>`).join("") + `</tbody></table>`;
+    }
+    h += `<p class="muted small">신호마다 과거 일봉에서 '다음 날 시가에 팔기' 대신 ${se.h}일 더 들고 있었을 때를 평소와 비교했습니다. ` +
+      `t 가 −2 이하면 '손절', +2 이상이면 '버팀'으로 봅니다.</p>`;
+    return h;
+  }
   function recHtml(rec, held) {
     if (!rec) return "";
     if (rec.error) return `<h4>적정 매수가</h4><p class="muted">${escapeHtml(rec.error)}</p>`;
@@ -971,6 +991,7 @@
       h += `<h4>보유</h4><p class="kv"><span>수량</span>${Math.round(d.held.qty).toLocaleString()}주 <span>매입</span><b>${won(d.held.cost)}</b> <span>평균</span>${won(d.held.avg)}` +
         (d.held.pnl != null ? ` <span>평가</span><b class="${cls(d.held.pnl)}">${signed(d.held.pnl)} (${p1(d.held.pct)})</b>` : "") + `</p>`;
     }
+    h += stopHtml(d.rec && d.rec.stop_eval, d.held);
     h += recHtml(d.rec, d.held);
     if (t) {
       const ma = t.ma || {};
