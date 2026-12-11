@@ -129,3 +129,17 @@ def test_add_study_and_eval():
     assert ps.add_eval(rows, mo, held_avg=c * 0.9, qty=10)["verdict"] == "물타기 아님"
     assert ps.add_eval(rows, mo, held_avg=c * 1.2, qty=10, stop_verdict="손절 신호")["verdict"] == "비추천"
     assert ps.add_eval(rows, None, held_avg=c * 1.2, qty=10)["verdict"] == "검증 전"
+
+
+def test_pick_requires_both_regimes():
+    tbl = {"now": {"mean": 0}, "bb": {"mean": 0.02, "vs_now": 0.03, "t": 5, "vs_up": -0.01, "vs_dn": 0.06},
+           "atr1": {"mean": 0.01, "vs_now": 0.01, "t": 3, "vs_up": 0.005, "vs_dn": 0.012}}
+    assert ps._pick(tbl) == "atr1"
+    tbl["atr1"]["vs_up"] = -0.001
+    assert ps._pick(tbl) == "now"
+
+
+def test_study_many_reports_regime_and_version():
+    r = ps.study_many({str(i): _series("mr", seed=i) for i in range(30)}, "KR")
+    assert r["ver"] == ps.STUDY_VER and r["regime"]["days"] > 0
+    assert "vs_up" in r["buy"]["atr1"] and "vs_up" in r["stop"]["low20"] or r["stop"]["low20"]["verdict"] == "모름"

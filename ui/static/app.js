@@ -1022,7 +1022,9 @@
     const basis = rec.src === "전체"
       ? `${S.snap?.market === "US" ? "미국" : "국내"} ${rec.glob_symbols}종목 × 200일 검증에서 가장 나았던 방법${rec.glob_at ? ` (${escapeHtml(String(rec.glob_at).slice(5, 10))})` : ""}`
       : "전체 검증 전이라 이 종목 200일로만 고름 (표본이 작아 참고용)";
-    let h = `<h4>적정 매수가</h4><p class="kv"><span>추천</span><b>${won(rec.buy_price)}</b> <span class="muted">${escapeHtml(b.label || "")}</span></p>`;
+    let h = rec.best_buy === "now"
+      ? `<h4>적정 매수가</h4><p class="kv"><span>추천</span><b>기다려서 살 근거 없음</b></p><p class="small">지정가로 기다려 사는 방법이 오른 시장·내린 시장 모두에서 '지금 사기'보다 꾸준히 낫지 않았습니다. 산다면 지금 가격(${won(rec.buy_price)}) 기준입니다.</p>`
+      : `<h4>적정 매수가</h4><p class="kv"><span>추천</span><b>${won(rec.buy_price)}</b> <span class="muted">${escapeHtml(b.label || "")}</span></p>`;
     h += `<p class="muted small">${basis}. ${rec.buy_w}일 안에 그 값에 닿으면 사고 ${rec.buy_h}일 들고 있다고 본 결과입니다.</p>`;
     h += `<table class="rec-t"><thead><tr><th>방법</th><th>가격</th><th>평균 수익</th><th>체결</th><th>이 종목</th></tr></thead><tbody>` +
       rec.buy.map((x) => `<tr class="${x.m === rec.best_buy ? "best" : ""}"><td>${escapeHtml(x.label)}</td><td>${won(x.price)}</td>` +
@@ -1031,7 +1033,8 @@
     if (held) {
       const s = by(rec.sell, rec.best_sell);
       h += `<h4>추천 매도가</h4>`;
-      if (rec.sell_price != null) h += `<p class="kv"><span>추천</span><b>${won(rec.sell_price)}</b> <span class="muted">${escapeHtml(s.label || "")}</span>${held.avg ? ` <span class="${cls(rec.sell_price / held.avg - 1)}">(내 평균 대비 ${p1(rec.sell_price / held.avg - 1)})</span>` : ""}</p>`;
+      if (rec.best_sell === "now") h += `<p class="kv"><span>추천</span><b>더 나은 매도 가격 없음</b></p><p class="small">지정가로 기다려 파는 방법이 오른 시장·내린 시장 모두에서 꾸준히 낫지 않았습니다. 팔지 말지는 위의 손절 판단과 직접 판단으로 정하세요.</p>`;
+      else if (rec.sell_price != null) h += `<p class="kv"><span>추천</span><b>${won(rec.sell_price)}</b> <span class="muted">${escapeHtml(s.label || "")}</span>${held.avg ? ` <span class="${cls(rec.sell_price / held.avg - 1)}">(내 평균 대비 ${p1(rec.sell_price / held.avg - 1)})</span>` : ""}</p>`;
       else if (rec.best_sell === "trail") h += `<p class="kv"><span>추천</span><b>고점 대비 밀리면 팔기</b> <span class="muted">지금 기준 ${won(rec.sell_stop)} 아래로 마감하면</span></p>`;
       else h += `<p class="kv"><span>추천</span><b>${escapeHtml(s.label || "")}</b></p>`;
       h += `<p class="muted small">오늘 종가 대비 ${rec.sell_w}일 안에 받은 값의 평균으로 비교했습니다.</p>`;

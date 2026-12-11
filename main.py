@@ -758,7 +758,9 @@ class Runner:
                         age = (datetime.now() - datetime.fromisoformat(old["at"])).days if old.get("at") else 99
                     except ValueError:
                         age = 99
-                    if age >= 7 and not e._is_market_hours():
+                    from execution.price_study import STUDY_VER
+                    stale = age >= 7 or old.get("ver") != STUDY_VER          # 검증 방식이 바뀌었으면 바로 다시
+                    if stale and not e._is_market_hours():
                         await self.run_price_study(m)
                         self._study_attach()
             except asyncio.CancelledError:

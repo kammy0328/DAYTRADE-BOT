@@ -16,6 +16,7 @@ import math
 import statistics
 
 BUY_W, BUY_H = 5, 20
+STUDY_VER = 2               # 결과 형식·방법이 바뀌면 올림 → PC 가 다음 기회에 다시 검증
 SELL_W = 10
 COST = {"KR": (0.00015, 0.00015 + 0.0015), "US": (0.0001, 0.0001)}       # (매수 비용, 매도 비용) 비율
 
@@ -47,7 +48,33 @@ def _prep(rows: list[dict]) -> dict | None:
     l = [float(r["l"]) for r in rows]
     c = [float(r["c"]) for r in rows]
     tr = [h[0] - l[0]] + [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(1, len(c))]
-    return {"o": o, "h": h, "l": l, "c": c, "tr": tr, "n": len(c), "rsi": _rsi_series(c)}
+    dt = [str(r.get("t", ""))[:10] for r in rows]
+    return {"o": o, "h": h, "l": l, "c": c, "tr": tr, "n": len(c), "rsi": _rsi_series(c), "dt": dt}
+
+
+# ---------------------------------------------------------------------- 시장 국면 (12-11: 검증 기간이 하락장이면
+# '지금 팔기'·지정가 매수처럼 하락장에서만 좋아 보이는 방법이 이긴다 → 날짜마다 표본 전체 평균으로 오른 날·내린 날을 나눠
+# 두 국면 모두에서 같은 쪽으로 나와야 채택)
+def market_regime(preps: list[dict], h: int, from_open: bool = True, min_n: int = 20) -> dict[str, str]:
+    """날짜 → 'up'/'dn': 그날 뒤 h 일 동안 표본 종목들의 평균 수익이 + 면 up."""
+    acc: dict[str, list[float]] = {}
+    for p in preps:
+        for d in range(p["n"] - h - 1):
+            base = p["o"][d + 1] if from_open else p["c"][d]
+            if base:
+                acc.setdefault(p["dt"][d], []).append(p["c"][d + h] / base - 1)
+    return {k: ("up" if statistics.fmean(v) > 0 else "dn") for k, v in acc.items() if len(v) >= min_n}
+
+
+def _split(xs_by: list[tuple[str, float]], reg: dict | None) -> tuple[list[float], list[float]]:
+    up, dn = [], []
+    for dt, x in xs_by:
+        g = (reg or {}).get(dt)
+        if g == "up":
+            up.append(x)
+        elif g == "dn":
+            dn.append(x)
+    return up, dn
 
 
 def _rsi_series(c: list[float], n: int = 14) -> list[float | None]:
@@ -199,37 +226,45 @@ def _fwd(p, d) -> float | None:
 
 
 def study_stop_rows(p) -> dict:
-    """한 종목: 신호별 [버텼을 때 수익들], 그리고 모든 날의 기준값."""
+    """한 종목: 신호별 [버텼을 때 수익들], 그리고 모든 날의 기준값 (날짜도 같이: 국면 나누기용)."""
     ev = {k: [] for k in STOP_CONDS}
-    base = []
+    evd = {k: [] for k in STOP_CONDS}
+    base, based = [], []
     for d in range(60, p["n"]):
         f = _fwd(p, d)
         if f is None:
             break
         base.append(f)
+        based.append((p["dt"][d], f))
         for k in stop_conds(p, d):
             ev[k].append(f)
-    return {"ev": ev, "base": base}
+            evd[k].append((p["dt"][d], f))
+    return {"ev": ev, "base": base, "evd": evd, "based": based}
 
 
-def study_stop(series: dict[str, list[dict]]) -> dict:
-    """여러 종목: 신호가 켜졌을 때 STOP_H 일 더 버틴 수익이 평소보다 나빴나 (종목마다 같은 무게, t 값)."""
-    per = {k: [] for k in STOP_CONDS}
-    pooled = {k: [] for k in STOP_CONDS}
-    for rows in series.values():
-        p = _prep(rows)
-        if p is None:
-            continue
-        r = study_stop_rows(p)
+def _signal_study(rows_list: list, keys: dict, fn, reg: dict | None, good: str, bad: str) -> dict:
+    """신호 검증 공통: 종목마다 (신호 평균 − 평소 평균), 오른 국면·내린 국면 따로도. 두 국면이 같은 쪽일 때만 판정."""
+    per = {k: [] for k in keys}
+    per_up = {k: [] for k in keys}
+    per_dn = {k: [] for k in keys}
+    pooled = {k: [] for k in keys}
+    for p in rows_list:
+        r = fn(p)
         if not r["base"]:
             continue
         b = statistics.fmean(r["base"])
+        bu, bd = _split(r["based"], reg)
         for k, xs in r["ev"].items():
             pooled[k] += xs
             if len(xs) >= 3:
                 per[k].append(statistics.fmean(xs) - b)
+            eu, ed = _split(r["evd"][k], reg)
+            if len(eu) >= 2 and bu:
+                per_up[k].append(statistics.fmean(eu) - statistics.fmean(bu))
+            if len(ed) >= 2 and bd:
+                per_dn[k].append(statistics.fmean(ed) - statistics.fmean(bd))
     out = {}
-    for k in STOP_CONDS:
+    for k in keys:
         xs = per[k]
         if len(xs) < 10:
             out[k] = {"n": len(pooled[k]), "symbols": len(xs), "verdict": "모름"}
@@ -237,11 +272,29 @@ def study_stop(series: dict[str, list[dict]]) -> dict:
         mu = statistics.fmean(xs)
         sd = statistics.pstdev(xs)
         t = mu / (sd / math.sqrt(len(xs))) if sd else 0.0
-        pm = statistics.fmean(pooled[k]) if pooled[k] else 0.0
-        out[k] = {"n": len(pooled[k]), "symbols": len(xs), "vs_base": mu, "t": t, "hold_mean": pm,
+        mu_up = statistics.fmean(per_up[k]) if len(per_up[k]) >= 5 else None
+        mu_dn = statistics.fmean(per_dn[k]) if len(per_dn[k]) >= 5 else None
+        both = mu_up is not None and mu_dn is not None
+        if mu > 0 and t >= 2 and (not reg or (both and mu_up > 0 and mu_dn > 0)):
+            v = good
+        elif mu < 0 and t <= -2 and (not reg or (both and mu_up < 0 and mu_dn < 0)):
+            v = bad
+        elif abs(t) >= 2 and reg:
+            v = "시장 따라 다름"
+        else:
+            v = "차이 없음"
+        out[k] = {"n": len(pooled[k]), "symbols": len(xs), "vs_base": mu, "t": t, "vs_up": mu_up, "vs_dn": mu_dn,
+                  "mean": statistics.fmean(pooled[k]) if pooled[k] else 0.0, "hold_mean": statistics.fmean(pooled[k]) if pooled[k] else 0.0,
                   "neg": sum(1 for x in pooled[k] if x < 0) / len(pooled[k]) if pooled[k] else 0.0,
-                  "verdict": "손절" if mu < 0 and t <= -2 else "버팀" if mu > 0 and t >= 2 else "차이 없음"}
+                  "win": sum(1 for x in pooled[k] if x > 0) / len(pooled[k]) if pooled[k] else 0.0,
+                  "verdict": v}
     return out
+
+
+def study_stop(series: dict[str, list[dict]], reg: dict | None = None) -> dict:
+    """여러 종목: 신호가 켜졌을 때 STOP_H 일 더 버틴 수익이 평소보다 나빴나. reg 가 있으면 오른 국면·내린 국면 모두 같아야."""
+    preps = [p for p in (_prep(r) for r in series.values()) if p is not None]
+    return _signal_study(preps, STOP_CONDS, study_stop_rows, reg, "버팀", "손절")
 
 
 def stop_eval(rows: list[dict], glob_stop: dict | None, held_avg: float | None = None, stop_pct: float = 0.10) -> dict:
@@ -334,47 +387,24 @@ def _fwd_buy(p, d, mk="KR") -> float | None:
 
 def study_add_rows(p, mk="KR") -> dict:
     ev = {k: [] for k in ADD_CONDS}
-    base = []
+    evd = {k: [] for k in ADD_CONDS}
+    base, based = [], []
     for d in range(65, p["n"]):
         f = _fwd_buy(p, d, mk)
         if f is None:
             break
         base.append(f)
+        based.append((p["dt"][d], f))
         for k in add_conds(p, d):
             ev[k].append(f)
-    return {"ev": ev, "base": base}
+            evd[k].append((p["dt"][d], f))
+    return {"ev": ev, "base": base, "evd": evd, "based": based}
 
 
-def study_add(series: dict[str, list[dict]], mk: str = "KR") -> dict:
-    """신호가 켜졌을 때 더 사서 ADD_H 일 들고 있던 수익이 평소에 사는 것보다 나았나 (종목마다 같은 무게, t 값)."""
-    per = {k: [] for k in ADD_CONDS}
-    pooled = {k: [] for k in ADD_CONDS}
-    for rows in series.values():
-        p = _prep(rows)
-        if p is None:
-            continue
-        r = study_add_rows(p, mk)
-        if not r["base"]:
-            continue
-        b = statistics.fmean(r["base"])
-        for k, xs in r["ev"].items():
-            pooled[k] += xs
-            if len(xs) >= 3:
-                per[k].append(statistics.fmean(xs) - b)
-    out = {}
-    for k in ADD_CONDS:
-        xs = per[k]
-        if len(xs) < 10:
-            out[k] = {"n": len(pooled[k]), "symbols": len(xs), "verdict": "모름"}
-            continue
-        mu = statistics.fmean(xs)
-        sd = statistics.pstdev(xs)
-        t = mu / (sd / math.sqrt(len(xs))) if sd else 0.0
-        out[k] = {"n": len(pooled[k]), "symbols": len(xs), "vs_base": mu, "t": t,
-                  "mean": statistics.fmean(pooled[k]) if pooled[k] else 0.0,
-                  "win": sum(1 for x in pooled[k] if x > 0) / len(pooled[k]) if pooled[k] else 0.0,
-                  "verdict": "좋았음" if mu > 0 and t >= 2 else "나빴음" if mu < 0 and t <= -2 else "차이 없음"}
-    return out
+def study_add(series: dict[str, list[dict]], mk: str = "KR", reg: dict | None = None) -> dict:
+    """신호가 켜졌을 때 더 사서 ADD_H 일 들고 있던 수익이 평소에 사는 것보다 나았나. reg 가 있으면 두 국면 모두 같아야."""
+    preps = [p for p in (_prep(r) for r in series.values()) if p is not None]
+    return _signal_study(preps, ADD_CONDS, lambda p: study_add_rows(p, mk), reg, "좋았음", "나빴음")
 
 
 def add_eval(rows: list[dict], glob_add: dict | None, held_avg: float | None, qty: float | None,
@@ -433,41 +463,58 @@ def _stats(xs: list[float]) -> dict:
     return {"n": len(xs), "mean": mu, "win": sum(1 for x in xs if x > 0) / len(xs), "sd": sd}
 
 
-def study_rows(rows: list[dict], mk: str = "KR", start: int = 40) -> dict:
-    """한 종목: 방법별 결과 {'buy': {m: stats+fill}, 'sell': {m: stats}}."""
+def study_rows(rows: list[dict], mk: str = "KR", start: int = 40, reg_buy: dict | None = None,
+               reg_sell: dict | None = None) -> dict:
+    """한 종목: 방법별 결과 {'buy': {m: stats+fill}, 'sell': {m: stats}} (국면을 주면 오른·내린 국면 평균도)."""
     p = _prep(rows)
     if p is None:
         return {}
     out = {"buy": {}, "sell": {}}
     for m in BUY_METHODS:
-        xs, fills = [], 0
+        xs, xd, fills = [], [], 0
         for d in range(start, p["n"]):
             r = sim_buy(p, d, m, mk)
             if r is None:
                 break
             xs.append(r)
+            xd.append((p["dt"][d], r))
             fills += r != 0.0
         st = _stats(xs)
         st["fill"] = fills / len(xs) if xs else 0.0
+        if reg_buy:
+            u, dn = _split(xd, reg_buy)
+            st["mean_up"], st["mean_dn"] = (statistics.fmean(u) if u else None), (statistics.fmean(dn) if dn else None)
         out["buy"][m] = st
     for m in SELL_METHODS:
-        xs = []
+        xs, xd = [], []
         for d in range(start, p["n"]):
             r = sim_sell(p, d, m, mk)
             if r is None:
                 break
             xs.append(r)
-        out["sell"][m] = _stats(xs)
+            xd.append((p["dt"][d], r))
+        st = _stats(xs)
+        if reg_sell:
+            u, dn = _split(xd, reg_sell)
+            st["mean_up"], st["mean_dn"] = (statistics.fmean(u) if u else None), (statistics.fmean(dn) if dn else None)
+        out["sell"][m] = st
     return out
 
 
 def study_many(series: dict[str, list[dict]], mk: str = "KR") -> dict:
     """여러 종목을 합쳐 방법별 평균. 종목마다 같은 무게 (종목 평균의 평균) + 신호 전체 평균."""
     per: dict[str, dict[str, list]] = {"buy": {m: [] for m in BUY_METHODS}, "sell": {m: [] for m in SELL_METHODS}}
+    per_up: dict[str, dict[str, list]] = {"buy": {m: [] for m in BUY_METHODS}, "sell": {m: [] for m in SELL_METHODS}}
+    per_dn: dict[str, dict[str, list]] = {"buy": {m: [] for m in BUY_METHODS}, "sell": {m: [] for m in SELL_METHODS}}
     fills = {m: [] for m in BUY_METHODS}
     n_sym = 0
+    preps = [p for p in (_prep(r) for r in series.values()) if p is not None]
+    reg_buy = market_regime(preps, BUY_H)
+    reg_sell = market_regime(preps, SELL_W, from_open=False)
+    reg_stop = market_regime(preps, STOP_H)
+    reg_add = market_regime(preps, ADD_H)
     for sym, rows in series.items():
-        r = study_rows(rows, mk)
+        r = study_rows(rows, mk, reg_buy=reg_buy, reg_sell=reg_sell)
         if not r or not r["buy"]["now"].get("n"):
             continue
         n_sym += 1
@@ -475,6 +522,10 @@ def study_many(series: dict[str, list[dict]], mk: str = "KR") -> dict:
             for m, st in r[k].items():
                 if st.get("n"):
                     per[k][m].append(st["mean"])
+                    for side, bucket in (("mean_up", per_up), ("mean_dn", per_dn)):
+                        now = r[k]["now"].get(side)
+                        if st.get(side) is not None and now is not None:
+                            bucket[k][m].append(st[side] - now)
         for m, st in r["buy"].items():
             if st.get("n"):
                 fills[m].append(st["fill"])
@@ -488,19 +539,28 @@ def study_many(series: dict[str, list[dict]], mk: str = "KR") -> dict:
             sd = statistics.pstdev(diffs) if len(diffs) > 1 else 0.0
             out[k][m] = {"mean": statistics.fmean(xs), "vs_now": statistics.fmean(diffs),
                          "t": (statistics.fmean(diffs) / (sd / math.sqrt(len(diffs)))) if sd else 0.0,
-                         "beat": sum(1 for x in diffs if x > 0) / len(diffs)}
+                         "beat": sum(1 for x in diffs if x > 0) / len(diffs),
+                         "vs_up": statistics.fmean(per_up[k][m]) if per_up[k][m] else None,
+                         "vs_dn": statistics.fmean(per_dn[k][m]) if per_dn[k][m] else None}
             if k == "buy":
                 out[k][m]["fill"] = statistics.fmean(fills[m]) if fills[m] else 0.0
     out["best_buy"] = _pick(out["buy"])
     out["best_sell"] = _pick(out["sell"])
-    out["stop"] = study_stop(series)
-    out["add"] = study_add(series, mk)
+    out["stop"] = study_stop(series, reg_stop)
+    out["add"] = study_add(series, mk, reg_add)
+    out["ver"] = STUDY_VER
+    up = sum(1 for v in reg_buy.values() if v == "up")
+    out["regime"] = {"days": len(reg_buy), "up_days": up,
+                     "mkt_mean": statistics.fmean([x for p in preps for x in [p["c"][d + BUY_H] / p["o"][d + 1] - 1
+                                                   for d in range(p["n"] - BUY_H - 1)]]) if preps else None}
     return out
 
 
 def _pick(tbl: dict) -> str:
-    """'지금' 보다 평균이 낫고 종목 사이에서 꾸준히(t ≥ 2) 나은 방법 중 평균이 가장 큰 것. 없으면 'now'."""
-    ok = [(v["mean"], m) for m, v in tbl.items() if m != "now" and v.get("vs_now", 0) > 0 and v.get("t", 0) >= 2]
+    """'지금' 보다 평균이 낫고 종목 사이에서 꾸준히(t ≥ 2) 나은 방법 중 평균이 가장 큰 것. 없으면 'now'.
+    국면 결과가 있으면 오른 국면·내린 국면 둘 다에서 '지금'보다 나아야 한다 (한쪽 시장에서만 좋은 방법은 안 씀)."""
+    ok = [(v["mean"], m) for m, v in tbl.items() if m != "now" and v.get("vs_now", 0) > 0 and v.get("t", 0) >= 2
+          and (v.get("vs_up") is None or v["vs_up"] > 0) and (v.get("vs_dn") is None or v["vs_dn"] > 0)]
     return max(ok)[1] if ok else "now"
 
 
