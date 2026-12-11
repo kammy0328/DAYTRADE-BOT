@@ -1605,3 +1605,14 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 .my-act { grid-column: 1 / -1; display: flex; gap: 6px; }
 .my-note { font-size: 11px; margin: 6px 0 0; }
 .my-none { font-size: 12px; margin: 4px 0; }
+
+/* 이번 달 토스 기준 판매수익 */
+.month-line { margin-top: 10px; font-size: 12px; color: var(--ink-2); }
+.month-line .ml-sum { all: unset; cursor: pointer; display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; font-variant-numeric: tabular-nums; }
+.month-line .ml-sum:focus-visible { outline: 1px solid var(--line-2); outline-offset: 3px; border-radius: 4px; }
+.month-line .ml-k { color: var(--ink-3); }
+.month-line b.up, .month-line .up { color: var(--up); } .month-line b.down, .month-line .down { color: var(--down); }
+.month-line .ml-parts { color: var(--ink-3); }
+.month-line .ml-warn { margin: 4px 0 0; color: var(--amber); font-size: 11px; line-height: 1.5; }
+.month-line .ml-rows { list-style: none; margin: 6px 0 0; padding: 0; max-width: 420px; }
+.month-line .ml-rows li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; padding: 3px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }

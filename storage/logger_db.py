@@ -166,9 +166,13 @@ class LoggerDB:
                            (self.mode, limit))
         return [{"ts": r["ts"], "level": r["level"], "cat": r["category"], "msg": r["message"]} for r in rows][::-1]
 
-    def daily_summary(self, days: int = 10) -> list[dict]:
-        rows = self._query("""SELECT day, COUNT(*) AS n, SUM(net) AS net, SUM(CASE WHEN net>0 THEN 1 ELSE 0 END) AS wins
-                              FROM trades WHERE mode=? GROUP BY day ORDER BY day DESC LIMIT ?""", (self.mode, days))
+    def daily_summary(self, days: int = 10, strategy_only: bool = False) -> list[dict]:
+        """strategy_only: 봇이 직접 산 적 없는 종목(사용자 주식을 인수해 판 것 등)의 거래는 뺀다 (12-11 손오공).
+        실전 성적 감속처럼 '전략 성적'을 볼 때만 쓴다. 장부·누적 손익은 그대로 모두 센다."""
+        cond = ("""AND EXISTS (SELECT 1 FROM orders o WHERE o.mode=t.mode AND o.symbol=t.symbol AND o.purpose='ENTRY'
+                   AND o.filled_qty>0 AND o.day<=t.day AND o.day>=date(t.day, '-7 day'))""" if strategy_only else "")
+        rows = self._query(f"""SELECT day, COUNT(*) AS n, SUM(net) AS net, SUM(CASE WHEN net>0 THEN 1 ELSE 0 END) AS wins
+                              FROM trades t WHERE mode=? {cond} GROUP BY day ORDER BY day DESC LIMIT ?""", (self.mode, days))
         return [{"day": r["day"], "trades": int(r["n"]), "net": float(r["net"] or 0), "wins": int(r["wins"] or 0)}
                 for r in rows]
 

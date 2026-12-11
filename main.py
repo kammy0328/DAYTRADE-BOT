@@ -515,6 +515,7 @@ class Runner:
         self.crypto.start()
         self.ui.extras = self._extras
         alloc_task = asyncio.create_task(self._alloc_loop())
+        ledger_task = asyncio.create_task(self._ledger_loop())
         trend_task = asyncio.create_task(self._trend_loop())
         while True:
             switched = await self._session(mode, secrets)
@@ -524,6 +525,7 @@ class Runner:
         upd_task.cancel()
         sum_task.cancel()
         alloc_task.cancel()
+        ledger_task.cancel()
         trend_task.cancel()
         if self._sum_notifier is not None:
             await self._sum_notifier.close()
@@ -532,6 +534,63 @@ class Runner:
         await self.coin_fut_eth.stop()
         await self.crypto.stop()
         await self.ui.stop()
+
+    async def ledger_refresh(self, full: bool = False) -> dict:
+        """토스 기준 이번 달 판매수익 (봇·중기 추세·직접 매매로 나눠) 계산해 각 엔진 화면에 넣는다."""
+        from broker.toss_client import TossClient
+        from datetime import datetime
+        from execution.toss_ledger import KST, TossLedger
+        eng = getattr(self, "engines", {}) or {}
+        live = [e for e in eng.values() if e.mode == "live" and isinstance(e.md, TossClient)]
+        if not live:
+            return {"ok": False, "msg": "실거래에서만 계산합니다"}
+        led = self.__dict__.get("_ledger") or TossLedger(DATA_DIR)
+        self._ledger = led
+        try:
+            await led.refresh(live[0].md, full=full)
+            led.error = ""
+        except Exception as e:  # noqa: BLE001
+            led.error = f"{getattr(e, 'code', '')} {e!r}"[:120]
+            logging.getLogger("main").warning("토스 주문 내역 조회 실패: %s", led.error)
+        bot, lane = set(), set()
+        pl = getattr(self, "penny", None)
+        for e in list(live) + [p for p in ((getattr(pl, "engines", None) or {}).values() if pl else [])
+                               if getattr(p, "lane_live", False)]:
+            b, l = e.bot_oids()
+            bot |= b
+            lane |= l
+        month = datetime.now(KST).strftime("%Y-%m")
+        kr = eng.get("KR")
+        net = {}
+        if kr is not None and kr.mode == "live":
+            for r in kr.db._query("SELECT day, symbol, SUM(net) AS n FROM trades WHERE mode='live' AND day LIKE ? "
+                                  "GROUP BY day, symbol", (f"{month}%",)):
+                net[(r["day"], r["symbol"])] = float(r["n"] or 0)
+        v = led.compute(month, bot, lane, net if (led.st.get("orders") and not led.error) else None)   # 못 읽었으면 점검 안 함
+        v["error"] = led.error
+        for m, e in eng.items():
+            mv = v.get(m) or {}
+            for r in list(mv.get("rows") or []) + list(mv.get("checks") or []):
+                try:
+                    r["name"] = e.scanner.name(r["symbol"])
+                except Exception:  # noqa: BLE001
+                    r["name"] = r["symbol"]
+            e.toss_month = {**mv, "month": month, "at": v["at"], "error": led.error}
+        return {"ok": not led.error, **v}
+
+    async def _ledger_loop(self) -> None:
+        """토스 기준 이번 달 손익: 시작 3분 뒤 전체 기간, 그다음 10분마다 최근 5일만."""
+        await asyncio.sleep(180)
+        full = True
+        while True:
+            try:
+                await self.ledger_refresh(full=full)
+                full = False
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("토스 기준 손익 계산 실패", exc_info=True)
+            await asyncio.sleep(600)
 
     async def _trend_loop(self) -> None:
         """중기 추세: 1분마다 (일봉·검증은 안에서 몇 시간·일주일마다). 실거래·페이퍼가 켜진 실행에서만."""

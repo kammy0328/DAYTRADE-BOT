@@ -87,6 +87,7 @@ class Engine:
         self.trend_syms: set[str] = set()     # 중기 추세 ETF (보유 구분용)
         self.managed_extra: set[str] = set()  # 밤사이 보유 등 프로그램이 따로 관리하는 종목
         self.my = None                        # 내 주식 지킴이 (실거래 메인 엔진만)
+        self.toss_month: dict | None = None   # 토스 기준 이번 달 판매수익 (main 이 10분마다 넣음)
         self.lane_info = None                 # Runner: 동전주 탭 상태 (화면 표시용)
         self.cand: dict | None = None         # 후보 전략 정보 (variant cand)
         if self.shadow:
@@ -2211,7 +2212,7 @@ class Engine:
     def _update_governor(self) -> None:
         """실전 성적 감속: 이 모드로 실제 체결된 최근 거래일 손익이 나쁘면 수량을 줄인다 (백테스트와 실전이 어긋날 때의 안전판)."""
         n = self.s.risk.perf_slow_days
-        rows = self.db.daily_summary(n)
+        rows = self.db.daily_summary(n, strategy_only=True)
         pr, pd = self._paper_perf() if self.mode == "live" else (None, 0)
         if self.risk.update_performance(sum(r["net"] for r in rows), len(rows), pr, pd):
             self.log("warn" if self.risk.slow_reason else "info",
@@ -2402,6 +2403,7 @@ class Engine:
                 return {"ok": False, "msg": f"주문가능금액이 1주 가격보다 적습니다 ({fmt_money(self.market, bp)})", "steps": steps}
             try:
                 bid_id = await self.trading.place_order(new_client_id("tst"), sym, Side.BUY, 1, OrderType.MARKET, None)
+                self.note_oid(bid_id, "bot")
             except BrokerError as e:
                 return {"ok": False, "msg": f"매수 주문 거부: {e.code} {e.message}", "steps": steps, "stage": "buy"}
             step("매수 주문 접수")
@@ -2418,6 +2420,7 @@ class Engine:
             step(f"매수 체결 {fmt_px(sym, bpx)}")
             try:
                 sid = await self.trading.place_order(new_client_id("tst"), sym, Side.SELL, 1, OrderType.MARKET, None)
+                self.note_oid(sid, "bot")
             except BrokerError as e:
                 self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + 1     # 남은 1주는 사용자 보유분으로 (봇이 건드리지 않음)
                 return {"ok": False, "stage": "sell", "steps": steps,
@@ -2574,6 +2577,27 @@ class Engine:
         finally:
             asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
 
+    def note_oid(self, oid, kind: str) -> None:
+        """토스 기준 손익을 나눌 때 쓰는 주문번호 기록: kind='lane' (중기 추세·밤사이) / 'bot' (주문 테스트)."""
+        if not oid:
+            return
+        k = f"{kind}_oids"
+        ids = list(self.db.kv_get(k, []) or [])
+        if oid not in ids:
+            self.db.kv_set(k, (ids + [str(oid)])[-3000:])
+
+    def bot_oids(self) -> tuple[set[str], set[str]]:
+        """(단타 봇 주문번호, 중기 추세·밤사이 주문번호) — 실거래 장부에서."""
+        bot: set[str] = set(self.db.kv_get("bot_oids", []) or [])
+        for r in self.db._query("SELECT broker_id, broker_ids FROM orders WHERE mode=?", (self.mode,)):
+            if r["broker_id"]:
+                bot.add(r["broker_id"])
+            try:
+                bot |= set(json.loads(r["broker_ids"] or "[]"))
+            except (TypeError, ValueError):
+                pass
+        return bot, set(self.db.kv_get("lane_oids", []) or [])
+
     async def lane_trade(self, sym: str, side: str, qty: int, ref_px: float, tag: str = "trd",
                          wait_s: float = 30.0) -> tuple[int, float, float, str]:
         """중기 추세 실거래 시장가 1건 (매수·매도). (체결 수량, 평균가, 수수료+세금, 실패 이유).
@@ -2587,6 +2611,8 @@ class Engine:
         try:
             try:
                 oid = await self.trading.place_order(new_client_id(tag), sym, sd, qty, OrderType.MARKET, None)
+                if tag != "my":                      # '내 주식' 손절은 사용자 매매로 센다
+                    self.note_oid(oid, "lane")
             except BrokerError as e:
                 self.log("warn", f"중기 추세 주문 거부: {sym} {e.code} {e.message}", "save")
                 return 0, 0.0, 0.0, f"주문 거부 {e.code}"
@@ -3105,6 +3131,7 @@ class Engine:
             "risk": {**self.risk.to_dict(), "capital_auto": self._capital_auto()}, "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
             "save": self.saver.view() if self.saver is not None else None,
             "my": self.my.view() if self.my is not None else None,
+            "toss_month": self.toss_month,
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,

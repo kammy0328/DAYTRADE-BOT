@@ -116,6 +116,11 @@
       <div><dt>운용 금액</dt><dd><button type="button" class="cap" id="capBtn" title="봇이 굴릴 금액 바꾸기">-</button></dd><span class="krw-line" id="capKrw" hidden></span><small id="capSub"></small></div>
       <div><dt>토스 주문가능</dt><dd id="bpNum">-</dd><span class="krw-line" id="bpKrw" hidden></span><small id="bpSub"></small></div>
     </dl>
+    <div class="month-line" id="tossMonth" hidden>
+      <button type="button" class="ml-sum" id="tmBtn" aria-expanded="false"><span class="ml-k">이번 달 토스 기준</span> <b id="tmTotal"></b> <span id="tmParts" class="ml-parts"></span></button>
+      <p class="ml-warn" id="tmWarn" hidden></p>
+      <ul class="ml-rows" id="tmRows" hidden></ul>
+    </div>
     <div class="cap-tip" id="capTip" hidden role="status">
       <i class="ct-ico" aria-hidden="true"></i>
       <div class="ct-body"><b id="ctTitle"></b><small id="ctWhy"></small></div>

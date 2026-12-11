@@ -970,6 +970,32 @@
     });
   }
 
+  // 이번 달 토스 기준 판매수익 = 단타 봇 + 중기 추세·밤사이 + 직접 매매 (토스 앱 '판매수익'과 같은 계산)
+  function renderTossMonth(s) {
+    const box = $("#tossMonth");
+    if (!box) return;
+    const t = s.shadow ? null : s.toss_month;
+    box.hidden = !t || t.total == null;
+    if (box.hidden) return;
+    $("#tmTotal").textContent = signed(t.total);
+    $("#tmTotal").className = cls(t.total);
+    const parts = [["단타 봇", t.bot], ["직접 매매", t.mine]];
+    if (Math.abs(t.lane || 0) >= 1) parts.push(["중기·밤사이", t.lane]);
+    $("#tmParts").innerHTML = parts.map(([k, v]) => `${k} <span class="${cls(v)}">${signed(v || 0)}</span>`).join(" · ");
+    const w = [];
+    if (t.error) w.push(`토스 주문 내역을 읽지 못했습니다 (${t.error}). 마지막으로 읽은 값입니다`);
+    (t.checks || []).slice(0, 3).forEach((c) => w.push(`${c.day.slice(5)} ${c.name || c.symbol}: 앱 ${signed(c.app)} · 토스 ${signed(c.toss)} (차이 ${signed(c.diff)})`));
+    if ((t.missing || []).length) w.push(`원가를 모르는 종목 ${t.missing.length}개는 일부만 계산했습니다`);
+    $("#tmWarn").hidden = !w.length;
+    $("#tmWarn").innerHTML = w.length ? (t.checks || []).length ? `봇 장부와 토스 계산이 다른 곳 · ${w.map(escapeHtml).join("<br>")}` : w.map(escapeHtml).join("<br>") : "";
+    $("#tmRows").innerHTML = (t.rows || []).map((r) => `<li><span>${escapeHtml(r.name || r.symbol)}</span><span class="muted">${r.n}건${Math.abs(r.mine) >= 1 && Math.abs(r.bot) >= 1 ? " · 봇+직접" : Math.abs(r.mine) >= 1 ? " · 직접" : ""}</span><b class="${cls(r.pnl)}">${signed(r.pnl)}</b></li>`).join("");
+    $("#tmBtn").title = `${t.month} · 토스 주문 내역으로 계산 (${(t.at || "").slice(11, 16)} 기준) · 눌러서 종목별 보기`;
+  }
+  document.getElementById("tmBtn")?.addEventListener("click", () => {
+    const rows = $("#tmRows"); rows.hidden = !rows.hidden;
+    $("#tmBtn").setAttribute("aria-expanded", String(!rows.hidden));
+  });
+
   function renderMoney(s) {
     const cu = s.cumulative;
     if (cu) {
@@ -980,6 +1006,7 @@
       krwLine($("#cumKrw"), cu.trades ? cu.net : null, true, cls(cu.net));
       $("#cumSub").textContent = cu.trades ? `${cu.days}거래일 ${cu.trades}회${pctTxt}` : "아직 거래 없음";
     }
+    renderTossMonth(s);
     const a = s.account || {};
     const bp = $("#bpNum"), sub = $("#bpSub");
     // 페이퍼: '토스 주문가능' 칸을 숨기고 운용 금액 칸 하나로 (가상 현금은 보유 중일 때 운용 금액 아래에)
