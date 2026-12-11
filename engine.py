@@ -2738,13 +2738,17 @@ class Engine:
                 return {"ok": False, "msg": "실거래에서만 쓸 수 있습니다"}
             a = arg if isinstance(arg, dict) else {"symbol": str(arg or "")}
             if cmd == "my_sell":
-                return await self.my.sell(str(a.get("symbol", "")))
+                try:
+                    frac = min(1.0, max(0.0, float(a.get("frac", 1.0))))
+                except (TypeError, ValueError):
+                    frac = 1.0
+                return await self.my.sell(str(a.get("symbol", "")), frac or 1.0)
             if cmd == "my_hold":
-                return self.my.hold(str(a.get("symbol", "")))
+                return self.my.hold(str(a.get("symbol", "")), "up" if a.get("kind") == "up" else "stop")
             try:
-                return self.my.set_stop(float(a.get("pct", 0.1)), a.get("symbol") or None)
+                return self.my.set_pct(str(a.get("key") or "stop_pct"), float(a.get("pct", 0.1)), a.get("symbol") or None)
             except (TypeError, ValueError):
-                return {"ok": False, "msg": "손절선 값이 올바르지 않습니다"}
+                return {"ok": False, "msg": "값이 올바르지 않습니다"}
         if cmd == "refresh_account":
             ev = self.__dict__.get("_acct_wake")
             if ev is not None:

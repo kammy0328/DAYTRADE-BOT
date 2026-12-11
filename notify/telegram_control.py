@@ -22,7 +22,7 @@ HELP = ("단타봇 원격 조작\n"
         "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
         "/go 자동 매매 시작\n"
         "/close 보유 포지션 전부 시장가 종료 (60초 안에 /confirm 필요)\n"
-        "/my 토스에서 직접 산 내 주식 수익률 (손절선 아래면 손절 확인 버튼이 옵니다)\n"
+        "/my 토스에서 직접 산 내 주식 수익률 (손절선 아래·익절선 위·하루 급등이면 매도 확인 버튼이 옵니다)\n"
         "그 밖의 글은 봇에게 묻기로 답합니다 (예: 지금 왜 안 사?). /new 대화 새로 시작")
 
 
@@ -110,15 +110,15 @@ class TelegramControl:
 
     # ------------------------------------------------------------------ 제안 버튼 (수락·거절)
     @staticmethod
-    def _kb(pid: str, armed: bool = False, decline_label: str = "거절") -> dict:
+    def _kb(pid: str, armed: bool = False, decline_label: str = "거절", accept_label: str = "수락") -> dict:
         if armed:
-            return {"inline_keyboard": [[{"text": "✅ 정말 수락", "callback_data": f"y:{pid}"},
+            return {"inline_keyboard": [[{"text": f"✅ 정말 {accept_label}", "callback_data": f"y:{pid}"},
                                          {"text": "취소", "callback_data": f"c:{pid}"}]]}
-        return {"inline_keyboard": [[{"text": "수락", "callback_data": f"a:{pid}"},
+        return {"inline_keyboard": [[{"text": accept_label, "callback_data": f"a:{pid}"},
                                      {"text": decline_label, "callback_data": f"d:{pid}"}]]}
 
     async def propose(self, text: str, accept, decline, decline_label: str = "거절", ttl_s: float = 86400,
-                      key: str | None = None) -> str | None:
+                      key: str | None = None, accept_label: str = "수락") -> str | None:
         """수락·거절 버튼이 붙은 제안. accept/decline 은 결과 문구를 돌려주는 async 함수. 수락은 한 번 더 눌러야 실행.
         key 를 주면 버튼에 담아, 프로그램을 다시 켠 뒤 눌러도 resolver 로 지금 제안을 찾아 실행한다."""
         if not self.enabled:
@@ -126,10 +126,11 @@ class TelegramControl:
         pid = (f"k{key}"[:50] if key else uuid.uuid4().hex[:10])
         now = time.monotonic()
         self._props = {k: v for k, v in self._props.items() if v["until"] > now}
-        self._props[pid] = {"accept": accept, "decline": decline, "until": now + ttl_s, "armed": 0.0, "dl": decline_label}
+        self._props[pid] = {"accept": accept, "decline": decline, "until": now + ttl_s, "armed": 0.0, "dl": decline_label,
+                            "al": accept_label}
         try:
             await self._api("sendMessage", chat_id=self.chat_id, text=text, disable_web_page_preview=True,
-                            reply_markup=self._kb(pid, decline_label=decline_label))
+                            reply_markup=self._kb(pid, decline_label=decline_label, accept_label=accept_label))
         except Exception as e:  # noqa: BLE001
             log.warning("텔레그램 제안 보내기 실패 %r", e)
             self._props.pop(pid, None)
@@ -161,26 +162,27 @@ class TelegramControl:
         if p is None and pid.startswith("k") and self.resolver is not None:
             got = self.resolver(pid[1:])                 # 다시 켠 뒤: 아직 남아 있는 제안이면 이어서
             if got:
-                acc, dec, dl = got
-                p = self._props[pid] = {"accept": acc, "decline": dec, "until": now + 86400, "armed": 0.0, "dl": dl}
+                acc, dec, dl = got[:3]
+                p = self._props[pid] = {"accept": acc, "decline": dec, "until": now + 86400, "armed": 0.0, "dl": dl,
+                                        "al": got[3] if len(got) > 3 else "수락"}
         if p is None or p["until"] < now:
             await self._answer(cq, "지난 제안입니다. 프로그램 대시보드에서 확인하세요")
             await self._set_kb(cq, None)
             return "만료"
         if kind == "a":
             p["armed"] = now + 60
-            await self._set_kb(cq, self._kb(pid, armed=True))
+            await self._set_kb(cq, self._kb(pid, armed=True, accept_label=p.get("al", "수락")))
             await self._answer(cq, "한 번 더 눌러야 적용됩니다 (60초)")
             return "확인 대기"
         if kind == "c":
             p["armed"] = 0.0
-            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"]))
+            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"], accept_label=p.get("al", "수락")))
             await self._answer(cq, "취소했습니다")
             return "취소"
         if kind == "y" and p["armed"] < now:
             p["armed"] = 0.0
-            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"]))
-            await self._answer(cq, "시간이 지났습니다. 수락을 다시 눌러 주세요")
+            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"], accept_label=p.get("al", "수락")))
+            await self._answer(cq, f"시간이 지났습니다. {p.get('al', '수락')}을 다시 눌러 주세요")
             return "확인 만료"
         fn = p["accept"] if kind == "y" else p["decline"] if kind == "d" else None
         if fn is None:

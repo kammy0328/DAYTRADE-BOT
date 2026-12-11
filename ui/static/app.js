@@ -827,17 +827,32 @@
     box.hidden = !my || (!rows.length && !(my.sold || []).length);
     if (box.hidden) return;
     $("#mySum").innerHTML = rows.length ? `<b class="${cls(my.pnl)}">${signed(my.pnl)}</b> <span class="${cls(my.pct)}">${pct(my.pct, 1)}</span>` : "";
-    const sel = $("#myStop");
-    if (document.activeElement !== sel) sel.value = String(+my.stop_pct || 0);
-    const key = JSON.stringify(rows.map((r) => [r.symbol, r.qty, Math.round(r.last * 100), r.below, r.asked, r.held_today, r.stop_pct]));
+    for (const [id, k] of [["#myStop", "stop_pct"], ["#myTp", "tp_pct"], ["#mySpike", "spike_pct"]]) {
+      const sel = $(id);
+      if (sel && document.activeElement !== sel) sel.value = String(+my[k] || 0);
+    }
+    const key = JSON.stringify(rows.map((r) => [r.symbol, r.qty, Math.round(r.last * 100), r.below, r.asked, r.held_today,
+      r.stop_pct, r.up, r.up_held, r.day_chg == null ? null : Math.round(r.day_chg * 1000)]));
     const list = $("#myList");
     if (list.dataset.key === key) return;
     list.dataset.key = key;
     list.innerHTML = rows.map((r) => {
+      const sym = escapeHtml(r.symbol);
       const warn = r.below && !r.held_today;
-      const acts = warn ? `<div class="my-act"><button class="btn sm danger" data-sell="${escapeHtml(r.symbol)}">손절 ${r.qty.toLocaleString()}주</button><button class="btn sm ghost" data-hold="${escapeHtml(r.symbol)}">오늘은 보류</button></div>` : "";
-      const tag = r.held_today && r.below ? `<span class="my-tag">오늘 보류</span>` : warn ? `<span class="my-tag bad">손절선 아래</span>` : "";
-      return `<div class="my-row${warn ? " warn" : ""}"><div class="my-nm"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small></div>
+      const hot = !r.below && r.up && !r.up_held;
+      let acts = "", tag = "";
+      if (warn) {
+        acts = `<div class="my-act"><button class="btn sm danger" data-sell="${sym}">손절 ${r.qty.toLocaleString()}주</button><button class="btn sm ghost" data-hold="${sym}">오늘은 보류</button></div>`;
+        tag = `<span class="my-tag bad">손절선 아래</span>`;
+      } else if (hot) {
+        acts = `<div class="my-act"><button class="btn sm good" data-sell="${sym}">전부 매도 ${r.qty.toLocaleString()}주</button>` +
+          (r.qty >= 2 ? `<button class="btn sm ghost" data-sell="${sym}" data-frac="0.5">절반 매도</button>` : "") +
+          `<button class="btn sm ghost" data-hold="${sym}" data-kind="up">계속 보유</button></div>`;
+        tag = `<span class="my-tag good">${r.up === "tp" ? `익절 알림 +${Math.round(r.tp_pct * 100)}% 넘음` : `오늘 급등 (+${Math.round(r.spike_pct * 100)}% 넘음)`} · 지금 팔면 약 ${signed(r.net_if_sold)}</span>`;
+      } else if (r.below && r.held_today) tag = `<span class="my-tag">오늘 손절 보류</span>`;
+      else if (r.up && r.up_held) tag = `<span class="my-tag">오늘 계속 보유</span>`;
+      const day = r.day_chg == null ? "" : ` · 오늘 <span class="${cls(r.day_chg)}">${pct(r.day_chg, 1)}</span>`;
+      return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}"><div class="my-nm"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small></div>
         <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}</div>`;
     }).join("") || `<p class="muted my-none">지금 직접 산 주식이 없습니다</p>`;
   }
@@ -846,22 +861,25 @@
     if (!b) return;
     if (b.dataset.sell) {
       if (b.dataset.armed !== "1") {                // 한 번 더 눌러야 실행 (텔레그램과 같게)
-        b.dataset.armed = "1"; const t0 = b.textContent; b.textContent = "정말 손절 (다시 누르기)";
+        b.dataset.armed = "1"; const t0 = b.textContent;
+        b.textContent = `정말 ${t0.startsWith("손절") ? "손절" : b.dataset.frac ? "절반 매도" : "전부 매도"} (다시 누르기)`;
         setTimeout(() => { if (b.isConnected) { b.dataset.armed = ""; b.textContent = t0; } }, 6000);
         return;
       }
       b.disabled = true; b.textContent = "주문 중…";
-      const r = await api("my_sell", { symbol: b.dataset.sell });
+      const r = await api("my_sell", { symbol: b.dataset.sell, frac: b.dataset.frac ? +b.dataset.frac : 1 });
       toast(r.msg, !r.ok); $("#myList").dataset.key = "";
     } else if (b.dataset.hold) {
-      const r = await api("my_hold", { symbol: b.dataset.hold });
+      const r = await api("my_hold", { symbol: b.dataset.hold, kind: b.dataset.kind || "stop" });
       toast(r.msg, !r.ok); $("#myList").dataset.key = "";
     }
   });
-  document.getElementById("myStop")?.addEventListener("change", async (ev) => {
-    const r = await api("my_stop", { pct: +ev.target.value });
-    toast(r.msg, !r.ok); $("#myList").dataset.key = "";
-  });
+  for (const id of ["myStop", "myTp", "mySpike"]) {
+    document.getElementById(id)?.addEventListener("change", async (ev) => {
+      const r = await api("my_stop", { key: ev.target.dataset.key, pct: +ev.target.value });
+      toast(r.msg, !r.ok); $("#myList").dataset.key = "";
+    });
+  }
   function fillCard(c, p, s) {
     c.querySelector(".nm b").textContent = p.name;
     c.querySelector(".nm small").textContent = `${p.qty.toLocaleString()}주 · 평균 ${won(p.avg_price)}${p.adopted ? " · 인수" : ""}`;

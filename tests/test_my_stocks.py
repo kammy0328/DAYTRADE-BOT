@@ -76,7 +76,7 @@ def test_asks_once_and_sells_only_on_accept():
     my = MyStocks(e)
     asked = []
 
-    async def propose(text, acc, dec, dl, key):
+    async def propose(text, acc, dec, dl, key, al="수락"):
         asked.append((text, acc, dec, key))
         return True
     my.propose = propose
@@ -114,3 +114,52 @@ def test_stop_off_never_asks():
     my.set_stop(0)
     rows = my.refresh(_holds(50_000))
     assert not any(r["below"] for r in rows)
+
+
+def _up_holds():
+    return [Holding("000660", "SK하이닉스", 4, 200_000, 250_000)]       # 평균 대비 +25%
+
+
+def test_take_profit_asks_and_half_sell():
+    e = _Eng()
+    e.pf.baseline["000660"] = 4
+    my = MyStocks(e)
+    asked = []
+
+    async def propose(text, acc, dec, dl, key, al="수락"):
+        asked.append((text, acc, dec, dl, key, al))
+    my.propose = propose
+    rows = my.refresh(_up_holds())
+    assert rows[0]["up"] == "tp" and rows[0]["net_if_sold"] > 0
+    asyncio.run(my.check())
+    asyncio.run(my.check())
+    assert len(asked) == 1 and asked[0][4] == "muKR0006602026-12-11" and asked[0][5] == "전부 매도"
+    assert "익절" in asked[0][0] and not e.sold
+    r = asyncio.run(my.sell("000660", 0.5))
+    assert r["ok"] and e.sold == [("000660", "SELL", 2)]
+
+
+def test_spike_uses_prev_close_and_hold_stops_asking():
+    e = _Eng()
+    e.pf.baseline["000660"] = 4
+    from datetime import datetime
+
+    class _Md:
+        async def get_daily_candles(self, sym, n):
+            return [{"t": datetime(2026, 12, 10), "c": 220_000.0}, {"t": datetime(2026, 12, 11), "c": 240_000.0}]
+    e.md = _Md()
+    my = MyStocks(e)
+    my.set_pct("tp_pct", 0.5)                     # 익절선은 멀리 → 급등만
+    asked = []
+
+    async def propose(text, *a):
+        asked.append(text)
+    my.propose = propose
+    my.refresh([Holding("000660", "SK하이닉스", 4, 230_000, 240_000)])   # 전일 220,000 → +9.1%
+    asyncio.run(my.check())
+    assert len(asked) == 1 and "급등" in asked[0]
+    my.hold("000660", "up")
+    my.refresh([Holding("000660", "SK하이닉스", 4, 230_000, 240_000)])
+    assert my.rows[0]["up_held"]
+    asyncio.run(my.check())
+    assert len(asked) == 1

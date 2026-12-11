@@ -690,16 +690,17 @@ class Runner:
             except asyncio.TimeoutError:
                 pass
 
-    async def _my_propose(self, text, accept, decline, decline_label, key) -> bool:
+    async def _my_propose(self, text, accept, decline, decline_label, key, accept_label="수락") -> bool:
         tg = getattr(self, "_tg", None)
         if tg is None or not tg.enabled:
             return False
         if getattr(tg, "resolver", None) is None:
             tg.resolver = self._tg_resolve
-        return bool(await tg.propose(text, accept, decline, decline_label, key=key))
+        return bool(await tg.propose(text, accept, decline, decline_label, key=key, accept_label=accept_label))
 
     def _my_resolve(self, key: str):
-        """내 주식 손절 버튼 (key = my + 시장 2자 + 종목 + 날짜 10자): 다시 켠 뒤에도 오늘 묻은 것이면 이어서."""
+        """내 주식 버튼 (key = my(손절)/mu(익절·급등) + 시장 2자 + 종목 + 날짜 10자): 다시 켠 뒤에도 오늘 물은 것이면 이어서."""
+        up = key.startswith("mu")
         m, sym, day = key[2:4], key[4:-10], key[-10:]
         e = (getattr(self, "engines", {}) or {}).get(m)
         my = getattr(e, "my", None)
@@ -710,12 +711,12 @@ class Runner:
             return (await my.sell(sym))["msg"]
 
         async def decline() -> str:
-            return my.hold(sym)["msg"]
-        return accept, decline, "오늘은 보류"
+            return my.hold(sym, "up" if up else "stop")["msg"]
+        return (accept, decline, "계속 보유", "전부 매도") if up else (accept, decline, "오늘은 보류", "손절")
 
     def _tg_resolve(self, key: str):
         """다시 켠 뒤 눌린 텔레그램 버튼: 같은 제안이 아직 남아 있으면 그 제안의 수락·거절."""
-        if key.startswith("my") and len(key) > 16:
+        if key[:2] in ("my", "mu") and len(key) > 16:
             return self._my_resolve(key)
         it = next((i for i in getattr(getattr(self, "alloc", None), "items", []) or []
                    if i.get("key") == key and (i.get("action") or {}).get("kind") == "cmd"), None)
