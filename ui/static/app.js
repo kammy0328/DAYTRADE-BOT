@@ -677,6 +677,7 @@
     });
     S.vwap = S.chart.addLineSeries({ color: "rgba(214,214,214,.85)", lineWidth: 1, priceLineVisible: false,
                                      lastValueVisible: false, crosshairMarkerVisible: false });
+    try { S.chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(drawFills)); } catch (e) { /* 이전 버전 */ }
   }
   const OFF = () => (S.snap && S.snap.utc_offset != null ? S.snap.utc_offset : 9 * 3600);  // 차트는 시장 현지 시각
   // 봉 단위 (12-11 요청): 1분은 실시간 그대로, 나머지는 토스 1분봉을 묶거나 일봉
@@ -731,7 +732,7 @@
     el.style.top = `${Math.round(y) - 30}px`;               // 현재가 선 위 (봉 마감 표시와 겹치지 않게)
     el.hidden = false;
   }
-  setInterval(chartTag, 1000);
+  setInterval(() => { chartTag(); drawFills(); }, 1000);
   // 봉 단위 고르기 (기억해 둠)
   (function initTf() {
     const seg = $("#tfSeg");
@@ -784,17 +785,20 @@
   function setMarks(p, bars) {
     if (!S.candle.setMarkers) return;
     const times = new Set(bars.map((b) => b.time));
+    // 12-11 요청: 체결가 자리에 작은 상자 (매수 빨간 B · 매도 파란 S), 자세한 내용은 마우스를 올리면
     const marks = (p.fills || []).map((f) => {
       const sec = TF[S.tf] || 60;
       let t = Math.floor((f.ts + OFF()) / sec) * sec;
       if (!times.has(t)) { const near = bars.filter((b) => b.time <= t).pop(); if (!near) return null; t = near.time; }
       const buy = f.side === "BUY";
-      const who = f.mine ? "내 " : f.lane ? "추세 " : "";              // 토스에서 직접 한 매매는 '내 매수/내 매도'
-      return { time: t, position: buy ? "belowBar" : "aboveBar", shape: buy ? "arrowUp" : "arrowDown",
-               color: f.mine ? (buy ? "#ffb86b" : "#8fb3ff") : buy ? "#ff5c5c" : "#4f8cff",
-               text: `${who}${buy ? "매수" : "매도"} ${won(f.px)}${f.mine && f.qty ? ` ${Math.round(f.qty).toLocaleString()}주` : ""}${!buy && f.reason ? " · " + (REASON[f.reason] || f.reason) : ""}` };
+      const who = f.mine ? "내 " : f.lane ? "추세 " : "봇 ";
+      return { time: t, price: f.px, buy,
+               title: `${who}${buy ? "매수" : "매도"} ${won(f.px)}${f.qty ? ` · ${Math.round(f.qty).toLocaleString()}주` : ""}` +
+                 `${f.at ? ` · ${f.at}` : ""}${!buy && f.reason ? " · " + (REASON[f.reason] || f.reason) : ""}` };
     }).filter(Boolean).sort((a, b) => a.time - b.time);
-    S.candle.setMarkers(marks);
+    S.candle.setMarkers([]);
+    S.fillMarks = marks;
+    drawFills();
     const tr = p.trades || [];
     const net = tr.reduce((a, t) => a + (t.net || 0), 0);
     const el = $("#chartTrades");
@@ -803,10 +807,43 @@
     el.textContent = `오늘 이 종목 ${tr.length}회 · ${signed(net)}` + (p.history ? " · 지난 장 1분봉" : "");
     el.className = cls(net);
   }
+  // 체결 상자 그리기: 차트를 옮기거나 확대하면 다시 자리 잡기
+  function drawFills() {
+    const host = $("#chart");
+    if (!host || !S.chart || !S.candle) return;
+    let layer = host.querySelector(".fills-layer");
+    if (!layer) { layer = document.createElement("div"); layer.className = "fills-layer"; host.appendChild(layer); }
+    const marks = S.fillMarks || [];
+    while (layer.children.length > marks.length) layer.lastChild.remove();
+    while (layer.children.length < marks.length) { const d = document.createElement("span"); d.className = "fx"; layer.appendChild(d); }
+    let w = 56;
+    try { w = S.chart.priceScale("right").width(); } catch (e) { /* 이전 버전 */ }
+    const maxX = host.clientWidth - w - 6;
+    const used = new Map();                                   // 같은 봉에 여러 번이면 옆으로 조금씩
+    const ts = S.chart.timeScale();
+    marks.forEach((m, i) => {
+      const el = layer.children[i];
+      const x = ts.timeToCoordinate(m.time), y = S.candle.priceToCoordinate(m.price);
+      if (x == null || y == null || x < 0 || x > maxX) { el.hidden = true; return; }
+      const k = `${m.time}`;
+      const n = used.get(k) || 0; used.set(k, n + 1);
+      el.hidden = false;
+      el.textContent = m.buy ? "B" : "S";
+      el.className = `fx ${m.buy ? "b" : "s"}`;
+      el.title = m.title;
+      el.style.left = `${Math.round(x - 7 + n * 15)}px`;
+      el.style.top = `${Math.round(y - 8)}px`;
+    });
+  }
   function updatePriceLines() {
     if (!S.candle) return;
     S.lines.forEach((l) => S.candle.removePriceLine(l)); S.lines = [];
     const pos = (S.snap?.positions || []).find((p) => p.symbol === S.selected);
+    const mine = (S.snap?.my?.rows || []).find((r) => r.symbol === S.selected);
+    if (!pos && mine && mine.avg) {                   // 내 주식 평균단가: 연한 회색 점선 (12-11 요청)
+      S.lines.push(S.candle.createPriceLine({ price: mine.avg, color: "rgba(200, 200, 205, .55)", lineWidth: 1, lineStyle: 1,
+                                              axisLabelVisible: true, title: "내 평균" }));
+    }
     if (!pos) return;
     S.lines.push(S.candle.createPriceLine({ price: pos.avg_price, color: "#bdbdbd", lineWidth: 1, lineStyle: 2, title: "평균" }));
     if (pos.stop_price) S.lines.push(S.candle.createPriceLine({ price: pos.stop_price, color: "#4f8cff", lineWidth: 1, lineStyle: 0, title: pos.trail_active ? "트레일" : "스톱" }));
@@ -957,6 +994,26 @@
       `t 가 −2 이하면 '손절', +2 이상이면 '버팀'으로 봅니다.</p>`;
     return h;
   }
+  // 물타기 판단: 지금 켜진 신호의 과거 결과 + 더 샀을 때 평균단가
+  function addHtml(ae, held) {
+    if (!ae || !held) return "";
+    const tone = { "비추천": "bad", "고려 가능": "good", "근거 약함": "warn" }[ae.verdict] || "";
+    let h = `<h4>물타기 판단</h4><p class="kv"><span>판단</span><b class="sv ${tone}">${escapeHtml(ae.verdict)}</b></p>`;
+    h += `<p class="small">${escapeHtml(ae.why || "")}</p>`;
+    if (ae.on && ae.on.length) {
+      h += `<table class="rec-t"><thead><tr><th>지금 켜진 신호</th><th>과거 결과</th><th>${ae.h}일 뒤 평소 대비</th><th>이 종목</th></tr></thead><tbody>` +
+        ae.on.map((x) => `<tr><td>${escapeHtml(x.label)}</td><td>${escapeHtml(x.glob || "검증 전")}${x.glob_t != null ? ` (t ${x.glob_t.toFixed(1)})` : ""}</td>` +
+          `<td class="${cls(x.glob_vs)}">${x.glob_vs != null ? p1(x.glob_vs) : "-"}</td>` +
+          `<td class="${cls(x.own_vs)}">${x.own_vs != null ? p1(x.own_vs) + ` · ${x.own_n}번` : "-"}</td></tr>`).join("") + `</tbody></table>`;
+    }
+    if (ae.sims && ae.sims.length && ae.loss != null && ae.loss < 0) {
+      h += `<p class="muted small">${won(ae.price)}에 더 산다면 (적정 매수가 기준):</p><table class="rec-t"><thead><tr><th>더 사는 양</th><th>금액</th><th>새 평균</th><th>본전까지</th></tr></thead><tbody>` +
+        `<tr><td>지금 그대로</td><td>-</td><td>${won(held.avg)}</td><td class="up">${p1(ae.sims[0].need_before)}</td></tr>` +
+        ae.sims.map((s) => `<tr><td>${escapeHtml(s.label)} ${Math.round(s.qty).toLocaleString()}주</td><td>${won(s.cost)}</td><td>${won(s.avg)}</td><td class="up">${p1(s.need)}</td></tr>`).join("") +
+        `</tbody></table><p class="muted small">물타기는 본전까지 남은 폭을 줄이지만, 같은 종목에 넣은 돈도 그만큼 커집니다. 더 빠지면 손실이 더 빨리 커집니다.</p>`;
+    }
+    return h;
+  }
   function recHtml(rec, held) {
     if (!rec) return "";
     if (rec.error) return `<h4>적정 매수가</h4><p class="muted">${escapeHtml(rec.error)}</p>`;
@@ -992,6 +1049,7 @@
         (d.held.pnl != null ? ` <span>평가</span><b class="${cls(d.held.pnl)}">${signed(d.held.pnl)} (${p1(d.held.pct)})</b>` : "") + `</p>`;
     }
     h += stopHtml(d.rec && d.rec.stop_eval, d.held);
+    h += addHtml(d.rec && d.rec.add_eval, d.held);
     h += recHtml(d.rec, d.held);
     if (t) {
       const ma = t.ma || {};

@@ -114,3 +114,18 @@ def test_stop_eval_verdicts():
     calm = _series("mr", n=200, seed=2)
     ev2 = ps.stop_eval(calm, {"low20": {"verdict": "손절"}}, held_avg=calm[-1]["c"] * 2, stop_pct=0.1)
     assert ev2["below_stop"] and ev2["verdict"] in ("손절선 아래", "손절 신호")
+
+
+def test_add_study_and_eval():
+    mo = ps.study_add({str(i): _momo(seed=i) for i in range(40)}, "KR")
+    assert mo["low20"]["verdict"] == "나빴음"                    # 추세가 이어지면 저점 이탈 뒤 더 사는 건 손해
+    rows = _momo(seed=7)
+    rows[-1] = {**rows[-1], "c": min(r["l"] for r in rows[-21:-1]) * 0.97, "l": min(r["l"] for r in rows[-21:-1]) * 0.96}
+    c = rows[-1]["c"]
+    ev = ps.add_eval(rows, mo, held_avg=c * 1.2, qty=100, add_price=c)
+    assert ev["verdict"] == "비추천" and any(x["k"] == "low20" for x in ev["on"])
+    s1 = ev["sims"][1]                                          # 지금만큼 더 사면 평균이 중간으로
+    assert s1["qty"] == 100 and abs(s1["avg"] - c * 1.1) < 1e-6 and s1["need"] < ev["sims"][0]["need_before"]
+    assert ps.add_eval(rows, mo, held_avg=c * 0.9, qty=10)["verdict"] == "물타기 아님"
+    assert ps.add_eval(rows, mo, held_avg=c * 1.2, qty=10, stop_verdict="손절 신호")["verdict"] == "비추천"
+    assert ps.add_eval(rows, None, held_avg=c * 1.2, qty=10)["verdict"] == "검증 전"

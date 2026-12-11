@@ -286,6 +286,145 @@ def stop_eval(rows: list[dict], glob_stop: dict | None, held_avg: float | None =
             "all": {k: STOP_CONDS[k] for k in STOP_CONDS}}
 
 
+# ---------------------------------------------------------------------- 물타기 (12-11 요청)
+ADD_H = 20
+ADD_CONDS = {
+    "pullback_up": "60일선이 오르는 중 눌림 (20일 고점에서 변동폭 2배 이상 아래)",
+    "near_ma60": "오르는 60일선 근처 (변동폭 1배 안)",
+    "rsi30": "RSI 30 아래 (과매도)",
+    "bb_low": "볼린저 하단 아래",
+    "low20": "20일 저점 아래로 마감",
+    "down": "20일선·60일선 아래 하락 추세",
+}
+
+
+def add_conds(p, d) -> set[str]:
+    if d < 65:
+        return set()
+    c, a = p["c"][d], _atr(p, d)
+    ma20 = sum(p["c"][d - 19:d + 1]) / 20
+    ma60 = sum(p["c"][d - 59:d + 1]) / 60
+    ma60_prev = sum(p["c"][d - 64:d - 4]) / 60
+    up = ma60 > ma60_prev
+    out = set()
+    if up and c < max(p["c"][d - 19:d + 1]) - 2 * a:
+        out.add("pullback_up")
+    if up and abs(c - ma60) <= a:
+        out.add("near_ma60")
+    r = p["rsi"][d]
+    if r is not None and r < 30:
+        out.add("rsi30")
+    mu, sd = _ma_sd(p, d)
+    if c < mu - 2 * sd:
+        out.add("bb_low")
+    if c < min(p["l"][d - 20:d]):
+        out.add("low20")
+    if c < ma20 < ma60:
+        out.add("down")
+    return out
+
+
+def _fwd_buy(p, d, mk="KR") -> float | None:
+    """다음 날 시가에 더 사서 ADD_H 일 들고 있었다면 (비용 뺌)."""
+    if d + ADD_H >= p["n"]:
+        return None
+    cb, cs = COST.get(mk, COST["KR"])
+    return p["c"][d + ADD_H] * (1 - cs) / (p["o"][d + 1] * (1 + cb)) - 1
+
+
+def study_add_rows(p, mk="KR") -> dict:
+    ev = {k: [] for k in ADD_CONDS}
+    base = []
+    for d in range(65, p["n"]):
+        f = _fwd_buy(p, d, mk)
+        if f is None:
+            break
+        base.append(f)
+        for k in add_conds(p, d):
+            ev[k].append(f)
+    return {"ev": ev, "base": base}
+
+
+def study_add(series: dict[str, list[dict]], mk: str = "KR") -> dict:
+    """신호가 켜졌을 때 더 사서 ADD_H 일 들고 있던 수익이 평소에 사는 것보다 나았나 (종목마다 같은 무게, t 값)."""
+    per = {k: [] for k in ADD_CONDS}
+    pooled = {k: [] for k in ADD_CONDS}
+    for rows in series.values():
+        p = _prep(rows)
+        if p is None:
+            continue
+        r = study_add_rows(p, mk)
+        if not r["base"]:
+            continue
+        b = statistics.fmean(r["base"])
+        for k, xs in r["ev"].items():
+            pooled[k] += xs
+            if len(xs) >= 3:
+                per[k].append(statistics.fmean(xs) - b)
+    out = {}
+    for k in ADD_CONDS:
+        xs = per[k]
+        if len(xs) < 10:
+            out[k] = {"n": len(pooled[k]), "symbols": len(xs), "verdict": "모름"}
+            continue
+        mu = statistics.fmean(xs)
+        sd = statistics.pstdev(xs)
+        t = mu / (sd / math.sqrt(len(xs))) if sd else 0.0
+        out[k] = {"n": len(pooled[k]), "symbols": len(xs), "vs_base": mu, "t": t,
+                  "mean": statistics.fmean(pooled[k]) if pooled[k] else 0.0,
+                  "win": sum(1 for x in pooled[k] if x > 0) / len(pooled[k]) if pooled[k] else 0.0,
+                  "verdict": "좋았음" if mu > 0 and t >= 2 else "나빴음" if mu < 0 and t <= -2 else "차이 없음"}
+    return out
+
+
+def add_eval(rows: list[dict], glob_add: dict | None, held_avg: float | None, qty: float | None,
+             add_price: float | None = None, stop_verdict: str | None = None, mk: str = "KR") -> dict:
+    """물타기(더 사서 평균단가 낮추기) 판단: 지금 켜진 신호의 과거 결과 + 더 샀을 때 평균단가 계산."""
+    p = _prep(rows)
+    if p is None or len(rows) < 66:
+        return {"verdict": "모름", "why": "일봉이 부족합니다"}
+    d = p["n"] - 1
+    c = p["c"][d]
+    on = add_conds(p, d)
+    own = study_add_rows(p, mk)
+    ob = statistics.fmean(own["base"]) if own["base"] else 0.0
+    items = []
+    for k in sorted(on):
+        g = (glob_add or {}).get(k) or {}
+        xs = own["ev"].get(k) or []
+        items.append({"k": k, "label": ADD_CONDS[k], "glob": g.get("verdict"), "glob_vs": g.get("vs_base"),
+                      "glob_t": g.get("t"), "glob_mean": g.get("mean"), "glob_win": g.get("win"),
+                      "own_n": len(xs), "own_vs": (statistics.fmean(xs) - ob) if xs else None})
+    loss = (c / held_avg - 1) if held_avg else None
+    bad = [x for x in items if x["glob"] == "나빴음"]
+    good = [x for x in items if x["glob"] == "좋았음"]
+    if loss is not None and loss >= 0:
+        verdict, why = "물타기 아님", "지금 수익 중이라 더 사는 것은 물타기가 아니라 추가 매수입니다"
+    elif stop_verdict in ("손절 신호", "손절선 아래"):
+        verdict, why = "비추천", f"손절 판단이 '{stop_verdict}' 입니다. 빠지는 종목에 더 넣으면 손실이 커집니다"
+    elif not glob_add:
+        verdict, why = "검증 전", "전체 검증이 아직 없어 신호만 보여 줍니다"
+    elif bad:
+        verdict = "비추천"
+        why = " · ".join(x["label"] for x in bad) + " (과거에 이 상태에서 더 사면 평소보다 나빴음)"
+    elif good:
+        verdict = "고려 가능"
+        why = " · ".join(x["label"] for x in good) + " (과거에 이 상태에서 더 사면 평소보다 나았음)"
+    elif items:
+        verdict, why = "근거 약함", "신호는 켜졌지만 과거에 더 사는 쪽이 뚜렷하게 낫지 않았음"
+    else:
+        verdict, why = "근거 없음", "검증한 물타기 신호가 지금 하나도 켜져 있지 않음"
+    sims = []
+    px = add_price or c
+    if held_avg and qty:
+        for frac, lab in ((0.5, "지금의 절반만큼"), (1.0, "지금만큼")):
+            q2 = max(1, int(qty * frac))
+            avg2 = (held_avg * qty + px * q2) / (qty + q2)
+            sims.append({"label": lab, "qty": q2, "cost": px * q2, "avg": avg2, "need": avg2 / c - 1,
+                         "need_before": held_avg / c - 1})
+    return {"verdict": verdict, "why": why, "on": items, "loss": loss, "price": px, "sims": sims, "h": ADD_H}
+
+
 def _stats(xs: list[float]) -> dict:
     if not xs:
         return {"n": 0}
@@ -355,6 +494,7 @@ def study_many(series: dict[str, list[dict]], mk: str = "KR") -> dict:
     out["best_buy"] = _pick(out["buy"])
     out["best_sell"] = _pick(out["sell"])
     out["stop"] = study_stop(series)
+    out["add"] = study_add(series, mk)
     return out
 
 
@@ -364,7 +504,8 @@ def _pick(tbl: dict) -> str:
     return max(ok)[1] if ok else "now"
 
 
-def recommend(rows: list[dict], mk: str, glob: dict | None, held_avg: float | None = None) -> dict:
+def recommend(rows: list[dict], mk: str, glob: dict | None, held_avg: float | None = None,
+              held_qty: float | None = None) -> dict:
     """이 종목의 지금 추천: 적정 매수가 · 추천 매도가 + 방법별 가격 + 근거 (전체 검증·이 종목 검증)."""
     p = _prep(rows)
     if p is None:
@@ -404,6 +545,9 @@ def recommend(rows: list[dict], mk: str, glob: dict | None, held_avg: float | No
     if held_avg:
         out["held_avg"] = held_avg
     out["stop_eval"] = stop_eval(rows, (glob or {}).get("stop"), held_avg)
+    if held_avg:
+        out["add_eval"] = add_eval(rows, (glob or {}).get("add"), held_avg, held_qty, out.get("buy_price"),
+                                   out["stop_eval"].get("verdict"), mk)
     return out
 
 

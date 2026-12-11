@@ -1686,3 +1686,11 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 .my-ins .sv.bad { background: rgba(79, 140, 255, .18); color: #9cc0ff; }
 .my-ins .sv.good { background: rgba(255, 92, 92, .16); color: #ff9a9a; }
 .my-ins .sv.warn { background: rgba(242, 179, 61, .16); color: var(--amber); }
+
+/* 차트 체결 표시: 매수 빨간 B · 매도 파란 S 상자 (체결가 자리) */
+.fills-layer { position: absolute; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+.fills-layer .fx { position: absolute; width: 14px; height: 16px; border-radius: 3px; font: 700 10.5px/16px var(--font, inherit);
+  text-align: center; color: #fff; pointer-events: auto; cursor: default; box-shadow: 0 0 0 1px rgba(0, 0, 0, .55); }
+.fills-layer .fx.b { background: #ff4d4d; }
+.fills-layer .fx.s { background: #3f7dff; }
+.fills-layer .fx[hidden] { display: none; }

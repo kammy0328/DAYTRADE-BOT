@@ -2615,7 +2615,8 @@ class Engine:
                 lp = self.last_price(sym)
                 if lp and rows:                       # 오늘 봉은 지금 값으로
                     rows[-1]["c"] = lp
-                rec = recommend(rows, self.market, getattr(self, "price_study", None), held["avg"] if held else None)
+                rec = recommend(rows, self.market, getattr(self, "price_study", None), held["avg"] if held else None,
+                                held["qty"] if held else None)
             except Exception as e:  # noqa: BLE001
                 log.debug("적정가 계산 실패 %s %r", sym, e)
         key = f"insight:{sym}"
