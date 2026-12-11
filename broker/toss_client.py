@@ -359,7 +359,7 @@ class TossClient(MarketDataClient, TradingClient):
 
     async def get_daily_candles(self, symbol: str, count: int = 2) -> list[dict]:
         res = await self._request("GET", "/api/v1/candles", "MARKET_DATA_CHART",
-                                  params={"symbol": symbol, "interval": "1d", "count": count})
+                                  params={"symbol": symbol, "interval": "1d", "count": max(1, min(200, count))})   # 최대 200
         return _candles(res, MARKETS[market_of(symbol)].tz)
 
     async def get_flow(self, symbol: str) -> dict | None:

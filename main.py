@@ -683,7 +683,7 @@ class Runner:
                 e.price_study = None
 
     async def run_price_study(self, m: str, n_sample: int = 400, progress=None) -> dict | None:
-        """시장 하나: 전 종목 목록에서 무작위 n 종목 일봉 220개 → 거래대금 걸러 → 방법별 검증 (계산은 따로 스레드)."""
+        """시장 하나: 전 종목 목록에서 무작위 n 종목 일봉 200개 → 거래대금 걸러 → 방법별 검증 (계산은 따로 스레드)."""
         import random
         from datetime import datetime
         from broker.toss_client import TossClient
@@ -702,18 +702,23 @@ class Runner:
         series: dict[str, list[dict]] = {}
         sem = asyncio.Semaphore(4)
         floor = 5e8 if m == "KR" else 5e6                                  # 하루 거래대금 5억 원 / 500만 달러 이상
+        fails = [0]
+        logging.getLogger("main").info("적정가 전체 검증 %s 시작: %d종목 일봉을 받습니다", m, len(pick))
 
         async def one(s):
             async with sem:
                 try:
-                    rows = await e.md.get_daily_candles(s, 220)
+                    rows = await e.md.get_daily_candles(s, 200)      # 토스 일봉은 한 번에 최대 200개 (220 이면 거부됐다)
                 except Exception:  # noqa: BLE001
+                    fails[0] += 1
                     return
                 tv = [r["c"] * r.get("v", 0) for r in rows[-20:]]
                 if len(rows) >= 120 and tv and sum(tv) / len(tv) >= floor:
                     series[s] = rows
         await asyncio.gather(*(one(s) for s in pick))
         if len(series) < 30:
+            logging.getLogger("main").warning("적정가 전체 검증 %s: 쓸 수 있는 종목이 %d개뿐이라 건너뜀 (조회 실패 %d)",
+                                              m, len(series), fails[0])
             return None
         res = await asyncio.get_running_loop().run_in_executor(None, study_many, series, m)
         res["at"] = datetime.now().isoformat(timespec="minutes")
