@@ -28,7 +28,7 @@ def _dumps(o) -> str:
 
 # 사용자가 할 수 있는 것: 킬스위치 켜기/끄기, 포지션 종료(전체/종목), 차트 종목 선택
 ALLOWED_CMDS = {"halt", "unhalt", "close_all", "close", "select", "set_capital", "test_order", "save_config", "reset_paper", "unblock",
-                "refresh_account", "my_sell", "my_hold", "my_stop", "my_insight"}
+                "refresh_account", "my_sell", "my_hold", "my_stop", "my_insight", "analyze", "search"}
 
 
 _STATIC_DIR = [STATIC]       # 화면만 업데이트하면 data/ui_patch/ui-<버전> 으로 바뀐다 (core/ui_patch.py)

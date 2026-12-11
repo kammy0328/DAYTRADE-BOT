@@ -621,7 +621,7 @@
     }
     if (list.length) S.watchSeeded = true;
     // 고른 종목이 감시 목록·보유에서 빠지면(장 전 목록 → 장중 목록) 첫 종목으로 바꾼다. 예전엔 빠진 종목 차트가 빈 채로 남았다
-    const held = (S.snap?.positions || []).some((p) => p.symbol === S.selected) || (S.myOpen && S.myOpen === S.selected);   // 내 주식 차트는 유지
+    const held = (S.snap?.positions || []).some((p) => p.symbol === S.selected) || (S.myOpen && S.myOpen === S.selected) || (S.anaSym && S.anaSym === S.selected);   // 내 주식·검색한 종목 차트는 유지
     if (list.length && (!S.selected || (!held && !list.some((w) => w.symbol === S.selected)))) select(list[0].symbol, true);
   }
   function setPrice(row, price) {
@@ -916,7 +916,7 @@
         (r.run_chg != null && Math.abs(r.run_chg) >= 0.005 ? ` · 30분 <span class="${cls(r.run_chg)}">${pct(r.run_chg, 1)}</span>` : "");
       const open = S.myOpen === r.symbol;
       const when = [r.last_buy ? `매수 ${r.last_buy}` : "", r.last_sell ? `매도 ${r.last_sell}` : ""].filter(Boolean).join(" · ");
-      return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}${open ? " open" : ""}"><div class="my-nm" data-open="${sym}" role="button" tabindex="0" title="차트와 분석 보기"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small>${when ? `<small class="my-when">최근 ${when}</small>` : ""}</div>
+      return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}${open ? " open" : ""}"><div class="my-nm" data-open="${sym}" role="button" tabindex="0" title="차트와 분석 보기"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 매입 ${won(r.avg * r.qty)} · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small>${when ? `<small class="my-when">최근 ${when}</small>` : ""}</div>
         <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}${open ? insightHtml(r) : ""}</div>`;
     }).join("") || `<p class="muted my-none">지금 직접 산 주식이 없습니다</p>`;
   }
@@ -926,8 +926,45 @@
   function insightHtml(r) {
     const d = S.myIns[r.symbol];
     if (!d) return `<div class="my-ins"><p class="muted">분석 불러오는 중…</p></div>`;
+    return `<div class="my-ins">${analysisBody(d)}</div>`;
+  }
+  const p1 = (v) => (v == null ? "-" : `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)}%`);
+  // 적정 매수가 · 추천 매도가 (과거 일봉으로 방법별로 다시 돌려 고른 것)
+  function recHtml(rec, held) {
+    if (!rec) return "";
+    if (rec.error) return `<h4>적정 매수가</h4><p class="muted">${escapeHtml(rec.error)}</p>`;
+    const by = (rows, m) => rows.find((x) => x.m === m) || {};
+    const b = by(rec.buy, rec.best_buy);
+    const basis = rec.src === "전체"
+      ? `${S.snap?.market === "US" ? "미국" : "국내"} ${rec.glob_symbols}종목 × 200일 검증에서 가장 나았던 방법${rec.glob_at ? ` (${escapeHtml(String(rec.glob_at).slice(5, 10))})` : ""}`
+      : "전체 검증 전이라 이 종목 200일로만 고름 (표본이 작아 참고용)";
+    let h = `<h4>적정 매수가</h4><p class="kv"><span>추천</span><b>${won(rec.buy_price)}</b> <span class="muted">${escapeHtml(b.label || "")}</span></p>`;
+    h += `<p class="muted small">${basis}. ${rec.buy_w}일 안에 그 값에 닿으면 사고 ${rec.buy_h}일 들고 있다고 본 결과입니다.</p>`;
+    h += `<table class="rec-t"><thead><tr><th>방법</th><th>가격</th><th>평균 수익</th><th>체결</th><th>이 종목</th></tr></thead><tbody>` +
+      rec.buy.map((x) => `<tr class="${x.m === rec.best_buy ? "best" : ""}"><td>${escapeHtml(x.label)}</td><td>${won(x.price)}</td>` +
+        `<td class="${cls(x.glob_mean ?? x.own_mean)}">${p1(x.glob_mean ?? x.own_mean)}</td><td>${x.glob_fill != null ? Math.round(x.glob_fill * 100) + "%" : x.own_fill != null ? Math.round(x.own_fill * 100) + "%" : "-"}</td>` +
+        `<td class="${cls(x.own_mean)}">${p1(x.own_mean)}</td></tr>`).join("") + `</tbody></table>`;
+    if (held) {
+      const s = by(rec.sell, rec.best_sell);
+      h += `<h4>추천 매도가</h4>`;
+      if (rec.sell_price != null) h += `<p class="kv"><span>추천</span><b>${won(rec.sell_price)}</b> <span class="muted">${escapeHtml(s.label || "")}</span>${held.avg ? ` <span class="${cls(rec.sell_price / held.avg - 1)}">(내 평균 대비 ${p1(rec.sell_price / held.avg - 1)})</span>` : ""}</p>`;
+      else if (rec.best_sell === "trail") h += `<p class="kv"><span>추천</span><b>고점 대비 밀리면 팔기</b> <span class="muted">지금 기준 ${won(rec.sell_stop)} 아래로 마감하면</span></p>`;
+      else h += `<p class="kv"><span>추천</span><b>${escapeHtml(s.label || "")}</b></p>`;
+      h += `<p class="muted small">오늘 종가 대비 ${rec.sell_w}일 안에 받은 값의 평균으로 비교했습니다.</p>`;
+      h += `<table class="rec-t"><thead><tr><th>방법</th><th>가격</th><th>평균</th><th>이 종목</th></tr></thead><tbody>` +
+        rec.sell.map((x) => `<tr class="${x.m === rec.best_sell ? "best" : ""}"><td>${escapeHtml(x.label)}</td><td>${x.price != null ? won(x.price) : "-"}</td>` +
+          `<td class="${cls(x.glob_mean ?? x.own_mean)}">${p1(x.glob_mean ?? x.own_mean)}</td><td class="${cls(x.own_mean)}">${p1(x.own_mean)}</td></tr>`).join("") + `</tbody></table>`;
+    }
+    return h;
+  }
+  function analysisBody(d) {
     const t = d.tech, c = d.cons;
-    let h = `<div class="my-ins">`;
+    let h = "";
+    if (d.held) {
+      h += `<h4>보유</h4><p class="kv"><span>수량</span>${Math.round(d.held.qty).toLocaleString()}주 <span>매입</span><b>${won(d.held.cost)}</b> <span>평균</span>${won(d.held.avg)}` +
+        (d.held.pnl != null ? ` <span>평가</span><b class="${cls(d.held.pnl)}">${signed(d.held.pnl)} (${p1(d.held.pct)})</b>` : "") + `</p>`;
+    }
+    h += recHtml(d.rec, d.held);
     if (t) {
       const ma = t.ma || {};
       const mas = [5, 20, 60, 120].filter((n) => ma[n]).map((n) => `<span class="${t.price >= ma[n] ? "up" : "down"}">${n}일 ${fnum(ma[n])}</span>`).join(" ");
@@ -957,7 +994,7 @@
       if (c.sources?.length) h += `<p class="src">출처 ${c.sources.slice(0, 4).map((x) => `<a href="${escapeHtml(x.url)}" data-ext="1">${escapeHtml((x.title || x.url).slice(0, 40))}</a>`).join(" · ")}</p>`;
     } else if (c && c.error) h += `<p class="muted">${escapeHtml(c.error)}</p>`;
     if (d.pending) h += `<p class="muted">Claude 가 증권사 자료를 검색하는 중… (30초쯤)</p>`;
-    h += `<p class="foot"><button class="btn sm ghost" data-ins-refresh="${escapeHtml(r.symbol)}">다시 분석</button><span class="muted">참고 자료일 뿐 매수·매도 권유가 아닙니다</span></p></div>`;
+    h += `<p class="foot"><button class="btn sm ghost" data-ins-refresh="${escapeHtml(d.symbol)}">다시 분석</button><span class="muted">과거 자료로 계산한 참고 자료일 뿐 매수·매도 권유가 아닙니다</span></p>`;
     return h;
   }
   async function loadInsight(sym, refresh) {
@@ -966,9 +1003,58 @@
     S.myIns[sym] = d;
     $("#myList").dataset.key = "";
     if (S.snap) renderMy(S.snap.my);
+    if (S.anaSym === sym) showAna(d);
     clearTimeout(S.myInsT);
-    if (d.pending && S.myOpen === sym) S.myInsT = setTimeout(() => loadInsight(sym), 6000);   // 검색 끝나면 보이게
+    if (d.pending && (S.myOpen === sym || S.anaSym === sym)) S.myInsT = setTimeout(() => loadInsight(sym), 6000);   // 검색 끝나면 보이게
   }
+  // ------------------------------------------------------------ 종목 검색 → 차트 + 분석 (12-11 요청)
+  function showAna(d) {
+    $("#anaTitle").textContent = `${d.name || d.symbol} · ${d.symbol}`;
+    $("#anaBody").innerHTML = analysisBody(d);
+    $("#anaPanel").hidden = false;
+  }
+  function openAna(sym, name) {
+    S.anaSym = sym;
+    $("#anaTitle").textContent = `${name || sym} · ${sym}`;
+    $("#anaBody").innerHTML = `<p class="muted">분석 불러오는 중…</p>`;
+    $("#anaPanel").hidden = false;
+    select(sym);
+    loadInsight(sym);
+  }
+  $("#anaClose").addEventListener("click", () => { $("#anaPanel").hidden = true; S.anaSym = null; });
+  $("#anaPanel").addEventListener("click", (ev) => {
+    const ext = ev.target.closest("a[data-ext]");
+    if (ext) { ev.preventDefault(); if (window.pywebview?.api?.open_url) window.pywebview.api.open_url(ext.href); else window.open(ext.href, "_blank", "noopener"); return; }
+    const rf = ev.target.closest("[data-ins-refresh]");
+    if (rf) { rf.disabled = true; loadInsight(rf.dataset.insRefresh, true); }
+  });
+  (function initSearch() {
+    const q = $("#sq"), list = $("#sqList");
+    if (!q) return;
+    let t = null, items = [], idx = -1;
+    const close = () => { list.hidden = true; q.setAttribute("aria-expanded", "false"); idx = -1; };
+    const draw = () => {
+      list.innerHTML = items.length ? items.map((it, i) => `<li role="option" data-i="${i}" class="${i === idx ? "on" : ""}" aria-selected="${i === idx}"><b>${escapeHtml(it.name)}</b><span>${escapeHtml(it.symbol)}${it.type === "ETF" ? " · ETF" : ""}</span></li>`).join("")
+        : `<li class="none">찾는 종목이 없습니다</li>`;
+      list.hidden = false; q.setAttribute("aria-expanded", "true");
+    };
+    const pick = (it) => { if (!it) return; close(); q.value = ""; q.blur(); openAna(it.symbol, it.name); };
+    q.addEventListener("input", () => {
+      clearTimeout(t);
+      const v = q.value.trim();
+      if (!v) { close(); return; }
+      t = setTimeout(async () => { const r = await api("search", { q: v }); if (q.value.trim() !== v) return; items = r.items || []; idx = items.length ? 0 : -1; draw(); }, 200);
+    });
+    q.addEventListener("keydown", (ev) => {
+      if (list.hidden) return;
+      if (ev.key === "ArrowDown") { idx = Math.min(items.length - 1, idx + 1); draw(); ev.preventDefault(); }
+      else if (ev.key === "ArrowUp") { idx = Math.max(0, idx - 1); draw(); ev.preventDefault(); }
+      else if (ev.key === "Enter") { pick(items[idx]); ev.preventDefault(); }
+      else if (ev.key === "Escape") close();
+    });
+    list.addEventListener("mousedown", (ev) => { const li = ev.target.closest("li[data-i]"); if (li) { ev.preventDefault(); pick(items[+li.dataset.i]); } });
+    q.addEventListener("blur", () => setTimeout(close, 120));
+  })();
   function openMy(sym) {
     S.myOpen = S.myOpen === sym ? null : sym;
     $("#myList").dataset.key = "";

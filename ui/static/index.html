@@ -396,12 +396,14 @@
   <section class="panel chart-panel" aria-label="차트">
     <div class="panel-head">
       <h2 id="chartTitle">감시 종목을 누르면 1분봉이 보입니다</h2><span id="chartTrades" class="muted"></span>
+      <div class="sq" id="sqBox"><input id="sq" type="search" placeholder="종목 검색" autocomplete="off" spellcheck="false" aria-label="종목 검색 (이름·코드)" role="combobox" aria-expanded="false" aria-controls="sqList"><ul id="sqList" class="sq-list" role="listbox" hidden></ul></div>
       <div class="seg-mini tf-seg" id="tfSeg" role="group" aria-label="봉 단위">
         <button type="button" data-tf="1m" class="on">1분</button><button type="button" data-tf="3m">3분</button><button type="button" data-tf="5m">5분</button><button type="button" data-tf="15m">15분</button><button type="button" data-tf="30m">30분</button><button type="button" data-tf="60m">60분</button><button type="button" data-tf="1d">일</button>
       </div>
       <div class="legend"><span class="lg vwap">VWAP</span><span class="lg avg">평균단가</span><span class="lg stop">스톱</span></div>
     </div>
-    <div class="chart" id="chart"><p class="chart-note" id="chartNote" hidden></p><span class="ch-tag" id="chTag" hidden></span><span class="ch-tag ch-left" id="chLeft" hidden></span></div>
+    <div class="chart" id="chart"><p class="chart-note" id="chartNote" hidden></p><span class="ch-tag" id="chTag" hidden></span><span class="ch-tag ch-left" id="chLeft" hidden></span>
+      <aside class="ana" id="anaPanel" hidden aria-label="종목 분석"><header><b id="anaTitle"></b><button type="button" class="btn sm ghost" id="anaClose">닫기</button></header><div class="my-ins" id="anaBody"></div></aside></div>
   </section>
 
   <section class="panel positions" aria-label="보유 포지션">

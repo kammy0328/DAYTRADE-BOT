@@ -31,6 +31,7 @@ import time
 INTEL_KEYS = ("anthropic_api_key", "dart_api_key", "naver_client_id", "naver_client_secret")
 import webbrowser
 from pathlib import Path
+import json
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -591,6 +592,7 @@ class Runner:
         self.ui.extras = self._extras
         alloc_task = asyncio.create_task(self._alloc_loop())
         ledger_task = asyncio.create_task(self._ledger_loop())
+        study_task = asyncio.create_task(self._price_study_loop())
         trend_task = asyncio.create_task(self._trend_loop())
         while True:
             switched = await self._session(mode, secrets)
@@ -601,6 +603,7 @@ class Runner:
         sum_task.cancel()
         alloc_task.cancel()
         ledger_task.cancel()
+        study_task.cancel()
         trend_task.cancel()
         if self._sum_notifier is not None:
             await self._sum_notifier.close()
@@ -666,6 +669,83 @@ class Runner:
             asyncio.ensure_future(self.ledger_refresh())
         for e in (getattr(self, "engines", {}) or {}).values():
             e.ledger, e.ledger_kick = led, kick
+
+    # ------------------------------------------------------------------ 적정 매수가·추천 매도가 전체 검증
+    def _study_path(self, m: str) -> Path:
+        return DATA_DIR / f"price_study_{m.lower()}.json"
+
+    def _study_attach(self) -> None:
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            try:
+                e.price_study = json.loads(self._study_path(m).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                e.price_study = None
+
+    async def run_price_study(self, m: str, n_sample: int = 400, progress=None) -> dict | None:
+        """시장 하나: 전 종목 목록에서 무작위 n 종목 일봉 220개 → 거래대금 걸러 → 방법별 검증 (계산은 따로 스레드)."""
+        import random
+        from datetime import datetime
+        from broker.toss_client import TossClient
+        from execution.price_study import study_many
+        e = (getattr(self, "engines", {}) or {}).get(m)
+        if e is None or not isinstance(e.md, TossClient):
+            return None
+        exs = ("KOSPI", "KOSDAQ") if m == "KR" else ("NASDAQ", "NYSE")
+        syms: list[str] = []
+        for ex in exs:
+            res = await e.md._request("GET", "/api/v1/stocks/all", "STOCK_ALL",
+                                      params={"market": ex, "securityType": "STOCK", "commonShare": "true"})
+            syms += [r["symbol"] for r in res or [] if r.get("symbol") and "스팩" not in (r.get("name") or "")]
+        rnd = random.Random(f"{m}-{datetime.now().strftime('%G-%V')}")      # 같은 주에는 같은 표본
+        pick = rnd.sample(syms, min(n_sample, len(syms)))
+        series: dict[str, list[dict]] = {}
+        sem = asyncio.Semaphore(4)
+        floor = 5e8 if m == "KR" else 5e6                                  # 하루 거래대금 5억 원 / 500만 달러 이상
+
+        async def one(s):
+            async with sem:
+                try:
+                    rows = await e.md.get_daily_candles(s, 220)
+                except Exception:  # noqa: BLE001
+                    return
+                tv = [r["c"] * r.get("v", 0) for r in rows[-20:]]
+                if len(rows) >= 120 and tv and sum(tv) / len(tv) >= floor:
+                    series[s] = rows
+        await asyncio.gather(*(one(s) for s in pick))
+        if len(series) < 30:
+            return None
+        res = await asyncio.get_running_loop().run_in_executor(None, study_many, series, m)
+        res["at"] = datetime.now().isoformat(timespec="minutes")
+        res["sample"] = len(pick)
+        self._study_path(m).write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+        logging.getLogger("main").info("적정가 전체 검증 %s: %d종목 · 매수 %s · 매도 %s", m, res["symbols"],
+                                       res["best_buy"], res["best_sell"])
+        return res
+
+    async def _price_study_loop(self) -> None:
+        """일주일에 한 번, 그 시장이 닫혀 있을 때 전체 검증을 다시 한다 (PC 에서)."""
+        from datetime import datetime
+        from broker.toss_client import TossClient
+        await asyncio.sleep(240)
+        while True:
+            try:
+                self._study_attach()
+                for m, e in list((getattr(self, "engines", {}) or {}).items()):
+                    if not isinstance(e.md, TossClient):
+                        continue
+                    old = getattr(e, "price_study", None) or {}
+                    try:
+                        age = (datetime.now() - datetime.fromisoformat(old["at"])).days if old.get("at") else 99
+                    except ValueError:
+                        age = 99
+                    if age >= 7 and not e._is_market_hours():
+                        await self.run_price_study(m)
+                        self._study_attach()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("적정가 전체 검증 실패", exc_info=True)
+            await asyncio.sleep(1800)
 
     async def _ledger_loop(self) -> None:
         """토스 기준 이번 달 손익: 시작 3분 뒤 전체 기간, 그다음 10분마다 최근 5일만."""

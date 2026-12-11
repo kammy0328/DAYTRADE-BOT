@@ -2588,17 +2588,36 @@ class Engine:
         if self.my is not None:
             name = next((r["name"] for r in self.my.rows if r["symbol"] == sym), name)
         cache = self.__dict__.setdefault("_ins_tech", {})
-        t = None
+        t, ds = None, []
         hit = cache.get(sym)
         if hit and time.monotonic() - hit[0] < 300:
-            t = hit[1]
+            t, ds = hit[1], hit[2]
         else:
             try:
                 ds = await self.md.get_daily_candles(sym, 200)
                 t = tech(ds, self.last_price(sym))
-                cache[sym] = (time.monotonic(), t)
+                cache[sym] = (time.monotonic(), t, ds)
             except Exception as e:  # noqa: BLE001
                 log.debug("일봉 조회 실패 %s %r", sym, e)
+        # 내가 들고 있는 수량·평균단가 (토스에서 직접 산 것 + 봇 보유)
+        held = None
+        mr = next((r for r in (self.my.rows if self.my is not None else []) if r["symbol"] == sym), None)
+        if mr:
+            held = {"qty": mr["qty"], "avg": mr["avg"], "cost": mr["avg"] * mr["qty"], "pnl": mr["pnl"], "pct": mr["pct"], "mine": True}
+        elif sym in self.pf.positions:
+            pp = self.pf.positions[sym]
+            held = {"qty": pp.qty, "avg": pp.avg_price, "cost": pp.avg_price * pp.qty, "mine": False}
+        rec = None
+        if ds:
+            try:
+                from execution.price_study import recommend
+                rows = [dict(r) for r in ds]
+                lp = self.last_price(sym)
+                if lp and rows:                       # 오늘 봉은 지금 값으로
+                    rows[-1]["c"] = lp
+                rec = recommend(rows, self.market, getattr(self, "price_study", None), held["avg"] if held else None)
+            except Exception as e:  # noqa: BLE001
+                log.debug("적정가 계산 실패 %s %r", sym, e)
         key = f"insight:{sym}"
         cons = self.db.kv_get(key, None, shared=True)
         today = self.day.isoformat()
@@ -2628,7 +2647,52 @@ class Engine:
         fills = self.toss_fills(sym, all_bot=True)
         return {"ok": True, "symbol": sym, "name": name, "market": self.market, "tech": t,
                 "cons": cons if cons and (cons.get("day") == today or not running) else None, "pending": running,
-                "fills": list(reversed(fills[-15:]))}
+                "fills": list(reversed(fills[-15:])), "held": held, "rec": rec}
+
+    async def search_stocks(self, q: str) -> dict:
+        """종목 검색 (이름·코드). 토스 전 종목 목록을 하루 한 번 받아 둔다."""
+        q = q.strip()
+        if not q:
+            return {"ok": True, "items": []}
+        ms = self.__dict__.get("_master")
+        today = self.day.isoformat()
+        if not ms or ms[0] != today:
+            items = []
+            exs = ("KOSPI", "KOSDAQ") if self.market == "KR" else ("NASDAQ", "NYSE", "AMEX")
+            if isinstance(self.md, TossClient):
+                for ex in exs:
+                    try:
+                        res = await self.md._request("GET", "/api/v1/stocks/all", "STOCK_ALL", params={"market": ex})
+                    except Exception as e:  # noqa: BLE001
+                        log.debug("종목 목록 실패 %s %r", ex, e)
+                        continue
+                    for r in res or []:
+                        if r.get("symbol") and r.get("name"):
+                            items.append((r["symbol"], r["name"], r.get("securityType") or "", ex))
+            for s, i in self.scanner.info.items():            # 데모·목록 실패 때도 아는 종목은 찾게
+                items.append((s, i.name, getattr(i, "security_type", "") or "", ""))
+            seen, uniq = set(), []
+            for it in items:
+                if it[0] not in seen:
+                    seen.add(it[0])
+                    uniq.append(it)
+            ms = self._master = (today, uniq)
+        ql = q.lower().replace(" ", "")
+        scored = []
+        for s, n, st, ex in ms[1]:
+            nl = n.lower().replace(" ", "")
+            sl = s.lower()
+            if ql == sl or ql == nl:
+                k = 0
+            elif sl.startswith(ql) or nl.startswith(ql):
+                k = 1
+            elif ql in nl or ql in sl:
+                k = 2
+            else:
+                continue
+            scored.append((k, len(n), s, n, st, ex))
+        scored.sort()
+        return {"ok": True, "items": [{"symbol": s, "name": n, "type": st, "ex": ex} for _, _, s, n, st, ex in scored[:20]]}
 
     def toss_fills(self, sym: str, all_bot: bool = False, limit: int = 200) -> list[dict]:
         """토스 주문 내역(설정의 '이번 달 토스 기준'이 10분마다 받음)에서 이 종목 체결. mine=True 는 사용자가 직접 한 것.
@@ -2813,8 +2877,10 @@ class Engine:
             return await self.save_config(arg)
         if cmd == "unblock":
             return self.unblock(str(arg or ""))
-        if cmd == "my_insight":
+        if cmd in ("my_insight", "analyze"):
             return await self.my_insight(arg if isinstance(arg, dict) else {"symbol": str(arg or "")})
+        if cmd == "search":
+            return await self.search_stocks(str((arg or {}).get("q", "") if isinstance(arg, dict) else arg or ""))
         if cmd in ("my_sell", "my_hold", "my_stop"):
             if self.my is None:
                 return {"ok": False, "msg": "실거래에서만 쓸 수 있습니다"}
