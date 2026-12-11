@@ -810,6 +810,49 @@
     }
     updatePriceLines();
   }
+  // 내 주식 (토스에서 직접 산 주식): 수익률 + 손절선 아래면 손절·보류 버튼
+  function renderMy(my) {
+    const box = $("#myBox");
+    if (!box) return;
+    const rows = (my && my.rows) || [];
+    box.hidden = !my || (!rows.length && !(my.sold || []).length);
+    if (box.hidden) return;
+    $("#mySum").innerHTML = rows.length ? `<b class="${cls(my.pnl)}">${signed(my.pnl)}</b> <span class="${cls(my.pct)}">${pct(my.pct, 1)}</span>` : "";
+    const sel = $("#myStop");
+    if (document.activeElement !== sel) sel.value = String(+my.stop_pct || 0);
+    const key = JSON.stringify(rows.map((r) => [r.symbol, r.qty, Math.round(r.last * 100), r.below, r.asked, r.held_today, r.stop_pct]));
+    const list = $("#myList");
+    if (list.dataset.key === key) return;
+    list.dataset.key = key;
+    list.innerHTML = rows.map((r) => {
+      const warn = r.below && !r.held_today;
+      const acts = warn ? `<div class="my-act"><button class="btn sm danger" data-sell="${escapeHtml(r.symbol)}">손절 ${r.qty.toLocaleString()}주</button><button class="btn sm ghost" data-hold="${escapeHtml(r.symbol)}">오늘은 보류</button></div>` : "";
+      const tag = r.held_today && r.below ? `<span class="my-tag">오늘 보류</span>` : warn ? `<span class="my-tag bad">손절선 아래</span>` : "";
+      return `<div class="my-row${warn ? " warn" : ""}"><div class="my-nm"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small></div>
+        <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}</div>`;
+    }).join("") || `<p class="muted my-none">지금 직접 산 주식이 없습니다</p>`;
+  }
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("#myList button");
+    if (!b) return;
+    if (b.dataset.sell) {
+      if (b.dataset.armed !== "1") {                // 한 번 더 눌러야 실행 (텔레그램과 같게)
+        b.dataset.armed = "1"; const t0 = b.textContent; b.textContent = "정말 손절 (다시 누르기)";
+        setTimeout(() => { if (b.isConnected) { b.dataset.armed = ""; b.textContent = t0; } }, 6000);
+        return;
+      }
+      b.disabled = true; b.textContent = "주문 중…";
+      const r = await api("my_sell", { symbol: b.dataset.sell });
+      toast(r.msg, !r.ok); $("#myList").dataset.key = "";
+    } else if (b.dataset.hold) {
+      const r = await api("my_hold", { symbol: b.dataset.hold });
+      toast(r.msg, !r.ok); $("#myList").dataset.key = "";
+    }
+  });
+  document.getElementById("myStop")?.addEventListener("change", async (ev) => {
+    const r = await api("my_stop", { pct: +ev.target.value });
+    toast(r.msg, !r.ok); $("#myList").dataset.key = "";
+  });
   function fillCard(c, p, s) {
     c.querySelector(".nm b").textContent = p.name;
     c.querySelector(".nm small").textContent = `${p.qty.toLocaleString()}주 · 평균 ${won(p.avg_price)}${p.adopted ? " · 인수" : ""}`;
@@ -2166,6 +2209,7 @@
     renderWatch(s.watch, s.watch_at);
     renderNear(s.near);
     renderPositions(s.positions, s);
+    renderMy(s.my);
     renderKill(s.risk);
     if (!s.cumulative && S.lastSnap && S.lastSnap.market === s.market) s.cumulative = S.lastSnap.cumulative;
     renderMoney(s);

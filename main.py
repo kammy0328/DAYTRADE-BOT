@@ -544,6 +544,8 @@ class Runner:
                         if m in ("KR", "US"):
                             e.trend_reserve = (lambda m=m: self.trend.reserve(m))
                             e.trend_syms = self.trend.symbols(m)
+                            if m == "KR":                 # 밤사이 보유 종목도 '내 주식'에서 뺀다
+                                e.managed_extra = {getattr(o, "sym", "") for o in (self.overnight, self.overnight_kq)} - {""}
                     await self.trend.tick()
                     await self.overnight.tick()
                     await self.overnight_kq.tick()
@@ -629,8 +631,33 @@ class Runner:
             except asyncio.TimeoutError:
                 pass
 
+    async def _my_propose(self, text, accept, decline, decline_label, key) -> bool:
+        tg = getattr(self, "_tg", None)
+        if tg is None or not tg.enabled:
+            return False
+        if getattr(tg, "resolver", None) is None:
+            tg.resolver = self._tg_resolve
+        return bool(await tg.propose(text, accept, decline, decline_label, key=key))
+
+    def _my_resolve(self, key: str):
+        """내 주식 손절 버튼 (key = my + 시장 2자 + 종목 + 날짜 10자): 다시 켠 뒤에도 오늘 묻은 것이면 이어서."""
+        m, sym, day = key[2:4], key[4:-10], key[-10:]
+        e = (getattr(self, "engines", {}) or {}).get(m)
+        my = getattr(e, "my", None)
+        if my is None or day != e.day.isoformat():
+            return None
+
+        async def accept() -> str:
+            return (await my.sell(sym))["msg"]
+
+        async def decline() -> str:
+            return my.hold(sym)["msg"]
+        return accept, decline, "오늘은 보류"
+
     def _tg_resolve(self, key: str):
         """다시 켠 뒤 눌린 텔레그램 버튼: 같은 제안이 아직 남아 있으면 그 제안의 수락·거절."""
+        if key.startswith("my") and len(key) > 16:
+            return self._my_resolve(key)
         it = next((i for i in getattr(getattr(self, "alloc", None), "items", []) or []
                    if i.get("key") == key and (i.get("action") or {}).get("kind") == "cmd"), None)
         return self._tg_actions(it) if it else None
@@ -1348,6 +1375,9 @@ class Runner:
         sec = next(iter(self.settings_by_market.values())).secrets
         tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
         tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
+        for _e in self.engines.values():          # 내 주식 손절 확인: 그때그때 지금 텔레그램으로
+            if getattr(_e, "my", None) is not None:
+                _e.my.propose = self._my_propose
         if tg.enabled and mode in ("paper", "live"):
             tg.start()
             await tg.reply(f"단타봇이 {MODE_KO[mode]} 모드로 시작됐습니다. /help 로 원격 명령을 볼 수 있습니다.\n"

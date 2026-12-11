@@ -1577,3 +1577,31 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 .log li.log-empty { display: block; color: var(--ink-3); padding: 10px 0; list-style: none; }
 .log li.log-empty[hidden] { display: none; }
 .log .log-empty i, .log .log-empty time { display: none; }
+
+/* 내 주식 (토스에서 직접 산 주식) */
+.panel.positions { overflow: hidden; }
+.positions:has(.my:not([hidden])) .empty { display: none; }   /* 내 주식이 보이면 긴 안내 대신 0 / 2 로 충분 */
+.my { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); min-height: 0; overflow-y: auto; flex: 0 1 auto;
+  scrollbar-width: none; }
+.my::-webkit-scrollbar { display: none; }
+.my-head { position: sticky; top: 0; background: var(--bg, #0f1013); z-index: 1; }
+.my-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.my-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.my-head h3 small { font-weight: 400; margin-left: 4px; }
+.my-sum { font-variant-numeric: tabular-nums; font-size: 12px; }
+.my-stop { margin-left: auto; font-size: 12px; color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+.my-stop select { background: transparent; color: inherit; border: 1px solid var(--line-2); border-radius: 6px; padding: 2px 4px; font: inherit; }
+.my-stop select option { background: #15171c; }
+.my-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 7px 8px; border-radius: 8px; transition: background .25s; }
+.my-row + .my-row { border-top: 1px solid var(--line); }
+.my-row.warn { background: var(--up-wash); }
+.my-nm { min-width: 0; display: flex; flex-direction: column; }
+.my-nm b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.my-nm small, .my-ret small { font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.my-ret { text-align: right; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.my-ret.up b { color: var(--up); } .my-ret.down b { color: var(--down); }
+.my-tag { grid-column: 1 / -1; font-size: 11px; color: var(--ink-2); }
+.my-tag.bad { color: var(--up); }
+.my-act { grid-column: 1 / -1; display: flex; gap: 6px; }
+.my-note { font-size: 11px; margin: 6px 0 0; }
+.my-none { font-size: 12px; margin: 4px 0; }

@@ -399,6 +399,16 @@
     <div class="panel-head"><h2>보유 포지션</h2><span class="muted" id="posCount">0 / 2</span></div>
     <div class="pos-list" id="positions"></div>
     <p class="empty" id="posEmpty">보유 중인 종목이 없습니다. 조건을 만족하는 신호가 오면 여기에 나타납니다.</p>
+    <div class="my" id="myBox" hidden>
+      <div class="my-head"><h3>내 주식 <small class="muted">토스에서 직접 산 것</small></h3>
+        <span id="mySum" class="my-sum"></span>
+        <label class="my-stop">손절선 <select id="myStop" aria-label="내 주식 손절선">
+          <option value="0.05">−5%</option><option value="0.07">−7%</option><option value="0.1">−10%</option>
+          <option value="0.15">−15%</option><option value="0.2">−20%</option><option value="0">끔</option></select></label>
+      </div>
+      <div class="my-list" id="myList"></div>
+      <p class="my-note muted">손절선 아래로 내려가면 텔레그램과 여기서 확인을 받은 뒤에만 팝니다.</p>
+    </div>
   </section>
 </main>
 

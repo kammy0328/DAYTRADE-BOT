@@ -85,6 +85,8 @@ class Engine:
         self.cash_reserve = lambda: 0.0       # Runner: 메인 단타 실거래는 동전주 실거래 몫(아직 안 쓴 돈)을 빼고 굴린다
         self.trend_reserve = lambda: 0.0      # Runner: 중기 추세 실거래 몫 중 아직 ETF 로 안 바꾼 돈
         self.trend_syms: set[str] = set()     # 중기 추세 ETF (보유 구분용)
+        self.managed_extra: set[str] = set()  # 밤사이 보유 등 프로그램이 따로 관리하는 종목
+        self.my = None                        # 내 주식 지킴이 (실거래 메인 엔진만)
         self.lane_info = None                 # Runner: 동전주 탭 상태 (화면 표시용)
         self.cand: dict | None = None         # 후보 전략 정보 (variant cand)
         if self.shadow:
@@ -243,6 +245,9 @@ class Engine:
         if self.interactive and self.market == "KR" and not self.shadow:
             from execution.saver import Saver
             self.saver = Saver(self.db)
+        if self.interactive and self.mode == "live" and not self.shadow and isinstance(self.md, TossClient):
+            from execution.my_stocks import MyStocks
+            self.my = MyStocks(self)
         self.tuner = None
         # 자동 판단: 실제 앱 엔진 + 동전주 탭 (동전주는 가상이어도 자기 후보를 따로 겨룬다)
         if self.mode in ("paper", "live") and isinstance(self.md, TossClient) and (not self.shadow or self.variant == "penny"):
@@ -2702,6 +2707,18 @@ class Engine:
             return await self.save_config(arg)
         if cmd == "unblock":
             return self.unblock(str(arg or ""))
+        if cmd in ("my_sell", "my_hold", "my_stop"):
+            if self.my is None:
+                return {"ok": False, "msg": "실거래에서만 쓸 수 있습니다"}
+            a = arg if isinstance(arg, dict) else {"symbol": str(arg or "")}
+            if cmd == "my_sell":
+                return await self.my.sell(str(a.get("symbol", "")))
+            if cmd == "my_hold":
+                return self.my.hold(str(a.get("symbol", "")))
+            try:
+                return self.my.set_stop(float(a.get("pct", 0.1)), a.get("symbol") or None)
+            except (TypeError, ValueError):
+                return {"ok": False, "msg": "손절선 값이 올바르지 않습니다"}
         if cmd == "refresh_account":
             ev = self.__dict__.get("_acct_wake")
             if ev is not None:
@@ -2838,10 +2855,15 @@ class Engine:
                         self.db.kv_set(f"fx:{self.day.isoformat()}", round(float(self.fx_krw), 2), shared=True)
                 except Exception:  # noqa: BLE001
                     pass
-            if time.monotonic() - getattr(self, "_hold_at", -1e9) >= 300:     # 실제 계좌 보유 평가액 (읽기만)
+            gap = 60 if (self.my is not None and self._is_market_hours()) else 300    # 내 주식 손절 확인은 장중 1분마다
+            if time.monotonic() - getattr(self, "_hold_at", -1e9) >= gap:     # 실제 계좌 보유 평가액 (읽기만)
                 self._hold_at = time.monotonic()
                 try:
-                    self.account = {**self.account, **self._holdings_value(await self.md.get_holdings(market=self.market))}
+                    holds = await self.md.get_holdings(market=self.market)
+                    self.account = {**self.account, **self._holdings_value(holds)}
+                    if self.my is not None:
+                        self.my.refresh(holds)
+                        await self.my.check()
                 except Exception as e:  # noqa: BLE001
                     log.debug("보유 종목 평가 조회 실패: %r", e)
             # 1분마다 (입금·환전이 장 밖에서도 바로 보이게). '토스 주문가능'을 누르면 바로 다시 읽는다
@@ -3082,6 +3104,7 @@ class Engine:
             "close_at": datetime.combine(now.date(), self.schedule.close_t, tzinfo=now.tzinfo).isoformat(),
             "risk": {**self.risk.to_dict(), "capital_auto": self._capital_auto()}, "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
             "save": self.saver.view() if self.saver is not None else None,
+            "my": self.my.view() if self.my is not None else None,
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,

@@ -22,6 +22,7 @@ HELP = ("단타봇 원격 조작\n"
         "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
         "/go 자동 매매 시작\n"
         "/close 보유 포지션 전부 시장가 종료 (60초 안에 /confirm 필요)\n"
+        "/my 토스에서 직접 산 내 주식 수익률 (손절선 아래면 손절 확인 버튼이 옵니다)\n"
         "그 밖의 글은 봇에게 묻기로 답합니다 (예: 지금 왜 안 사?). /new 대화 새로 시작")
 
 
@@ -239,6 +240,9 @@ class TelegramControl:
             return HELP
         if cmd == "/status":
             return self.status_text()
+        if cmd in ("/my", "/mine", "/내주식"):
+            out = [e.my.text() for e in self.engines.values() if getattr(e, "my", None) is not None]
+            return "\n\n".join(out) or "실거래 모드에서만 볼 수 있습니다."
         if cmd in ("/kill", "/stop"):
             await self._all("halt")
             return "자동 매매를 정지했습니다. 국내·미국 신규 매수를 멈추고 미체결 매수를 취소했습니다. 다시 시작: /go"
@@ -270,4 +274,10 @@ class TelegramControl:
             lines.append(f"  오늘 손익 {fmt_money(m, e.pf.daily_pnl(), signed=True)} · 전략 {e.auto_label()}")
             for sym, p in e.pf.positions.items():
                 lines.append(f"  {p.name or sym} {p.qty}주 평가 {fmt_money(m, p.unrealized(), signed=True)}")
+            my = getattr(e, "my", None)
+            if my is not None and my.rows:
+                v = my.view()
+                low = sum(1 for r in my.rows if r["below"])
+                lines.append(f"  내 주식 {len(my.rows)}종목 {fmt_money(m, v['pnl'], signed=True)} ({v['pct'] * 100:+.1f}%)"
+                             + (f" · 손절선 아래 {low}" if low else "") + " · 자세히 /my")
         return "\n".join(lines) or "실행 중인 엔진이 없습니다."
