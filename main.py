@@ -230,6 +230,14 @@ class WindowApi:
         if self._win:
             self._win.destroy()
 
+    def open_url(self, url):
+        """화면의 출처 링크를 기본 브라우저로 (프로그램 창 안에서 열리지 않게). http(s) 만."""
+        u = str(url or "")
+        if u.startswith(("https://", "http://")):
+            webbrowser.open(u)
+            return True
+        return False
+
 
 class KeepAwake:
     """Windows: 봇이 도는 동안 절전 모드로 들어가지 않게 한다 (화면은 꺼져도 됨)."""

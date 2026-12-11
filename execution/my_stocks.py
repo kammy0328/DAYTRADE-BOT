@@ -4,7 +4,8 @@
 를 텔레그램과 프로그램에서 묻는다. 사용자가 확인해야만 판다 (텔레그램은 두 번 눌러야 실행).
 
 - 대상: 계좌 보유 중 사용자 몫(봇이 산 수량 제외) · 장기 모으기·중기 추세·밤사이 보유·동전주 종목은 제외
-- 손절선: 평균단가 대비 기본 -10% · 익절선: +20% · 하루 급등: 전일 종가 대비 +8% (각각 0 이면 끔, 종목별로도 바꿀 수 있음)
+- 손절선: 평균단가 대비 기본 -10% · 익절선: +20% · 지금 급등: 최근 30분 저점 대비 +5% (각각 0 이면 끔, 종목별로도 바꿀 수 있음)
+  급등 알림은 내 평균단가보다 위(수익)일 때만 (12-11: 손실 중인데 '오늘 급등'으로 빨갛게 뜨던 문제)
 - 같은 종목·같은 종류는 하루 한 번만 묻는다. '오늘은 보류/계속 보유'를 누르면 그날은 다시 묻지 않음
 - 정규장에서만 주문 (시장가). 판 수량은 사용자 주식(기준 보유)에서 빠진다
 - 매도 여부는 사용자가 정한다 (알림은 판단 자료일 뿐 권유가 아님)
@@ -18,9 +19,10 @@ log = logging.getLogger("my_stocks")
 
 DEFAULT_STOP = 0.10
 DEFAULT_TP = 0.20
-DEFAULT_SPIKE = 0.08
+DEFAULT_SPIKE = 0.05       # 최근 30분 저점 대비
+RUN_MIN = 30
 ASK_TTL_S = 3600            # 묻고 한 시간 안에 답이 없으면 화면 표시만 (같은 날 다시 묻지는 않음)
-DEFAULTS = {"stop_pct": DEFAULT_STOP, "tp_pct": DEFAULT_TP, "spike_pct": DEFAULT_SPIKE}
+DEFAULTS = {"stop_pct": DEFAULT_STOP, "tp_pct": DEFAULT_TP, "run_pct": DEFAULT_SPIKE}
 
 
 class MyStocks:
@@ -31,7 +33,8 @@ class MyStocks:
         self.propose = None      # main 이 넣어 줌: async (text, accept, decline, decline_label, key, accept_label) -> bool
         self.rows: list[dict] = []
         self.busy: set[str] = set()
-        self.prev: dict[str, tuple[str, float]] = {}     # 종목 → (날짜, 전일 종가)
+        self.prev: dict[str, tuple[str, float]] = {}     # 종목 → (날짜, 전일 종가): 화면의 '오늘 등락' 표시용
+        self.runs: dict[str, tuple[float, float, float]] = {}   # 종목 → (조회 시각, 최근 30분 저점, 30분 상승률)
 
     # ------------------------------------------------------------------ 계산
     def save(self) -> None:
@@ -67,12 +70,20 @@ class MyStocks:
         self.st.setdefault("ask", {})[k] = {"day": self._day(), "state": state, "at": time.time(), **kw}
         self.save()
 
-    def _up_kind(self, pct: float, day_chg, tp: float, kp: float) -> str | None:
+    def _up_kind(self, pct: float, run_chg, tp: float, kp: float) -> str | None:
         if tp > 0 and pct >= tp:
             return "tp"
-        if kp > 0 and day_chg is not None and day_chg >= kp:
+        if kp > 0 and pct > 0 and run_chg is not None and run_chg >= kp:     # 지금 급등 + 내 평균단가보다 위
             return "spike"
         return None
+
+    def _run(self, sym: str, last: float) -> tuple[float | None, float | None]:
+        """(최근 30분 상승률, 30분 저점). 3분 넘게 묵은 값은 쓰지 않음."""
+        rv = self.runs.get(sym)
+        if not rv or time.time() - rv[0] > 180 or not rv[1]:
+            return None, None
+        low = min(rv[1], last)
+        return last / low - 1, low
 
     def refresh(self, holds) -> list[dict]:
         """잔고 조회 결과로 사용자 몫 목록을 만든다."""
@@ -88,17 +99,19 @@ class MyStocks:
                 continue
             sym = h.symbol
             last = float(self.e.last_price(sym) or h.last_price or h.avg_price)
-            sp, tp, kp = self.pct(sym, "stop_pct"), self.pct(sym, "tp_pct"), self.pct(sym, "spike_pct")
+            sp, tp, kp = self.pct(sym, "stop_pct"), self.pct(sym, "tp_pct"), self.pct(sym, "run_pct")
             stop = h.avg_price * (1 - sp) if sp > 0 else 0.0
             pv = self.prev.get(sym)
             day_chg = (last / pv[1] - 1) if pv and pv[0] == self._day() and pv[1] else None
             pct = last / h.avg_price - 1
             below = bool(stop and last <= stop)
-            up = None if below else self._up_kind(pct, day_chg, tp, kp)
+            run_chg, run_low = self._run(sym, last)
+            up = None if below else self._up_kind(pct, run_chg, tp, kp)
             a_stop, a_up = self._ask(sym, "stop"), (self._ask(sym, up) if up else {})
             rows.append({"symbol": sym, "name": h.name or self.e.scanner.name(sym), "qty": q,
                          "avg": float(h.avg_price), "last": last, "pnl": (last - h.avg_price) * q,
-                         "pct": pct, "day_chg": day_chg, "stop_pct": sp, "stop_px": stop, "tp_pct": tp, "spike_pct": kp,
+                         "pct": pct, "day_chg": day_chg, "run_chg": run_chg, "run_low": run_low,
+                         "stop_pct": sp, "stop_px": stop, "tp_pct": tp, "run_pct": kp,
                          "below": below, "up": up,
                          "asked": a_stop.get("state") == "asked" and time.time() - float(a_stop.get("at", 0)) < ASK_TTL_S,
                          "held_today": a_stop.get("state") == "hold",
@@ -121,7 +134,7 @@ class MyStocks:
         tot = sum(r["pnl"] for r in self.rows)
         cost = sum(r["avg"] * r["qty"] for r in self.rows)
         return {"rows": self.rows, "stop_pct": self.st.get("stop_pct", DEFAULT_STOP),
-                "tp_pct": self.st.get("tp_pct", DEFAULT_TP), "spike_pct": self.st.get("spike_pct", DEFAULT_SPIKE),
+                "tp_pct": self.st.get("tp_pct", DEFAULT_TP), "run_pct": self.st.get("run_pct", DEFAULT_SPIKE),
                 "pnl": tot, "pct": (tot / cost) if cost else 0.0, "sold": (self.st.get("sold") or [])[-10:],
                 "market": self.e.market}
 
@@ -147,16 +160,35 @@ class MyStocks:
                 self.prev[r["symbol"]] = (day, float(past[-1]["c"]) if past else 0.0)
                 if past:
                     r["day_chg"] = r["last"] / float(past[-1]["c"]) - 1
-                    if not r["below"]:
-                        r["up"] = self._up_kind(r["pct"], r["day_chg"], r["tp_pct"], r["spike_pct"])
             except Exception:  # noqa: BLE001
                 self.prev[r["symbol"]] = (day, 0.0)          # 오늘은 다시 묻지 않음
+
+    async def _load_runs(self) -> None:
+        """지금 급등: 1분마다 최근 30분 1분봉 저점 대비 상승률 (수익 중인 종목만 조회)."""
+        md = getattr(self.e, "md", None)
+        if md is None or not hasattr(md, "get_candles_1m"):
+            return
+        for r in self.rows:
+            if r["below"] or r["pct"] <= 0 or not r["run_pct"]:
+                continue
+            try:
+                bars = (await md.get_candles_1m(r["symbol"], RUN_MIN + 1))[-RUN_MIN:]
+            except Exception:  # noqa: BLE001
+                continue
+            lows = [float(b.get("l") or b.get("c") or 0) for b in bars if (b.get("l") or b.get("c"))]
+            if not lows:
+                continue
+            low = min(min(lows), r["last"])
+            self.runs[r["symbol"]] = (time.time(), low, r["last"] / low - 1)
+            r["run_chg"], r["run_low"] = r["last"] / low - 1, low
+            r["up"] = self._up_kind(r["pct"], r["run_chg"], r["tp_pct"], r["run_pct"])
 
     async def check(self) -> None:
         """손절선 아래 / 익절선 위 / 하루 급등 종목이 있으면 묻는다 (종류별로 하루 한 번)."""
         if not self._session():
             return
         await self._load_prev()
+        await self._load_runs()
         for r in self.rows:
             sym = r["symbol"]
             if sym in self.busy:
@@ -202,8 +234,9 @@ class MyStocks:
         r["up_asked"] = True
         m = self.e.market
         why = (f"평균 대비 {r['pct'] * 100:+.1f}% (익절 알림 +{r['tp_pct'] * 100:.0f}%)" if kind == "tp"
-               else f"오늘 {r['day_chg'] * 100:+.1f}% 급등 (알림 기준 +{r['spike_pct'] * 100:.0f}%)")
-        day = f" · 오늘 {r['day_chg'] * 100:+.1f}%" if r.get("day_chg") is not None and kind == "tp" else ""
+               else f"최근 {RUN_MIN}분 저점 {fmt_px(r['symbol'], r['run_low'])}에서 {r['run_chg'] * 100:+.1f}% 급등 "
+                    f"(알림 기준 +{r['run_pct'] * 100:.0f}%)")
+        day = f" · 오늘 {r['day_chg'] * 100:+.1f}%" if r.get("day_chg") is not None else ""
         text = (f"📈 내 주식 {'익절선 도달' if kind == 'tp' else '급등'}: {r['name']}\n{why}\n"
                 f"{r['qty']}주 · 평균 {fmt_px(r['symbol'], r['avg'])} → 지금 {fmt_px(r['symbol'], r['last'])}{day}\n"
                 f"평가 {fmt_money(m, r['pnl'], signed=True)} ({r['pct'] * 100:+.1f}%) · 지금 다 팔면 수수료·세금 빼고 약 "
@@ -264,7 +297,7 @@ class MyStocks:
         else:
             self.st[key] = pct
         self.save()
-        label = {"stop_pct": ("손절선", "-"), "tp_pct": ("익절 알림", "+"), "spike_pct": ("하루 급등 알림", "+")}[key]
+        label = {"stop_pct": ("손절선", "-"), "tp_pct": ("익절 알림", "+"), "run_pct": (f"{RUN_MIN}분 급등 알림", "+")}[key]
         return {"ok": True, "msg": (f"{sym} " if sym else "") + (f"{label[0]} {label[1]}{pct * 100:.0f}%" if pct else f"{label[0]} 끔")}
 
     def set_stop(self, pct: float, sym: str | None = None) -> dict:

@@ -24,6 +24,7 @@ API_VERSION = "2026-10-21"
 MODEL_FAST = "claude-haiku-5-5"
 MODEL_SMART = "claude-sonnet-5-5"
 PRICES = {MODEL_FAST: (0.10, 0.50), MODEL_SMART: (2.0, 10.0)}   # 달러 / 100만 토큰 (입력, 출력)
+WEB_SEARCH_TOOL = "web_search_20250305"     # 서버 웹 검색 도구 (모든 모델 지원, 검색 1회 $0.01)
 
 
 def parse_json(text: str):
@@ -66,10 +67,10 @@ class Claude:
             u = {"day": date.today().isoformat(), "calls": 0, "usd": 0.0, "by": {}}
         return u
 
-    def _add_usage(self, model: str, tin: int, tout: int, purpose: str) -> None:
+    def _add_usage(self, model: str, tin: int, tout: int, purpose: str, extra_usd: float = 0.0) -> None:
         u = self.usage()
         pin, pout = PRICES.get(model, (2.0, 10.0))
-        cost = tin / 1e6 * pin + tout / 1e6 * pout
+        cost = tin / 1e6 * pin + tout / 1e6 * pout + extra_usd
         u["calls"] += 1
         u["usd"] = round(u["usd"] + cost, 6)
         b = u["by"].setdefault(purpose, {"calls": 0, "usd": 0.0})
@@ -152,6 +153,75 @@ class Claude:
                     continue
                 return None
         return None
+
+    async def ask_web_json(self, system: str, user: str, schema: dict, model: str = MODEL_FAST, max_tokens: int = 1500,
+                           max_uses: int = 4, purpose: str = "web") -> tuple[dict | None, list[dict]]:
+        """웹 검색(서버 도구)으로 찾아 본 뒤 answer 도구로 JSON 을 낸다. (답, 인용된 출처 [{title, url}]).
+        검색은 1회 $0.01 (platform.claude.com 웹 검색 도구, 2026-12 확인). 키 없음·한도·오류면 (None, [])."""
+        if not self.ready:
+            self.last_error = "Claude API 키가 없습니다 (설정 > AI·재료)"
+            return None, []
+        if self.over_budget():
+            self.last_error = f"오늘 Claude 사용 한도 ${self._cap():.2f}에 닿았습니다"
+            return None, []
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
+        msgs: list[dict] = [{"role": "user", "content": user}]
+        body = {"model": model, "max_tokens": max_tokens,
+                "system": system + "\n\n먼저 web_search 로 찾아 본 뒤, 답은 반드시 answer 도구를 한 번 호출해서 낸다.",
+                "messages": msgs,
+                "tools": [{"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_uses},
+                          {"name": "answer", "description": "찾은 내용을 이 형식으로 낸다", "input_schema": schema}]}
+        headers = {"x-api-key": self.key, "anthropic-version": API_VERSION, "content-type": "application/json"}
+        sources: dict[str, str] = {}
+        for _turn in range(4):                   # pause_turn(긴 검색)이면 이어서
+            data = None
+            for attempt in range(3):
+                try:
+                    async with self._session.post(API_URL, json=body, headers=headers) as r:
+                        data = await r.json(content_type=None)
+                        if r.status == 200:
+                            break
+                        err = (data.get("error") or {}).get("message") if isinstance(data, dict) else ""
+                        self.last_error = f"HTTP {r.status}: {err or ''}"[:160]
+                        data = None
+                        if r.status in (429, 500, 502, 503, 529) and attempt < 2:
+                            await asyncio.sleep(2 * (attempt + 1))
+                            continue
+                        return None, []
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+                    self.last_error = f"연결 실패 ({type(e).__name__})"
+                    if attempt < 2:
+                        await asyncio.sleep(2)
+                        continue
+                    return None, []
+            if data is None:
+                return None, []
+            usage = data.get("usage") or {}
+            searches = int(((usage.get("server_tool_use") or {}).get("web_search_requests")) or 0)
+            self._add_usage(model, int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), purpose,
+                            extra_usd=searches * 0.01)
+            blocks = data.get("content") or []
+            for b in blocks:
+                for c in b.get("citations") or []:
+                    if c.get("url"):
+                        sources.setdefault(c["url"], c.get("title") or c["url"])
+            tool = next((c.get("input") for c in blocks if c.get("type") == "tool_use" and c.get("name") == "answer"), None)
+            if isinstance(tool, dict):
+                self.last_error = ""
+                return tool, [{"title": t, "url": u} for u, t in sources.items()]
+            if data.get("stop_reason") == "pause_turn":
+                msgs.append({"role": "assistant", "content": blocks})
+                continue
+            text = "".join(c.get("text", "") for c in blocks if c.get("type") == "text")
+            out = parse_json(text)
+            if isinstance(out, dict):
+                self.last_error = ""
+                return out, [{"title": t, "url": u} for u, t in sources.items()]
+            self.last_error = "검색 결과를 정리하지 못했습니다"
+            return None, [{"title": t, "url": u} for u, t in sources.items()]
+        self.last_error = "검색이 너무 길어졌습니다"
+        return None, []
 
     async def ask_text(self, system: str, messages: list[dict], model: str = MODEL_SMART, max_tokens: int = 900,
                        purpose: str = "") -> str | None:

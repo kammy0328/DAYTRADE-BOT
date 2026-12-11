@@ -2577,6 +2577,53 @@ class Engine:
         finally:
             asyncio.get_running_loop().call_later(20, lambda: self.rec.ignore.discard(sym))
 
+    async def my_insight(self, a: dict) -> dict:
+        """내 주식 분석: 일봉 차트 지표(바로) + 증권사 목표가 컨센서스(Claude 웹 검색, 하루 한 번·따로 돌려 다음 조회 때 보임)."""
+        from execution.stock_insight import consensus, tech
+        sym = str(a.get("symbol") or "").strip()
+        if not sym:
+            return {"ok": False, "msg": "종목이 없습니다"}
+        name = self.scanner.name(sym)
+        if self.my is not None:
+            name = next((r["name"] for r in self.my.rows if r["symbol"] == sym), name)
+        cache = self.__dict__.setdefault("_ins_tech", {})
+        t = None
+        hit = cache.get(sym)
+        if hit and time.monotonic() - hit[0] < 300:
+            t = hit[1]
+        else:
+            try:
+                ds = await self.md.get_daily_candles(sym, 200)
+                t = tech(ds, self.last_price(sym))
+                cache[sym] = (time.monotonic(), t)
+            except Exception as e:  # noqa: BLE001
+                log.debug("일봉 조회 실패 %s %r", sym, e)
+        key = f"insight:{sym}"
+        cons = self.db.kv_get(key, None, shared=True)
+        today = self.day.isoformat()
+        tasks = self.__dict__.setdefault("_ins_tasks", {})
+        stale = not cons or cons.get("day") != today or (cons.get("error") and a.get("refresh"))
+        if a.get("refresh") and cons and not cons.get("error"):
+            stale = True
+        running = sym in tasks and not tasks[sym].done()
+        if stale and not running:
+            claude = getattr(getattr(self, "intel", None), "claude", None)
+
+            async def run(sym=sym, name=name, t=t):
+                try:
+                    c = await consensus(claude, name, sym, self.market, t)
+                except Exception as e:  # noqa: BLE001
+                    c = {"error": f"분석 실패 {e!r}"[:120]}
+                c["day"] = today
+                self.db.kv_set(key, c, shared=True)
+            tasks[sym] = asyncio.ensure_future(run())
+            running = True
+        px = (t or {}).get("price") or self.last_price(sym)
+        if cons and cons.get("target_avg") and px:
+            cons = {**cons, "upside": cons["target_avg"] / px - 1}
+        return {"ok": True, "symbol": sym, "name": name, "market": self.market, "tech": t,
+                "cons": cons if cons and (cons.get("day") == today or not running) else None, "pending": running}
+
     def note_oid(self, oid, kind: str) -> None:
         """토스 기준 손익을 나눌 때 쓰는 주문번호 기록: kind='lane' (중기 추세·밤사이) / 'bot' (주문 테스트)."""
         if not oid:
@@ -2733,6 +2780,8 @@ class Engine:
             return await self.save_config(arg)
         if cmd == "unblock":
             return self.unblock(str(arg or ""))
+        if cmd == "my_insight":
+            return await self.my_insight(arg if isinstance(arg, dict) else {"symbol": str(arg or "")})
         if cmd in ("my_sell", "my_hold", "my_stop"):
             if self.my is None:
                 return {"ok": False, "msg": "실거래에서만 쓸 수 있습니다"}
@@ -2811,9 +2860,12 @@ class Engine:
         elif cmd == "close":
             sym = str(arg)
             p = self.pf.positions.get(sym)
-            if p:
-                p.exiting = True
-                await self._exit(sym, p.qty, ExitReason.MANUAL, "수동 청산")
+            if not p:
+                return {"ok": False, "msg": "이미 청산됐거나 보유하지 않은 종목입니다"}
+            p.exiting = True
+            await self._exit(sym, p.qty, ExitReason.MANUAL, "수동 청산")
+            if self.om.active_order(sym) is None and sym in self.pf.positions:
+                return {"ok": False, "msg": "청산 주문이 거부됐습니다. 활동 기록을 확인해 주세요"}
         elif cmd == "reset_kill":
             if self.mode == "live":
                 return {"ok": False, "msg": "실거래 모드에서는 당일 킬 스위치를 해제할 수 없습니다"}

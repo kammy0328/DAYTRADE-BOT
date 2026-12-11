@@ -139,15 +139,21 @@ def test_take_profit_asks_and_half_sell():
     assert r["ok"] and e.sold == [("000660", "SELL", 2)]
 
 
-def test_spike_uses_prev_close_and_hold_stops_asking():
+def test_spike_is_30min_surge_and_only_in_profit():
     e = _Eng()
     e.pf.baseline["000660"] = 4
     from datetime import datetime
 
     class _Md:
+        def __init__(self, low):
+            self.low = low
+
         async def get_daily_candles(self, sym, n):
-            return [{"t": datetime(2026, 12, 10), "c": 220_000.0}, {"t": datetime(2026, 12, 11), "c": 240_000.0}]
-    e.md = _Md()
+            return [{"t": datetime(2026, 12, 10), "c": 200_000.0}]
+
+        async def get_candles_1m(self, sym, n):
+            return [{"l": self.low, "c": self.low}] * n
+    e.md = _Md(225_000.0)
     my = MyStocks(e)
     my.set_pct("tp_pct", 0.5)                     # 익절선은 멀리 → 급등만
     asked = []
@@ -155,11 +161,35 @@ def test_spike_uses_prev_close_and_hold_stops_asking():
     async def propose(text, *a):
         asked.append(text)
     my.propose = propose
-    my.refresh([Holding("000660", "SK하이닉스", 4, 230_000, 240_000)])   # 전일 220,000 → +9.1%
+    h = [Holding("000660", "SK하이닉스", 4, 230_000, 240_000)]       # 평균 대비 +4.3%, 30분 저점 225,000 → +6.7%
+    my.refresh(h)
     asyncio.run(my.check())
-    assert len(asked) == 1 and "급등" in asked[0]
+    assert len(asked) == 1 and "30분" in asked[0] and "급등" in asked[0]
     my.hold("000660", "up")
-    my.refresh([Holding("000660", "SK하이닉스", 4, 230_000, 240_000)])
+    my.refresh(h)
     assert my.rows[0]["up_held"]
     asyncio.run(my.check())
     assert len(asked) == 1
+
+
+def test_spike_ignored_while_in_loss():
+    e = _Eng()
+    e.pf.baseline["000660"] = 4
+    from datetime import datetime
+
+    class _Md:
+        async def get_daily_candles(self, sym, n):
+            return [{"t": datetime(2026, 12, 10), "c": 150_000.0}]          # 오늘 +60% 라도
+
+        async def get_candles_1m(self, sym, n):
+            return [{"l": 150_000.0}] * n
+    e.md = _Md()
+    my = MyStocks(e)
+    asked = []
+
+    async def propose(text, *a):
+        asked.append(text)
+    my.propose = propose
+    my.refresh([Holding("000660", "SK하이닉스", 4, 260_000, 240_000)])   # 평균보다 아래 (−7.7%)
+    asyncio.run(my.check())
+    assert not asked and my.rows[0]["up"] is None

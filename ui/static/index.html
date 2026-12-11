@@ -415,12 +415,12 @@
         <label>익절 알림 <select id="myTp" data-key="tp_pct" aria-label="평균단가 대비 익절 알림">
           <option value="0.1">+10%</option><option value="0.15">+15%</option><option value="0.2">+20%</option>
           <option value="0.3">+30%</option><option value="0.5">+50%</option><option value="0">끔</option></select></label>
-        <label>하루 급등 <select id="mySpike" data-key="spike_pct" aria-label="전일 대비 급등 알림">
-          <option value="0.05">+5%</option><option value="0.08">+8%</option><option value="0.1">+10%</option>
-          <option value="0.15">+15%</option><option value="0">끔</option></select></label>
+        <label>30분 급등 <select id="mySpike" data-key="run_pct" aria-label="최근 30분 저점 대비 급등 알림 (수익 중일 때만)">
+          <option value="0.03">+3%</option><option value="0.05">+5%</option><option value="0.08">+8%</option>
+          <option value="0.1">+10%</option><option value="0">끔</option></select></label>
       </div>
       <div class="my-list" id="myList"></div>
-      <p class="my-note muted">손절선 아래, 익절선 위, 하루 급등이면 텔레그램과 여기서 묻고 확인을 받은 뒤에만 팝니다.</p>
+      <p class="my-note muted">손절선 아래, 익절선 위, 수익 중 30분 급등이면 텔레그램과 여기서 묻고 확인을 받은 뒤에만 팝니다. 이름을 누르면 차트와 분석.</p>
     </div>
   </section>
 </main>

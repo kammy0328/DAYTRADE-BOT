@@ -626,7 +626,7 @@
     }
     if (list.length) S.watchSeeded = true;
     // 고른 종목이 감시 목록·보유에서 빠지면(장 전 목록 → 장중 목록) 첫 종목으로 바꾼다. 예전엔 빠진 종목 차트가 빈 채로 남았다
-    const held = (S.snap?.positions || []).some((p) => p.symbol === S.selected);
+    const held = (S.snap?.positions || []).some((p) => p.symbol === S.selected) || (S.myOpen && S.myOpen === S.selected);   // 내 주식 차트는 유지
     if (list.length && (!S.selected || (!held && !list.some((w) => w.symbol === S.selected)))) select(list[0].symbol, true);
   }
   function setPrice(row, price) {
@@ -763,7 +763,8 @@
     S.selected = sym;
     for (const [s, row] of S.rows) row.classList.toggle("sel", s === sym);
     const w = (S.snap?.watch || []).find((x) => x.symbol === sym)
-      || (S.snap?.positions || []).find((x) => x.symbol === sym);
+      || (S.snap?.positions || []).find((x) => x.symbol === sym)
+      || (S.snap?.my?.rows || []).find((x) => x.symbol === sym);
     $("#chartTitle").textContent = `${w ? w.name : sym}${w && w.en ? " · " + w.en : ""} · 1분봉`;
     if (S.fitFor !== sym && !reduceMotion()) { const ch = $("#chart"); ch.classList.add("swap"); void ch.offsetWidth; }
     const res = await api("select", sym);
@@ -795,7 +796,18 @@
           <div class="gauge-labels"><span class="gl-stop"></span><span class="gl-peak"></span></div>
           <div class="card-foot"><div class="tags"></div><span class="timer"><svg viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="8"/><circle class="fg" cx="10" cy="10" r="8" stroke-dasharray="50.27" stroke-dashoffset="0"/></svg><span class="tt"></span></span><button class="btn sm ghost">청산</button></div>
         </div><div class="stamp"></div>`;
-        c.querySelector("button").addEventListener("click", () => api("close", p.symbol));
+        c.querySelector(".card-foot button").addEventListener("click", async (ev) => {   // 실거래 돈이 움직이니 두 번 눌러야 청산
+          const b = ev.currentTarget;
+          if (b.dataset.armed !== "1") {
+            b.dataset.armed = "1"; b.textContent = "정말 청산?"; b.classList.add("danger");
+            setTimeout(() => { if (b.isConnected) { b.dataset.armed = ""; b.textContent = "청산"; b.classList.remove("danger"); } }, 5000);
+            return;
+          }
+          b.disabled = true; b.textContent = "청산 중…";
+          const r = await api("close", p.symbol);
+          if (r && r.ok === false) { toast(r.msg || "청산하지 못했습니다", true); b.disabled = false; b.textContent = "청산"; b.dataset.armed = ""; b.classList.remove("danger"); }
+          else toast(`${p.name || p.symbol} 청산 주문을 냈습니다`);
+        });
         c.querySelector(".nm").addEventListener("click", () => select(p.symbol));
         box.prepend(c);
         S.cards.set(p.symbol, c);
@@ -827,19 +839,20 @@
     box.hidden = !my || (!rows.length && !(my.sold || []).length);
     if (box.hidden) return;
     $("#mySum").innerHTML = rows.length ? `<b class="${cls(my.pnl)}">${signed(my.pnl)}</b> <span class="${cls(my.pct)}">${pct(my.pct, 1)}</span>` : "";
-    for (const [id, k] of [["#myStop", "stop_pct"], ["#myTp", "tp_pct"], ["#mySpike", "spike_pct"]]) {
+    for (const [id, k] of [["#myStop", "stop_pct"], ["#myTp", "tp_pct"], ["#mySpike", "run_pct"]]) {
       const sel = $(id);
       if (sel && document.activeElement !== sel) sel.value = String(+my[k] || 0);
     }
     const key = JSON.stringify(rows.map((r) => [r.symbol, r.qty, Math.round(r.last * 100), r.below, r.asked, r.held_today,
-      r.stop_pct, r.up, r.up_held, r.day_chg == null ? null : Math.round(r.day_chg * 1000)]));
+      r.stop_pct, r.up, r.up_held, r.day_chg == null ? null : Math.round(r.day_chg * 1000),
+      r.run_chg == null ? null : Math.round(r.run_chg * 1000), S.myOpen === r.symbol]));
     const list = $("#myList");
     if (list.dataset.key === key) return;
     list.dataset.key = key;
     list.innerHTML = rows.map((r) => {
       const sym = escapeHtml(r.symbol);
       const warn = r.below && !r.held_today;
-      const hot = !r.below && r.up && !r.up_held;
+      const hot = !r.below && r.up && !r.up_held && r.pct > 0;     // 손실 중이면 매도 권유 색을 쓰지 않음
       let acts = "", tag = "";
       if (warn) {
         acts = `<div class="my-act"><button class="btn sm danger" data-sell="${sym}">손절 ${r.qty.toLocaleString()}주</button><button class="btn sm ghost" data-hold="${sym}">오늘은 보류</button></div>`;
@@ -848,15 +861,83 @@
         acts = `<div class="my-act"><button class="btn sm good" data-sell="${sym}">전부 매도 ${r.qty.toLocaleString()}주</button>` +
           (r.qty >= 2 ? `<button class="btn sm ghost" data-sell="${sym}" data-frac="0.5">절반 매도</button>` : "") +
           `<button class="btn sm ghost" data-hold="${sym}" data-kind="up">계속 보유</button></div>`;
-        tag = `<span class="my-tag good">${r.up === "tp" ? `익절 알림 +${Math.round(r.tp_pct * 100)}% 넘음` : `오늘 급등 (+${Math.round(r.spike_pct * 100)}% 넘음)`} · 지금 팔면 약 ${signed(r.net_if_sold)}</span>`;
+        tag = `<span class="my-tag good">${r.up === "tp" ? `익절 알림 +${Math.round(r.tp_pct * 100)}% 넘음` : `30분 급등 ${pct(r.run_chg, 1)} (기준 +${Math.round(r.run_pct * 100)}%)`} · 지금 팔면 약 ${signed(r.net_if_sold)}</span>`;
       } else if (r.below && r.held_today) tag = `<span class="my-tag">오늘 손절 보류</span>`;
       else if (r.up && r.up_held) tag = `<span class="my-tag">오늘 계속 보유</span>`;
-      const day = r.day_chg == null ? "" : ` · 오늘 <span class="${cls(r.day_chg)}">${pct(r.day_chg, 1)}</span>`;
-      return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}"><div class="my-nm"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small></div>
-        <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}</div>`;
+      const day = (r.day_chg == null ? "" : ` · 오늘 <span class="${cls(r.day_chg)}">${pct(r.day_chg, 1)}</span>`) +
+        (r.run_chg != null && Math.abs(r.run_chg) >= 0.005 ? ` · 30분 <span class="${cls(r.run_chg)}">${pct(r.run_chg, 1)}</span>` : "");
+      const open = S.myOpen === r.symbol;
+      return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}${open ? " open" : ""}"><div class="my-nm" data-open="${sym}" role="button" tabindex="0" title="차트와 분석 보기"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small></div>
+        <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}${open ? insightHtml(r) : ""}</div>`;
     }).join("") || `<p class="muted my-none">지금 직접 산 주식이 없습니다</p>`;
   }
+  // 내 주식 분석: 차트 지표 + 증권사 목표가 컨센서스 (이름을 누르면 펼침)
+  S.myIns = {};
+  const fnum = (v) => (v == null || isNaN(v) ? "-" : won(v));
+  function insightHtml(r) {
+    const d = S.myIns[r.symbol];
+    if (!d) return `<div class="my-ins"><p class="muted">분석 불러오는 중…</p></div>`;
+    const t = d.tech, c = d.cons;
+    let h = `<div class="my-ins">`;
+    if (t) {
+      const ma = t.ma || {};
+      const mas = [5, 20, 60, 120].filter((n) => ma[n]).map((n) => `<span class="${t.price >= ma[n] ? "up" : "down"}">${n}일 ${fnum(ma[n])}</span>`).join(" ");
+      const rets = [[5, "1주"], [20, "1달"], [60, "3달"], [120, "6달"]].filter(([k]) => t.ret?.[k] != null)
+        .map(([k, l]) => `${l} <span class="${cls(t.ret[k])}">${pct(t.ret[k], 1)}</span>`).join(" · ");
+      h += `<h4>차트 (일봉 ${t.days}일)</h4><p><b>${escapeHtml(t.trend)}</b></p>`;
+      if (t.notes?.length) h += `<p>${t.notes.map(escapeHtml).join(" · ")}</p>`;
+      h += `<p class="kv"><span>이동평균</span>${mas || "-"}</p>`;
+      h += `<p class="kv"><span>지지</span>${(t.support || []).map(fnum).join(" · ") || "-"} <span>저항</span>${(t.resistance || []).map(fnum).join(" · ") || "-"}</p>`;
+      h += `<p class="kv"><span>범위</span>${fnum(t.lo)} ~ ${fnum(t.hi)}${t.atr_pct ? ` · 하루 변동 약 ${(t.atr_pct * 100).toFixed(1)}%` : ""}${t.vol_ratio ? ` · 거래량 20일 평균의 ${t.vol_ratio.toFixed(1)}배` : ""}</p>`;
+      if (rets) h += `<p class="kv"><span>수익률</span>${rets}</p>`;
+    } else h += `<p class="muted">일봉을 받지 못했습니다</p>`;
+    h += `<h4>증권사 전망</h4>`;
+    if (c && !c.error) {
+      const up = c.upside != null ? ` <span class="${cls(c.upside)}">(지금보다 ${pct(c.upside, 1)})</span>` : "";
+      h += c.target_avg ? `<p class="kv"><span>평균 목표가</span><b>${fnum(c.target_avg)}</b>${up}</p>` : `<p class="muted">목표가 컨센서스를 찾지 못했습니다</p>`;
+      if (c.target_high || c.target_low) h += `<p class="kv"><span>범위</span>${fnum(c.target_low)} ~ ${fnum(c.target_high)}${c.analysts ? ` · ${c.analysts}곳` : ""}</p>`;
+      if (c.opinion) h += `<p class="kv"><span>투자의견</span>${escapeHtml(c.opinion)}${c.as_of ? ` · ${escapeHtml(c.as_of)} 기준` : ""}</p>`;
+      if (c.summary) h += `<p class="sum">${escapeHtml(c.summary)}</p>`;
+      if (c.recent?.length) h += `<ul>${c.recent.slice(0, 3).map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`;
+      if (c.risks?.length) h += `<p class="kv"><span>위험 요인</span>${c.risks.slice(0, 3).map(escapeHtml).join(" · ")}</p>`;
+      if (c.sources?.length) h += `<p class="src">출처 ${c.sources.slice(0, 4).map((x) => `<a href="${escapeHtml(x.url)}" data-ext="1">${escapeHtml((x.title || x.url).slice(0, 40))}</a>`).join(" · ")}</p>`;
+    } else if (c && c.error) h += `<p class="muted">${escapeHtml(c.error)}</p>`;
+    if (d.pending) h += `<p class="muted">Claude 가 증권사 자료를 검색하는 중… (30초쯤)</p>`;
+    h += `<p class="foot"><button class="btn sm ghost" data-ins-refresh="${escapeHtml(r.symbol)}">다시 분석</button><span class="muted">참고 자료일 뿐 매수·매도 권유가 아닙니다</span></p></div>`;
+    return h;
+  }
+  async function loadInsight(sym, refresh) {
+    const d = await api("my_insight", { symbol: sym, refresh: !!refresh });
+    if (!d || !d.ok) { toast(d?.msg || "분석을 불러오지 못했습니다", true); return; }
+    S.myIns[sym] = d;
+    $("#myList").dataset.key = "";
+    if (S.snap) renderMy(S.snap.my);
+    clearTimeout(S.myInsT);
+    if (d.pending && S.myOpen === sym) S.myInsT = setTimeout(() => loadInsight(sym), 6000);   // 검색 끝나면 보이게
+  }
+  function openMy(sym) {
+    S.myOpen = S.myOpen === sym ? null : sym;
+    $("#myList").dataset.key = "";
+    if (S.snap) renderMy(S.snap.my);
+    if (S.myOpen) { select(sym); loadInsight(sym); }
+  }
+  // 감시 목록에 없는 내 주식 차트는 실시간 봉이 안 와서 30초마다 다시 받는다
+  setInterval(() => { if (S.myOpen && S.selected === S.myOpen && !document.hidden) api("select", S.myOpen).then((r) => { if (r?.chart && S.selected === S.myOpen) setChart(r.chart); }); }, 30000);
+  document.addEventListener("keydown", (ev) => {
+    const n = ev.target.closest?.("#myList [data-open]");
+    if (n && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openMy(n.dataset.open); }
+  });
   document.addEventListener("click", async (ev) => {
+    const ext = ev.target.closest("#myList a[data-ext]");
+    if (ext) {
+      ev.preventDefault();
+      if (window.pywebview?.api?.open_url) window.pywebview.api.open_url(ext.href); else window.open(ext.href, "_blank", "noopener");
+      return;
+    }
+    const nm = ev.target.closest("#myList [data-open]");
+    if (nm) { openMy(nm.dataset.open); return; }
+    const rf = ev.target.closest("#myList [data-ins-refresh]");
+    if (rf) { rf.disabled = true; loadInsight(rf.dataset.insRefresh, true); return; }
     const b = ev.target.closest("#myList button");
     if (!b) return;
     if (b.dataset.sell) {

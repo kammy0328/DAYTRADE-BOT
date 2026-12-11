@@ -267,6 +267,7 @@ h3 { font-size: 17px; font-weight: 650; margin: 0 0 8px; letter-spacing: -.01em;
   position: absolute; inset: 0; display: grid; place-items: center; font-size: 15px; font-weight: 650;
   background: rgba(0, 0, 0, .78); border-radius: var(--r); opacity: 0; transform: scale(1.04);
   transition: opacity .3s, transform .3s var(--ease);
+  pointer-events: none;   /* 12-11: 투명한 덮개가 카드 전체를 덮어 '청산' 버튼·종목 이름이 눌리지 않았다 */
 }
 .card { position: relative; }
 .card.stamped .stamp { opacity: 1; transform: none; }
@@ -1581,7 +1582,8 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 /* 내 주식 (토스에서 직접 산 주식) */
 .panel.positions { overflow: hidden; }
 .positions:has(.my:not([hidden])) .empty { display: none; }   /* 내 주식이 보이면 긴 안내 대신 0 / 2 로 충분 */
-.my { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); min-height: 0; overflow-y: auto; flex: 0 1 auto;
+.positions:has(.my:not([hidden])) .pos-list { flex: 0 0 auto; }   /* 보유 카드는 줄이지 않고 내 주식 칸이 스크롤 (12-11: 카드가 잘려 청산 버튼이 가려짐) */
+.my { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); min-height: 0; overflow-y: auto; flex: 1 1 0;
   scrollbar-width: none; }
 .my::-webkit-scrollbar { display: none; }
 .my-head { position: sticky; top: 0; background: var(--bg, #0f1013); z-index: 1; }
@@ -1621,3 +1623,20 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 .month-line .ml-warn { margin: 4px 0 0; color: var(--amber); font-size: 11px; line-height: 1.5; }
 .month-line .ml-rows { list-style: none; margin: 6px 0 0; padding: 0; max-width: 420px; }
 .month-line .ml-rows li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; padding: 3px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+
+/* 내 주식: 이름 눌러 차트·분석 */
+.my-nm[data-open] { cursor: pointer; }
+.my-nm[data-open]:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.my-nm[data-open]:focus-visible { outline: 1px solid var(--line-2); outline-offset: 2px; border-radius: 4px; }
+.my-row.open { background: var(--raise); }
+.my-ins { grid-column: 1 / -1; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.55; }
+.my-ins h4 { margin: 8px 0 3px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.my-ins h4:first-child { margin-top: 0; }
+.my-ins p { margin: 2px 0; }
+.my-ins .kv span:not(.up):not(.down) { color: var(--ink-3); margin-right: 6px; }
+.my-ins .kv .up, .my-ins .up { color: var(--up); } .my-ins .kv .down, .my-ins .down { color: var(--down); }
+.my-ins .sum { margin-top: 5px; color: var(--ink-1, inherit); }
+.my-ins ul { margin: 4px 0; padding-left: 16px; color: var(--ink-2); }
+.my-ins .src a { color: var(--ink-2); }
+.my-ins .foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.my-ins .foot .muted { font-size: 11px; }
