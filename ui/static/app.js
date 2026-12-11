@@ -121,12 +121,7 @@
     const seg = !!(base && base.mode === "live") && stockView && !S.market.endsWith("_N");
     // 12-09: 실거래 중이면 왼쪽 모드 버튼(실행 모드 바꾸기)과 오른쪽 '실거래 | 페이퍼 | 후보'(보기 전환)에 '실거래'가 두 번 보여
     // 헷갈렸다 → 실거래 중엔 왼쪽 버튼을 숨기고 실행 모드는 설정에서 바꾼다. 페이퍼·데모로 돌 때만 왼쪽에 경고처럼 보인다
-    m.hidden = gmode === "live";
-    m.disabled = false;
-    $("#runNow").textContent = gmode === "live" ? "지금 실거래 (실제 계좌로 주문)" : `지금 ${MODE[gmode]} (실제 주문 없음)`;
-    $("#runBadge").textContent = MODE[gmode];
-    $("#runBadge").className = "sv-badge" + (gmode === "live" ? " on" : "");
-    $("#runSwitch").textContent = gmode === "live" ? "페이퍼로 바꾸기" : "실거래로 바꾸기";
+    m.hidden = gmode === "live";      // 12-11: 실행 모드 바꾸기 기능은 없앰 (페이퍼·데모로 돌 때 표시만)
     $("#mseg").hidden = !seg;
     // 동전주 탭: 전환 대신 지금 상태 (가상 매매 / 실거래) 와 실거래 조건
     const lt = $("#laneTag");
@@ -1303,35 +1298,28 @@
   }
   $("#killDismiss").addEventListener("click", () => $("#kill").classList.add("dismissed"));
 
-  // ------------------------------------------------------------ 실행 모드 전환 (페이퍼 ↔ 실거래)
-  async function switchMode(mode) {
-    $("#modeMsg").textContent = "전환하는 중…";
-    const r = await fetch(`/api/mode?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode }) }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
-    if (!r.ok) { $("#modeMsg").textContent = r.msg; return; }
-    $("#modeMsg").textContent = `${r.msg}. 엔진을 다시 시작하는 중…`;
-    await new Promise((res) => setTimeout(res, 1500));
-    for (let i = 0; i < 120; i++) {
-      const m = await fetch(`/api/markets?t=${T}`).then((x) => (x.ok ? x.json() : [])).catch(() => []);
-      if (Array.isArray(m) && m.length) break;
-      await new Promise((res) => setTimeout(res, 500));
-    }
-    location.reload();
+  // ------------------------------------------------------------ 설정 > 토스 허용 IP
+  async function ipApi(body) {
+    return fetch(`/api/allowed_ip?t=${T}`, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})
+      .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
   }
-  $("#runSwitch").addEventListener("click", () => $("#mode").click());
-  $("#mode").addEventListener("click", () => {
-    const toLive = S.mode !== "live";
-    $("#modeTitle").textContent = toLive ? "실거래로 전환할까요?" : "페이퍼로 전환할까요?";
-    $("#modeBody").textContent = toLive
-      ? "전환하는 즉시 봇이 실제 계좌로 주문을 냅니다. 페이퍼에서 들고 있던 가상 포지션은 가상으로 정리하고, 실거래에서는 새로 종목을 찾아 진입합니다. 멈추려면 정지를 누르세요."
-      : "실제 주문을 멈추고 가상 매매로 돌아갑니다. 실제로 보유 중인 종목이 있으면 먼저 포지션 종료를 해야 합니다.";
-    $("#modeOk").textContent = toLive ? "실거래로 전환" : "페이퍼로 전환";
-    $("#modeOk").className = "btn " + (toLive ? "danger" : "arm");
-    $("#modeMsg").textContent = "";
-    $("#modeDialog").showModal();
+  function ipShow(r) {
+    if (!r || !r.ok) { $("#ipHint").textContent = r?.msg || ""; return; }
+    $("#ipNow").textContent = r.now || "확인 못 함";
+    if (document.activeElement !== $("#ipVal")) $("#ipVal").value = r.ip || "";
+    const b = $("#ipBadge");
+    b.textContent = !r.ip ? "비교 안 함" : r.match ? "일치" : "다름";
+    b.className = "sv-badge" + (r.ip && r.match ? " on" : "");
+    $("#ipHint").textContent = r.msg || (r.ip && !r.match && r.now ? "지금 PC 와 다릅니다. 신규 진입이 멈춰 있습니다." : "");
+  }
+  async function ipLoad() { ipShow(await ipApi()); }
+  $("#ipUseNow").addEventListener("click", () => { const v = $("#ipNow").textContent; if (/^[0-9a-f.:]+$/i.test(v)) $("#ipVal").value = v; });
+  $("#ipSave").addEventListener("click", async () => {
+    const b = $("#ipSave"); b.disabled = true;
+    const r = await ipApi({ action: "save", ip: $("#ipVal").value.trim() });
+    b.disabled = false; ipShow(r); toast(r.msg, !r.ok);
   });
-  $("#modeCancel").addEventListener("click", () => $("#modeDialog").close());
-  $("#modeForm").addEventListener("submit", (e) => { e.preventDefault(); switchMode(S.mode === "live" ? "paper" : "live"); });
+
 
   // ------------------------------------------------------------ 창 조절 (제목줄 없는 창)
   // 버튼·더블클릭은 서버를 거쳐 창을 조절한다 (pywebview 자바스크립트 연결이 늦게 붙어도 동작)
@@ -1535,7 +1523,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); ipLoad(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);

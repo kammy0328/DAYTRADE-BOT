@@ -1640,3 +1640,6 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 .my-ins .src a { color: var(--ink-2); }
 .my-ins .foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .my-ins .foot .muted { font-size: 11px; }
+
+/* 설정 > 토스 허용 IP */
+.ip-now { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }

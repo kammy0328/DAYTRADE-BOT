@@ -283,22 +283,30 @@ async def watch_sleep_resume(engines: dict, client, period: float = 5.0, gap: fl
                 pass
 
 
-async def check_public_ip(allowed: str) -> str:
-    """토스에 등록한 허용 IP 와 지금 PC 의 공인 IP 비교. 다르면 경고 문구 반환 (신규 진입 일시정지)."""
-    if not allowed:
-        return ""
+async def public_ip() -> str | None:
+    """이 PC 의 공인 IP (못 알아내면 None)."""
     import aiohttp
     for url in ("https://api.ipify.org", "https://checkip.amazonaws.com"):
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as s:
                 async with s.get(url) as r:
                     ip = (await r.text()).strip()
-            if ip and ip != allowed.strip():
-                return (f"지금 공인 IP({ip})가 토스에 등록한 허용 IP와 다릅니다. "
-                        "WTS > 설정 > Open API > 허용 IP 를 바꾸거나 등록한 네트워크에서 실행하세요. 신규 진입을 멈췄습니다.")
-            return ""
+            if ip:
+                return ip
         except Exception:
             continue
+    return None
+
+
+async def check_public_ip(allowed: str) -> str:
+    """토스에 등록한 허용 IP 와 지금 PC 의 공인 IP 비교. 다르면 경고 문구 반환 (신규 진입 일시정지).
+    로그에 IP 를 남기지 않는다."""
+    if not allowed:
+        return ""
+    ip = await public_ip()
+    if ip and ip != allowed.strip():
+        return ("지금 공인 IP가 허용 IP와 다릅니다. 설정 > 토스 허용 IP 를 바꾸거나, 토스 WTS > 설정 > Open API > 허용 IP 를 "
+                "바꾸거나, 등록한 네트워크에서 실행하세요. 신규 진입을 멈췄습니다.")
     return ""
 
 
@@ -441,6 +449,7 @@ class Runner:
         self._engines_up = False
         asyncio.create_task(self._post_update_check())
         self.ui.on_telegram = self.handle_telegram
+        self.ui.on_allowed_ip = self.handle_allowed_ip
         self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
         self.ui.on_paper = self.set_paper
@@ -1429,7 +1438,6 @@ class Runner:
                 e.status_msg = ip_note
                 e.risk.auto_hold = "허용 IP 불일치"
             logging.getLogger("main").warning(ip_note)
-        self.ui.on_mode = self.request_mode
         self.ui.attach(self.engines)
         for e in self.engines.values():
             await e.start()
@@ -1784,6 +1792,49 @@ class Runner:
             if mt.edgar is not None:
                 mt.edgar.email = e.s.intel.sec_email
         return {"ok": True, "msg": "저장했습니다" + (" (키는 금고에 암호화)" if keys else "")}
+
+    async def handle_allowed_ip(self, body: dict) -> dict:
+        """설정 > 토스 허용 IP. status: 저장된 값 · 이 PC 공인 IP / save: 저장하고 바로 다시 비교.
+        토스에 실제로 등록하는 곳은 토스증권 WTS > 설정 > Open API 이고, 여기 값은 봇이 '같은 네트워크인지' 비교할 때만 쓴다."""
+        import ipaddress
+        act = str(body.get("action", "status"))
+        now = await public_ip()
+        cur = str(self._secrets.get("allowed_ip", "") or "")
+        if act == "status":
+            return {"ok": True, "ip": cur, "now": now, "match": (not cur) or (now is None) or now == cur}
+        if act != "save":
+            return {"ok": False, "msg": "지원하지 않는 요청"}
+        ip = str(body.get("ip") or "").strip()
+        if ip:
+            try:
+                ip = str(ipaddress.ip_address(ip))
+            except ValueError:
+                return {"ok": False, "msg": "IP 주소 형식이 아닙니다 (예: 123.45.67.89)"}
+        gate = getattr(self, "_gate", None)
+        if gate is None:
+            return {"ok": False, "msg": "키 보관함이 없어 저장할 수 없습니다"}
+        r = await gate.save_keys({"allowed_ip": ip} if ip else {}, "", clear=() if ip else ("allowed_ip",))
+        if not r["ok"]:
+            return {"ok": False, "msg": f"저장 실패: {r['msg']}"}
+        self._secrets["allowed_ip"] = ip
+        for s in [self.settings, *self.settings_by_market.values()]:
+            if hasattr(s.secrets, "allowed_ip"):
+                s.secrets.allowed_ip = ip
+        match = (not ip) or (now is None) or now == ip
+        note = "" if match else ("지금 공인 IP가 저장한 허용 IP와 다릅니다. 토스 WTS > 설정 > Open API > 허용 IP 를 바꾸거나 "
+                                 "등록한 네트워크에서 실행하세요. 신규 진입을 멈췄습니다.")
+        for e in (getattr(self, "engines", {}) or {}).values():
+            if match and e.risk.auto_hold == "허용 IP 불일치":
+                e.risk.auto_hold = ""
+                e.status_msg = ""
+                e.log("info", "허용 IP 확인: 지금 PC 와 같습니다. 신규 진입을 다시 허용합니다", "engine")
+            elif not match:
+                e.risk.auto_hold = "허용 IP 불일치"
+                e.status_msg = note
+        logging.getLogger("main").info("허용 IP 를 바꿨습니다 (%s)", "지금 PC 와 같음" if match else "지금 PC 와 다름")
+        return {"ok": True, "ip": ip, "now": now, "match": match,
+                "msg": ("저장했습니다. 지금 PC 와 같아 매매를 계속합니다" if match and ip else
+                        "저장했습니다. 허용 IP 비교를 끕니다" if not ip else "저장했습니다. " + note)}
 
     async def handle_telegram(self, body: dict) -> dict:
         """설정 > 텔레그램: status / find (chat id 찾기) / save (금고에 저장 + 시험 발송) / test."""

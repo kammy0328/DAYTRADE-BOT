@@ -90,10 +90,12 @@ class KeyStore:
             raise KeyStoreError(f"키 파일을 읽을 수 없습니다: {type(e).__name__}") from None
         return {k: str(v) for k, v in data.items() if k in KEYS and v}
 
-    def save(self, updates: dict, replace: bool = False) -> dict:
-        """키를 합쳐 저장 (빈 값은 무시). 쓰기 전에 왕복을 확인하고, 임시 파일로 써서 바꾼다."""
+    def save(self, updates: dict, replace: bool = False, clear: tuple = ()) -> dict:
+        """키를 합쳐 저장 (빈 값은 무시, clear 에 적은 키만 지움). 쓰기 전에 왕복을 확인하고, 임시 파일로 써서 바꾼다."""
         data = {} if replace or not self.exists() else self.load()
         data.update({k: str(v).strip() for k, v in (updates or {}).items() if k in KEYS and str(v or "").strip()})
+        for k in clear:
+            data.pop(k, None)
         sch = _scheme()
         body = json.dumps(data).encode("utf-8")
         blob = _wrap(body, sch)

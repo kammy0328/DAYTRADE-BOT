@@ -117,12 +117,12 @@ class Gate:
         await self._evt.wait()
         return self.secrets or {}
 
-    async def save_keys(self, keys: dict, password: str = "") -> dict:
-        """설정 화면에서 키 저장 (텔레그램·AI). Windows 암호화를 쓰면 암호 없이."""
+    async def save_keys(self, keys: dict, password: str = "", clear: tuple = ()) -> dict:
+        """설정 화면에서 키 저장 (텔레그램·AI·허용 IP). Windows 암호화를 쓰면 암호 없이. clear: 지울 키."""
         loop = asyncio.get_running_loop()
         if self.store is not None:
             try:
-                await loop.run_in_executor(None, self.store.save, keys)
+                await loop.run_in_executor(None, lambda: self.store.save(keys, clear=tuple(clear)))
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "msg": f"키 저장 실패: {e}"}
             return {"ok": True}
@@ -184,7 +184,7 @@ class UIServer:
             engines = {engines.market: engines}
         self.engines: dict = engines or {}
         self.gate = gate or Gate()
-        self.on_mode = None          # async (mode, password) -> {"ok", "msg"} (Runner 가 설정)
+        self.on_allowed_ip = None    # async (body) -> dict: 토스 허용 IP 보기·바꾸기 (Runner 가 설정)
         self.on_update = None        # async (apply: bool) -> dict (Runner 가 설정)
         self.on_telegram = None      # async (body: dict) -> dict (Runner 가 설정)
         self.on_intel = None         # async (body: dict) -> dict : 설정 > AI·재료
@@ -211,7 +211,6 @@ class UIServer:
         self.app.router.add_get("/api/auth/status", self.auth_status)
         self.app.router.add_post("/api/auth/setup", self.auth_setup)
         self.app.router.add_post("/api/auth/unlock", self.auth_unlock)
-        self.app.router.add_post("/api/mode", self.set_mode)
         self.app.router.add_get("/api/report", self.report)
         self.app.router.add_get("/api/window", self.window)
         self.app.router.add_post("/api/window", self.window)
@@ -241,6 +240,8 @@ class UIServer:
         self.app.router.add_post("/api/upbit", self.upbit_api)
         self.app.router.add_get("/api/paper", self.paper_api)
         self.app.router.add_post("/api/paper", self.paper_api)
+        self.app.router.add_get("/api/allowed_ip", self.allowed_ip)
+        self.app.router.add_post("/api/allowed_ip", self.allowed_ip)
         self.app.router.add_get("/api/telegram", self.telegram)
         self.app.router.add_post("/api/telegram", self.telegram)
         self.app.router.add_get("/api/intel", self.intel)
@@ -331,11 +332,14 @@ class UIServer:
         body = await req.json() if req.method == "POST" else {"action": "status"}
         return web.json_response(await self.on_intel(body))
 
-    async def set_mode(self, req: web.Request) -> web.Response:
-        if self.on_mode is None:
-            return web.json_response({"ok": False, "msg": "모드 전환을 지원하지 않는 실행입니다"})
-        body = await req.json()
-        return web.json_response(await self.on_mode(str(body.get("mode", "")), str(body.get("password", ""))))
+    async def allowed_ip(self, req: web.Request) -> web.Response:
+        """설정 > 토스 허용 IP: 지금 값·이 PC 공인 IP 보기 / 바꾸기."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_allowed_ip is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+        body = await req.json() if req.method == "POST" else {"action": "status"}
+        return web.json_response(await self.on_allowed_ip(body))
 
     async def auth_status(self, req: web.Request) -> web.Response:
         if not self._auth(req):

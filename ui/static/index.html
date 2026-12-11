@@ -45,7 +45,7 @@
 <header class="bar drag-region">
   <div class="bar-row drag-region">
     <div class="bar-left drag-region">
-      <button class="mode" id="mode" type="button" title="실행 모드 바꾸기" hidden>데모</button>
+      <span class="mode" id="mode" title="지금 실행 모드 (실제 주문 없음)" hidden>데모</span>
       <button class="nav-dash" id="navDash" type="button" title="대시보드 · 전체 자산과 전략별 현황 (단축키 0)">
         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.4"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.4"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.4"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.4"/></svg>
         <span>대시보드</span></button>
@@ -477,14 +477,6 @@
   </div>
 </div>
 
-<dialog class="modal" id="modeDialog">
-  <form id="modeForm">
-    <h3 id="modeTitle">실거래로 전환할까요?</h3>
-    <p id="modeBody">전환하는 즉시 봇이 실제 계좌로 주문을 냅니다. 페이퍼에서 들고 있던 가상 포지션은 가상으로 정리하고, 실거래에서는 새로 종목을 찾아 진입합니다. 멈추려면 정지를 누르세요.</p>
-    <p class="lock-msg" id="modeMsg" role="alert"></p>
-    <menu><button type="button" class="btn ghost" id="modeCancel">취소</button><button type="submit" class="btn danger" id="modeOk">실거래로 전환</button></menu>
-  </form>
-</dialog>
 
 <dialog class="modal trd" id="trdDialog" aria-labelledby="trdTitle">
   <div class="trd-head"><div><h3 id="trdTitle">거래 다시 보기</h3><p class="muted" id="trdSub"></p></div><b id="trdNet"></b></div>
@@ -606,17 +598,20 @@
     </section>
     <section class="set-sec" id="pvSec">
       <h4>페이퍼 (항상 켜짐 · 실거래와 따로)</h4>
-      <p>알고리즘을 개선할 기록을 끊김 없이 쌓으려고 페이퍼는 항상 자동 매매로 돌아갑니다. 실거래와 같은 시세로 가상 매매만 하고, 실제 주문·자동 판단·장기 모으기·알림에는 영향이 없습니다. 가상 운용 금액도 실거래와 따로입니다 (기본은 자동 판단 리플레이와 같은 국내 1,000만원 · 미국 $7,000, 페이퍼 화면의 운용 금액에서 바꿈). 위쪽 '실거래 | 페이퍼 | 후보'로 오가며 봅니다 (보기만 바뀜). 봇 전체 실행 모드는 아래 '실행 모드'에서 바꿉니다.</p>
+      <p>알고리즘을 개선할 기록을 끊김 없이 쌓으려고 페이퍼는 항상 자동 매매로 돌아갑니다. 실거래와 같은 시세로 가상 매매만 하고, 실제 주문·자동 판단·장기 모으기·알림에는 영향이 없습니다. 가상 운용 금액도 실거래와 따로입니다 (기본은 자동 판단 리플레이와 같은 국내 1,000만원 · 미국 $7,000, 페이퍼 화면의 운용 금액에서 바꿈). 위쪽 '실거래 | 페이퍼 | 후보'로 오가며 봅니다 (보기만 바뀜).</p>
       <div class="set-row"><span>국내 페이퍼</span><b id="pvKR">-</b></div>
       <div class="set-row"><span>미국 페이퍼</span><b id="pvUS">-</b></div>
       <div class="set-row"><span>코인 페이퍼 (김프 헤지 · 선물)</span><b id="pvCOIN">-</b></div>
       <p class="muted set-hint" id="pvHint"></p>
     </section>
-    <section class="set-sec" id="runSec">
-      <h4>실행 모드 <span class="sv-badge" id="runBadge">확인 중</span></h4>
-      <p>봇 전체가 실제 계좌로 주문하는지(실거래) 가상으로만 하는지(페이퍼) 정합니다. 실거래 중에도 같은 시세로 도는 페이퍼·후보 화면은
-        위쪽 '실거래 | 페이퍼 | 후보'로 오가며 봅니다 (보기만 바뀌고 주문은 바뀌지 않음).</p>
-      <div class="set-row"><span id="runNow">-</span><button type="button" class="btn ghost" id="runSwitch">바꾸기</button></div>
+    <section class="set-sec" id="ipSec">
+      <h4>토스 허용 IP <span class="sv-badge" id="ipBadge">확인 중</span></h4>
+      <p>토스증권 WTS &gt; 설정 &gt; Open API 에 등록한 허용 IP 를 적습니다. 봇은 이 PC 의 공인 IP 와 비교해 다르면 신규 진입을 멈춥니다
+        (토스가 주문을 막기 전에 미리 알려 주려는 것). 인터넷이 바뀌었다면 토스 WTS 에서도 같은 IP 로 바꿔야 주문이 됩니다. 비우면 비교하지 않습니다.</p>
+      <div class="set-row"><span>이 PC 공인 IP</span><span class="ip-now"><b id="ipNow">-</b><button type="button" class="btn ghost" id="ipUseNow">이 IP 넣기</button></span></div>
+      <label class="set-row"><span>허용 IP</span><input id="ipVal" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="예: 123.45.67.89"></label>
+      <p class="muted set-hint" id="ipHint"></p>
+      <div class="sv-btns"><button type="button" class="btn arm wide" id="ipSave">저장</button></div>
     </section>
     <section class="set-sec" id="mmSec">
       <h4>시장별 모드</h4>
