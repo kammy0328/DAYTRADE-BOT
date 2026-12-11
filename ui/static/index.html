@@ -56,6 +56,13 @@
         <button type="button" role="tab" data-g="hold"><i class="live"></i><span>장기 투자</span></button>
       </nav>
     </div>
+    <div class="sq gsearch" id="sqBox">
+      <svg class="sq-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg>
+      <input id="sq" type="search" placeholder="종목 검색 · 이름이나 코드" autocomplete="off" spellcheck="false"
+        aria-label="종목 검색 (이름·코드, 국내·미국)" role="combobox" aria-expanded="false" aria-controls="sqList">
+      <kbd class="sq-k">Ctrl K</kbd>
+      <ul id="sqList" class="sq-list" role="listbox" hidden></ul>
+    </div>
     <div class="bar-right drag-region">
       <time class="clock" id="clock">--:--:--</time>
       <span class="phase" id="phase">연결 중</span>
@@ -396,7 +403,6 @@
   <section class="panel chart-panel" aria-label="차트">
     <div class="panel-head">
       <h2 id="chartTitle">감시 종목을 누르면 1분봉이 보입니다</h2><span id="chartTrades" class="muted"></span>
-      <div class="sq" id="sqBox"><input id="sq" type="search" placeholder="종목 검색" autocomplete="off" spellcheck="false" aria-label="종목 검색 (이름·코드)" role="combobox" aria-expanded="false" aria-controls="sqList"><ul id="sqList" class="sq-list" role="listbox" hidden></ul></div>
       <div class="seg-mini tf-seg" id="tfSeg" role="group" aria-label="봉 단위">
         <button type="button" data-tf="1m" class="on">1분</button><button type="button" data-tf="3m">3분</button><button type="button" data-tf="5m">5분</button><button type="button" data-tf="15m">15분</button><button type="button" data-tf="30m">30분</button><button type="button" data-tf="60m">60분</button><button type="button" data-tf="1d">일</button>
       </div>

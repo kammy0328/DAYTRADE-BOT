@@ -61,6 +61,13 @@
       body: JSON.stringify({ cmd, market: "all" }) });
     return r.json();
   }
+  async function apiM(cmd, arg, market) {        // 시장을 정해서 (검색처럼 지금 탭과 상관없이)
+    try {
+      const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cmd, arg, market }) });
+      return r.json();
+    } catch (e) { return { ok: false }; }
+  }
   async function api(cmd, arg) {
     const r = await fetch(`/api/cmd?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cmd, arg, market: vk() }) });
@@ -1034,16 +1041,30 @@
     let t = null, items = [], idx = -1;
     const close = () => { list.hidden = true; q.setAttribute("aria-expanded", "false"); idx = -1; };
     const draw = () => {
-      list.innerHTML = items.length ? items.map((it, i) => `<li role="option" data-i="${i}" class="${i === idx ? "on" : ""}" aria-selected="${i === idx}"><b>${escapeHtml(it.name)}</b><span>${escapeHtml(it.symbol)}${it.type === "ETF" ? " · ETF" : ""}</span></li>`).join("")
+      list.innerHTML = items.length ? items.map((it, i) => `<li role="option" data-i="${i}" class="${i === idx ? "on" : ""}" aria-selected="${i === idx}"><b>${escapeHtml(it.name)}</b><span>${it.market === "US" ? "미국" : "국내"} · ${escapeHtml(it.symbol)}${it.type === "ETF" ? " · ETF" : ""}</span></li>`).join("")
         : `<li class="none">찾는 종목이 없습니다</li>`;
       list.hidden = false; q.setAttribute("aria-expanded", "true");
     };
-    const pick = (it) => { if (!it) return; close(); q.value = ""; q.blur(); openAna(it.symbol, it.name); };
+    // 국내·미국 둘 다 찾고, 고르면 그 시장의 주식 탭으로 가서 차트와 분석을 연다 (어느 탭에서든)
+    const pick = async (it) => {
+      if (!it) return;
+      close(); q.value = ""; q.blur();
+      if (S.view !== "stock" || S.market !== it.market) { await switchMarket(it.market); await sleep(450); }
+      openAna(it.symbol, it.name);
+    };
     q.addEventListener("input", () => {
       clearTimeout(t);
       const v = q.value.trim();
       if (!v) { close(); return; }
-      t = setTimeout(async () => { const r = await api("search", { q: v }); if (q.value.trim() !== v) return; items = r.items || []; idx = items.length ? 0 : -1; draw(); }, 200);
+      t = setTimeout(async () => {
+        const mk = (S.markets || []).map((m) => m.market).filter((m) => m === "KR" || m === "US");
+        const res = await Promise.all((mk.length ? mk : ["KR"]).map((m) => apiM("search", { q: v }, m).then((r) => (r.items || []).map((x) => ({ ...x, market: m })))));
+        if (q.value.trim() !== v) return;
+        items = res.flat().slice(0, 20); idx = items.length ? 0 : -1; draw();
+      }, 200);
+    });
+    document.addEventListener("keydown", (ev) => {           // Ctrl+K: 검색 칸으로
+      if ((ev.ctrlKey || ev.metaKey) && (ev.key === "k" || ev.key === "K")) { ev.preventDefault(); q.focus(); q.select(); }
     });
     q.addEventListener("keydown", (ev) => {
       if (list.hidden) return;
