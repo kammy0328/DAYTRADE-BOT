@@ -780,9 +780,15 @@
     for (const p of list) {
       seen.add(p.symbol);
       let c = S.cards.get(p.symbol);
+      if (c && c.dataset.leaving) {          // 사라지던 카드에 같은 종목이 다시 오면 새로 만든다 (사라지던 건 그대로 정리)
+        S.cards.delete(p.symbol); c = null;
+      }
       if (!c) {
+        // 12-11: 다른 화면에 갔다 오면 인버스가 2개 → 표에 없는 같은 종목 카드가 남아 있으면 지운다
+        box.querySelectorAll(".card").forEach((x) => { if (x.dataset.sym === p.symbol && !x.dataset.leaving) x.remove(); });
         c = document.createElement("article");
         c.className = "card enter";
+        c.dataset.sym = p.symbol;
         c.innerHTML = `<div class="in">
           <div class="card-top"><div class="nm"><b></b><small></small></div><div class="ret"><b></b><small></small></div></div>
           <div class="gauge"><div class="rail"></div><div class="seg"></div><div class="avg"></div><div class="stop"></div><div class="peak"></div><div class="now"></div></div>
@@ -799,14 +805,17 @@
       }
       fillCard(c, p, s);
     }
+    const mine = new Set(S.cards.values());          // 맵에 없는 카드(이전 화면에서 남은 것)는 바로 지운다
+    box.querySelectorAll(".card").forEach((x) => { if (!mine.has(x) && !x.dataset.leaving) x.remove(); });
     for (const [sym, c] of S.cards) {
-      if (seen.has(sym) || c.classList.contains("leaving")) continue;
+      if (seen.has(sym) || c.dataset.leaving) continue;
       const ex = S.lastExit[sym];
       c.querySelector(".stamp").innerHTML = ex ? `<span class="${cls(ex.ret)}">${REASON[ex.reason] || "청산"} ${pct(ex.ret)}</span>` : "청산 완료";
       c.classList.add("stamped");
       c.dataset.leaving = "1";
       setTimeout(() => c.classList.add("leaving"), 1500);
-      setTimeout(() => { c.remove(); S.cards.delete(sym); $("#posEmpty").hidden = S.cards.size > 0; }, 2000);
+      // 2초 사이 화면을 비우고 같은 종목 카드를 새로 만들었으면, 그 새 카드는 지우지 않는다 (예전엔 맵에서 빠져 하나 더 생김)
+      setTimeout(() => { c.remove(); if (S.cards.get(sym) === c) S.cards.delete(sym); $("#posEmpty").hidden = S.cards.size > 0; }, 2000);
     }
     updatePriceLines();
   }
@@ -2119,6 +2128,7 @@
     S.selected = null; S.lastBar = null; S.fitFor = null; S.userPickAt = 0;
     S.rows.forEach((r) => r.remove()); S.rows.clear(); S.watchSeeded = false;
     S.cards.forEach((c) => c.remove()); S.cards.clear(); S.lastExit = {};
+    $("#positions").querySelectorAll(".card").forEach((c) => c.remove());   // 사라지던 카드까지 모두
     S.histKey = S.reasonsKey = null;
     const ixBase = (S.market || "").replace(/_N$/, "");
     if (S.idxBase !== ixBase) { $("#idx").innerHTML = ""; S.idxBase = ixBase; }   // 같은 시장(실거래·페이퍼·후보·동전주)이면 지수 카드 그대로
