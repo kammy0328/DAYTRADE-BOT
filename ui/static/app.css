@@ -1694,3 +1694,6 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 .fills-layer .fx.b { background: #ff4d4d; }
 .fills-layer .fx.s { background: #3f7dff; }
 .fills-layer .fx[hidden] { display: none; }
+
+/* 업데이트 진행 중: 버전 버튼은 눌리지 않게 흐리게 */
+#btnUpdate:disabled, #updOk:disabled, #utGo:disabled, #fxGo:disabled { opacity: .55; cursor: progress; }

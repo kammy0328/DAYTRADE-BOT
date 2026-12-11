@@ -1617,10 +1617,21 @@
 
   // ------------------------------------------------------------ 업데이트 (버전 표시는 항상, 새 버전이면 강조)
   let UPD = null;
+  // 12-11: 한 번 누르면 끝날 때까지 다시 안 눌리게 (설치가 시작되면 프로그램이 꺼질 때까지 모든 업데이트 버튼 잠금)
+  let updLock = false, updStarted = false;
+  function lockUpdate(on, label) {
+    updLock = on;
+    for (const id of ["updOk", "utGo", "fxGo"]) { const b = document.getElementById(id); if (b) b.disabled = on; }
+    const vb = $("#btnUpdate");
+    vb.disabled = on && updStarted;
+    if (label) vb.textContent = label;
+    document.body.classList.toggle("upd-busy", on);
+  }
   async function checkUpdate(refresh = false) {
     const u = await fetch(`/api/update?t=${T}${refresh ? "&refresh=1" : ""}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (!u) return;
     UPD = u;
+    if (updStarted) return;                         // 설치 중엔 버튼 글자를 되돌리지 않음
     renderFix(u);
     const b = $("#btnUpdate");
     b.textContent = u.available ? `업데이트 v${u.latest}` : `v${u.current}`;
@@ -1662,20 +1673,29 @@
   }
   $("#fxGo").addEventListener("click", async () => {
     const b = $("#fxGo");
+    if (updLock) return;
     if (!fixArm) { b.textContent = "한 번 더 누르면 설치"; fixArm = setTimeout(() => { fixArm = null; b.textContent = "다시 설치"; }, 5000); return; }
-    clearTimeout(fixArm); fixArm = null; b.disabled = true; b.textContent = "설치 파일 받는 중…";
+    clearTimeout(fixArm); fixArm = null; lockUpdate(true); b.textContent = "설치 파일 받는 중…";
     const r = await fetch(`/api/update?t=${T}&now=1&force=1`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
     $("#fxNotes").textContent = r.msg || "";
-    if (!r.ok) { b.disabled = false; b.textContent = "다시 설치"; }
+    if (!r.ok) { lockUpdate(false); b.textContent = "다시 설치"; }
+    else { updStarted = true; lockUpdate(true, "설치 중…"); b.textContent = "설치 중… 곧 다시 켜집니다"; }
   });
   $("#fxLater").addEventListener("click", () => { fixHidden = true; renderFix(null); });
-  $("#utGo").addEventListener("click", () => { $("#updToast").classList.remove("in"); $("#updToast").hidden = true; $("#btnUpdate").click(); });
+  $("#utGo").addEventListener("click", () => { if (updLock) return; $("#updToast").classList.remove("in"); $("#updToast").hidden = true; $("#btnUpdate").click(); });
   $("#utLater").addEventListener("click", () => {
     S.updLater = { ...(S.updLater || {}), [UPD && UPD.latest]: Date.now() + 6 * 3600e3 };
     $("#updToast").classList.remove("in"); setTimeout(() => { $("#updToast").hidden = true; }, 300);
   });
   setInterval(() => { if ($("#lock").hidden) checkUpdate(); }, 5 * 60e3);
   $("#btnUpdate").addEventListener("click", async () => {
+    if (updStarted) {                              // 이미 설치를 시작함: 진행 상황만 보여 줌
+      $("#updTitle").textContent = "업데이트를 설치하는 중입니다";
+      $("#updMsg").textContent = "프로그램이 곧 꺼졌다가 새 버전으로 다시 켜집니다. 버튼을 다시 누르지 않아도 됩니다.";
+      $("#updOk").hidden = true; $("#updNotes").hidden = true;
+      if (!$("#updDialog").open) $("#updDialog").showModal();
+      return;
+    }
     await checkUpdate(true);
     const u = UPD || {};
     $("#updMsg").textContent = u.pending ? "보유가 정리되거나 장이 끝나면 자동으로 설치하도록 예약되어 있습니다." : "";
@@ -1699,13 +1719,18 @@
   $("#updCancel").addEventListener("click", () => $("#updDialog").close());
   $("#updForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (updLock || updStarted) return;             // 엔터·두 번 클릭으로 다시 보내지 않게
     const now = $("#updOk").dataset.now === "1";
-    $("#updOk").disabled = true;
+    lockUpdate(true);
     $("#updMsg").textContent = UPD && UPD.ui_only ? "화면 파일을 받는 중…"
       : UPD && UPD.prefetched ? "설치를 시작합니다…" : "설치 파일을 받는 중… (몇십 초 걸릴 수 있습니다)";
     const r = await fetch(`/api/update?t=${T}${now ? "&now=1" : ""}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
-    $("#updOk").disabled = false;
     $("#updMsg").textContent = r.msg || "";
+    if (r.ok && !r.pending) {                      // 설치 시작됨(또는 화면 새로 고침): 끝까지 잠가 둠
+      updStarted = true;
+      lockUpdate(true, r.reload ? "화면 업데이트 중…" : "설치 중…");
+      $("#updOk").textContent = r.reload ? "새로 불러오는 중…" : "설치 중… 곧 다시 켜집니다";
+    } else lockUpdate(false);
     // 장중 보유 중이면 '보유 정리 후 자동 설치'로 예약된다. 그래도 지금 설치하려면 한 번 더
     if (r.pending) { $("#updOk").dataset.now = "1"; $("#updOk").textContent = "그래도 지금 설치"; }
     if (!r.ok) { $("#updOk").hidden = true; checkUpdate(); }
