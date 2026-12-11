@@ -30,6 +30,9 @@ def _runner(busy):
     eng = SimpleNamespace(risk=SimpleNamespace(manual_pause=False), pf=SimpleNamespace(positions={"114800": 1}))
     r = SimpleNamespace(_win=_Win(), engines={"KR": eng}, settings=SimpleNamespace(mode="live"),
                         _busy_for_close=lambda: busy, request_stop=lambda: None)
+    api = main.WindowApi()
+    api._win = r._win
+    r._winapi = api
     for n in ("to_tray", "from_tray", "_tray_quit", "_tray_status"):
         setattr(r, n, getattr(main.Runner, n).__get__(r))
     return r
@@ -56,8 +59,8 @@ def test_to_tray_and_back(monkeypatch):
     r = _runner(busy=True)
     out = r.to_tray()
     assert out["ok"] and r._win.calls == ["hide"] and shown[0] == "실거래 자동 매매 중 · 보유 1종목"
-    r._tray.on_quit()                       # 매매 중이면 창을 보이고 확인창
-    assert r._win.calls[-3:] == ["show", "restore", "ask"] and "hidden" in shown
+    r._tray.on_quit()                       # 매매 중이면 창을 보이고 확인창 (최대화는 풀지 않음)
+    assert "show" in r._win.calls and "restore" not in r._win.calls and r._win.calls[-1] == "ask" and "hidden" in shown
 
 
 def test_tray_unavailable(monkeypatch):
@@ -78,3 +81,13 @@ def test_ws_status_grace_then_warn():
     assert st["state"] == "ws" and "3분째" in st["label"]
     c.conn.connected = True
     assert c.status()["state"] == "ok"
+
+
+def test_toggle_uses_actual_state_offwindows():
+    api = main.WindowApi()
+    w = _Win()
+    w.maximize = lambda: w.calls.append("max")
+    api._win = w
+    api._max = False                         # 실제로 원래 크기
+    assert api.toggle_maximize() is True and w.calls == ["max"] and api.is_max
+    assert api.toggle_maximize() is False and w.calls[-1] == "restore"

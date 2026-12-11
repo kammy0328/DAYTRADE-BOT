@@ -1337,6 +1337,14 @@
     $("#winctl").hidden = false;
     const setMax = (m) => { $("#wMax").title = m ? "이전 크기" : "최대화"; document.body.classList.toggle("winmax", !!m); };
     setMax(w.max);
+    // 12-11: 아이콘을 버튼 누를 때만 바꿔서, 끌어서 원래 크기로 돌아오거나 최소화했다 돌아오면 실제와 어긋났다
+    //  → 창 크기가 바뀌거나 다시 보일 때마다 실제 상태를 읽는다
+    let rsT = null;
+    const syncMax = () => { clearTimeout(rsT); rsT = setTimeout(async () => { const r = await win(""); if (r.windowed) setMax(r.max); }, 150); };
+    window.addEventListener("resize", syncMax);
+    window.addEventListener("focus", syncMax);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) syncMax(); });
+    window.__winShown = syncMax;
     $("#wMin").addEventListener("click", () => win("minimize"));
     $("#wTray").addEventListener("click", async () => { const r = await win("tray"); if (r.ok === false) toast(r.msg, true); });
     $("#wMax").addEventListener("click", async () => setMax((await win("toggle")).max));

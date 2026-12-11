@@ -194,12 +194,36 @@ def native_drag(win, title: str = "") -> None:
         pass
 
 class WindowApi:
-    """화면 안 창 조절 버튼 (최소화·최대화·닫기) → pywebview 창 제어."""
+    """화면 안 창 조절 버튼 (최소화·최대화·닫기·트레이) → 창 제어.
+    12-11: 최대화 상태를 pywebview 이벤트로만 기억해서, 위쪽 막대를 끌어 원래 크기로 돌아오거나(스냅) 최소화했다 돌아오면
+    아이콘과 실제 상태가 어긋났다 → Windows 에서는 매번 실제 창 상태(IsZoomed)를 읽고, 바꿀 때도 Windows 로 직접 바꾼다."""
+
+    SW_HIDE, SW_SHOWNORMAL, SW_MAXIMIZE, SW_SHOW, SW_MINIMIZE, SW_RESTORE = 0, 1, 3, 5, 6, 9
 
     def __init__(self):
         self._win = None
         self._title = ""
-        self._max = True         # 실제 창 상태 (pywebview maximized/restored 이벤트로 갱신)
+        self._max = True         # Windows 가 아닐 때만 쓰는 추정 상태 (pywebview 이벤트로 갱신)
+
+    def _u32(self):
+        if sys.platform != "win32" or self._win is None:
+            return None, 0
+        import ctypes
+        u = ctypes.windll.user32
+        h = getattr(self, "_hwnd", 0)
+        if not h or not u.IsWindow(h):
+            h = self._hwnd = _hwnd_of(self._win, self._title)
+        return (u, h) if h else (None, 0)
+
+    @property
+    def is_max(self) -> bool:
+        u, h = self._u32()
+        if u is not None:
+            try:
+                return bool(u.IsZoomed(h))
+            except Exception:  # noqa: BLE001
+                pass
+        return self._max
 
     def drag(self):
         if self._win:
@@ -212,19 +236,53 @@ class WindowApi:
         self._max = False
 
     def minimize(self):
-        if self._win:
+        u, h = self._u32()
+        if u is not None:
+            u.ShowWindowAsync(h, self.SW_MINIMIZE)
+        elif self._win:
             self._win.minimize()
 
     def toggle_maximize(self):
+        """지금 실제 상태를 보고 반대로. 돌려주는 값은 바뀐 뒤 상태."""
         if not self._win:
             return False
-        if self._max:
-            self._win.restore()
-            self._max = False
-        else:
+        want = not self.is_max
+        u, h = self._u32()
+        if u is not None:
+            u.ShowWindowAsync(h, self.SW_MAXIMIZE if want else self.SW_RESTORE)
+        elif want:
             self._win.maximize()
-            self._max = True
-        return self._max
+        else:
+            self._win.restore()
+        self._max = want
+        return want
+
+    def hide(self) -> bool:
+        """트레이로: Windows 창만 숨긴다 (pywebview hide 는 화면(WebView2)이 다시 보일 때 입력을 못 받는 일이 있었다)."""
+        self._was_max = self.is_max
+        u, h = self._u32()
+        if u is not None:
+            u.ShowWindowAsync(h, self.SW_HIDE)
+            return True
+        if self._win:
+            self._win.hide()
+            return True
+        return False
+
+    def show(self) -> None:
+        """트레이에서 다시: 숨기기 전 크기(최대화 여부) 그대로 보이고 앞으로 가져와 바로 누를 수 있게."""
+        u, h = self._u32()
+        if u is not None:
+            u.ShowWindowAsync(h, self.SW_MAXIMIZE if getattr(self, "_was_max", True) else self.SW_SHOWNORMAL)
+            strip_caption(self._win, self._title)        # 제목줄 없는 모양 다시 확인 (끌기 영역이 어긋나지 않게)
+            try:
+                u.BringWindowToTop(h)
+                u.SetForegroundWindow(h)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if self._win:
+            self._win.show()
 
     def close(self):
         if self._win:
@@ -1686,7 +1744,7 @@ class Runner:
         if api is None or api._win is None:
             return {"windowed": False}
         if action == "tray":
-            return {"windowed": True, "max": api._max, **self.to_tray()}
+            return {"windowed": True, "max": api.is_max, **self.to_tray()}
         try:
             if action == "minimize":
                 api.minimize()
@@ -1694,13 +1752,15 @@ class Runner:
                 api.toggle_maximize()
             elif action == "close":
                 if not getattr(self, "_allow_close", False) and self._busy_for_close():
-                    return {"windowed": True, "max": api._max, "ask": True}   # 매매 중이면 화면의 닫기 확인창으로
+                    return {"windowed": True, "max": api.is_max, "ask": True}   # 매매 중이면 화면의 닫기 확인창으로
                 api.close()
             elif action == "drag":
                 api.drag()
         except Exception as e:  # noqa: BLE001
-            return {"windowed": True, "max": api._max, "error": repr(e)}
-        return {"windowed": True, "max": api._max}
+            return {"windowed": True, "max": api.is_max, "error": repr(e)}
+        if action == "toggle":
+            return {"windowed": True, "max": api._max}           # 방금 바꾼 상태 (Windows 가 바꾸기 전에 읽힐 수 있어서)
+        return {"windowed": True, "max": api.is_max}
 
     # ------------------------------------------------------------------ 트레이 (알림 영역)
     def _tray_status(self) -> str:
@@ -1728,7 +1788,11 @@ class Runner:
         if not tr.show():
             return {"ok": False, "msg": tr.error}
         try:
-            win.hide()
+            api = getattr(self, "_winapi", None)
+            if api is not None:
+                api.hide()
+            else:
+                win.hide()
         except Exception as e:  # noqa: BLE001
             tr.hide()
             return {"ok": False, "msg": f"창을 숨기지 못했습니다 ({type(e).__name__})"}
@@ -1741,10 +1805,19 @@ class Runner:
         self._in_tray = False
         if win is not None:
             try:
-                win.show()
-                win.restore()
+                api = getattr(self, "_winapi", None)
+                if api is not None:
+                    api.show()                           # 숨기기 전 크기 그대로 (예전엔 restore 로 최대화가 풀렸다)
+                else:
+                    win.show()
             except Exception:  # noqa: BLE001
                 pass
+            def _nudge():                                # 화면에 '다시 보임'을 알려 창 상태·아이콘을 새로 읽고 입력을 받게
+                try:
+                    win.evaluate_js("window.focus(); window.__winShown && window.__winShown()")
+                except Exception:  # noqa: BLE001
+                    pass
+            threading.Timer(0.3, _nudge).start()         # 트레이 쪽 스레드를 붙잡지 않게 따로
         tr = self.__dict__.get("_tray")
         if tr is not None:
             tr.hide()
