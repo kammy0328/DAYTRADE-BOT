@@ -865,14 +865,29 @@
     const box = $("#log");
     if (prepend) box.prepend(li); else box.appendChild(li);
     while (box.children.length > 300) box.lastChild.remove();
+    logEmpty();
   }
-  function applyFilter(li) { li.hidden = S.logFilter !== "all" && li.dataset.f !== S.logFilter; }
+  function applyFilter(li) {
+    if (li.classList.contains("log-empty")) return;
+    li.hidden = S.logFilter !== "all" && li.dataset.f !== S.logFilter;
+  }
+  const LOG_EMPTY = { all: "아직 기록이 없습니다", trade: "오늘 체결·매수 신호가 아직 없습니다", warn: "경고가 없습니다" };
+  function logEmpty() {
+    const box = $("#log");
+    let e = box.querySelector(".log-empty");
+    const any = [...box.children].some((li) => !li.hidden && !li.classList.contains("log-empty"));
+    if (any) { if (e) e.hidden = true; return; }
+    if (!e) { e = document.createElement("li"); e.className = "log-empty"; }
+    box.appendChild(e);                                         // 항상 맨 아래
+    e.textContent = LOG_EMPTY[S.logFilter] || LOG_EMPTY.all;
+    e.hidden = false;
+  }
   function setLogTab(f) {
     S.logFilter = f;
     document.querySelectorAll(".activity .tab").forEach((x) => x.classList.toggle("on", x.dataset.f === f));
     $("#story").hidden = f !== "now";
     $("#log").hidden = f === "now";
-    if (f !== "now") document.querySelectorAll("#log li").forEach(applyFilter);
+    if (f !== "now") { document.querySelectorAll("#log li").forEach(applyFilter); logEmpty(); $("#log").scrollTop = 0; }
     try { localStorage.setItem("logTab", f); } catch (e) { /* 저장 못 해도 동작 */ }
   }
   document.querySelectorAll(".activity .tab").forEach((t) => t.addEventListener("click", () => setLogTab(t.dataset.f)));

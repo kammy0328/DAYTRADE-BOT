@@ -46,3 +46,30 @@ def test_auto_all_sets_everything(monkeypatch, tmp_path):
     r.engines = {"KR": kr, "US": us2}
     res = r.auto_all()
     assert not res["ok"] and "US" in res["msg"]                                 # 주문가능을 아직 모르면 다음에 다시
+
+
+def test_saver_amount_is_stable(monkeypatch):
+    """12-11: 총자산이 경계에서 오르내려 5분마다 17,000↔18,000, 오늘 몫을 넣은 뒤 배분 목표가 바뀌자 17,000→5,000."""
+    import datetime as dt
+    from execution.saver import Saver
+    r = object.__new__(M.Runner)
+    kr = _eng()
+    kr.saver = Saver(KV())
+    kr.saver.st.update(auto=True, on=True, amount=17_000)
+    r.engines = {"KR": kr}
+    r.penny = None
+    r.advisor = SimpleNamespace(st={"last": {"targets": [{"bucket": "장기 모으기", "pct": 15}]}})
+    monkeypatch.setattr(M, "set_env_value", lambda *a, **k: None)
+    monkeypatch.setattr("config.settings._env", lambda k, d=None, t=str: True)
+    r.assets = SimpleNamespace(now_view={"total": 6_900_000})        # 6.9M × 15% / 60 = 17,250 → 17,000
+    r._auto_capital(force=True)
+    r.assets = SimpleNamespace(now_view={"total": 7_000_000})        # 17,500 → 18,000: 1,000 차이는 무시
+    r._auto_capital(force=True)
+    assert kr.saver.st["amount"] == 17_000
+    kr.saver.st["funded_day"] = dt.date.today().isoformat()          # 오늘 몫을 넣음
+    r.advisor = SimpleNamespace(st={"last": {"targets": [{"bucket": "장기 모으기", "pct": 5}]}})
+    r._auto_capital(force=True)
+    assert kr.saver.st["amount"] == 17_000                           # 내일까지 그대로
+    kr.saver.st["funded_day"] = "2000-01-01"
+    r._auto_capital(force=True)
+    assert kr.saver.st["amount"] < 17_000                            # 다음 날엔 새 목표로

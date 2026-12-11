@@ -733,7 +733,13 @@ class Runner:
                 break
         v = sv.view()
         amt = auto_amount(total, target, v["value"] + v["carry"])
-        if amt != int(sv.st["amount"]):
+        old = int(sv.st["amount"])
+        # 12-11: 총자산이 경계에서 오르내려 5분마다 17,000↔18,000 으로 바뀌었고, 4시간마다 바뀌는 배분 판단 목표(15%→5%)에
+        # 오늘 몫을 넣은 뒤에도 금액이 흔들렸다 → 오늘 몫을 넣었으면 내일까지 그대로, 넣기 전에도 2,000원 미만 차이는 무시
+        import datetime as _dt
+        if sv.st.get("funded_day") == _dt.date.today().isoformat() or (old and abs(amt - old) < 2000):
+            return
+        if amt != old:
             sv.st["amount"] = amt
             sv.save()
             logging.getLogger("main").info("장기 모으기 하루 금액 자동: %s원 (목표 총자산의 %.0f%%)", f"{amt:,}", target * 100)

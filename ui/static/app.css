@@ -1548,12 +1548,15 @@ body.leaving { opacity: 0; }
 .ws-lost .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); animation: breathe 1.4s ease-in-out infinite; }
 
 /* ---------- 12-11 간단히 보기 (기본) : 핵심만 남기고 분석 패널은 '자세히'에서 ---------- */
-/* 국내·미국 화면: 지수 카드·감시 종목·차트·오늘 통계를 숨기고 보유와 활동만 넓게 */
+/* 국내·미국 화면: 지수 카드·감시 종목 목록·오늘 통계를 숨기고 차트·보유·활동을 넓게
+   (12-11 차트는 다시 보이게: 보유 종목이나 감시 1위 종목을 자동으로 보여 줌, 다른 종목은 '자세히'에서 고름) */
 body.simple .runway-right .idx,
-body.simple .grid .watch, body.simple .grid .chart-panel,
+body.simple .grid .watch,
 body.simple .lower .today { display: none !important; }
-body.simple .grid, body.simple .lower { grid-template-columns: minmax(0, 1fr); }
-body.simple .grid .panel, body.simple .lower .panel { border-left: 0; }
+body.simple .grid { grid-template-columns: minmax(0, 1fr) minmax(330px, 25%); }
+body.simple .lower { grid-template-columns: minmax(0, 1fr); }
+body.simple .grid .chart-panel, body.simple .lower .panel { border-left: 0; }
+@media (max-width: 900px) { body.simple .grid { grid-template-columns: minmax(0, 1fr); } }
 /* 대시보드: 자산 숫자 · 오늘 카드 · 전략별 현황만 */
 body.simple #nextCard, body.simple #todayCard, body.simple #adv, body.simple .as-chart,
 body.simple .dash-mid > .panel:nth-child(2), body.simple #cmpPanel, body.simple #rvPanel, body.simple #xpPanel,
@@ -1569,3 +1572,8 @@ body.simple .coin:not(.lane) .coin-mid > .panel:first-child,
 body.simple .coin:not(.lane) .coin-low > .panel:first-child { display: none !important; }
 body.simple .coin-mid, body.simple .coin-low { grid-template-columns: minmax(0, 1fr); }
 body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
+
+/* 활동 기록: 고른 종류의 기록이 없을 때 안내 (12-11 '체결·신호·경고' 를 눌러도 빈 칸이라 안 눌리는 것처럼 보였다) */
+.log li.log-empty { display: block; color: var(--ink-3); padding: 10px 0; list-style: none; }
+.log li.log-empty[hidden] { display: none; }
+.log .log-empty i, .log .log-empty time { display: none; }
