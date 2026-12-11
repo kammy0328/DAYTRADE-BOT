@@ -144,6 +144,13 @@ class LoggerDB:
         rows = self._query("SELECT COALESCE(SUM(net),0) AS s FROM trades WHERE day=? AND mode=?", (day, self.mode))
         return float(rows[0]["s"]) if rows else 0.0
 
+    def bot_net_qty(self, symbol: str, since_day: str) -> int:
+        """봇 단타 주문(진입 매수 − 청산 매도)으로 늘어난 수량 (since_day 부터). 이걸 넘는 보유는 사용자가 산 것."""
+        rows = self._query("""SELECT side, COALESCE(SUM(filled_qty), 0) AS q FROM orders WHERE mode=? AND symbol=? AND day>=?
+                              AND purpose IN ('ENTRY','EXIT') GROUP BY side""", (self.mode, symbol, since_day))
+        q = {r["side"]: int(r["q"] or 0) for r in rows}
+        return max(0, q.get("BUY", 0) - q.get("SELL", 0))
+
     def entries_for_day(self, day: str) -> dict[str, int]:
         rows = self._query("""SELECT symbol, COUNT(*) AS n FROM orders WHERE day=? AND mode=? AND purpose='ENTRY'
                               AND filled_qty>0 GROUP BY symbol""", (day, self.mode))

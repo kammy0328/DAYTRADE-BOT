@@ -147,6 +147,10 @@ class Engine:
         self.rec = Reconciler(settings, self.trading, self.pf, self.om, self.risk, clock, self.db, self.events,
                               name_of=self.scanner.name)
         if self.mode == "live":
+            # 12-11: 봇 주문(최근 7일 진입 − 청산)으로 설명되는 수량만 봇 몫. 나머지는 사용자가 토스에서 산 주식
+            self.rec.bot_net = lambda sym: self.db.bot_net_qty(sym, (self.day - timedelta(days=7)).isoformat())
+            self.rec.on_change = lambda sym: self._schedule_cat_sync(sym)
+        if self.mode == "live":
             from execution.claims import claims
             if self.lane_live:       # 동전주 실거래: 자기 표시 종목만 인수 (메인 단타 보유를 가져오지 않게)
                 self.rec.adopt_only = lambda: claims().mine(self.claim_owner, self.market)

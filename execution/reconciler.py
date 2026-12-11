@@ -56,8 +56,30 @@ class Reconciler:
         return base
 
     ignore: set = set()        # 주문 테스트 중인 종목: 잔고 대조·인수에서 제외
+    bot_net = None             # 종목 → 봇 주문으로 늘어난 수량 (12-11: 이걸 넘는 보유는 사용자가 토스에서 산 것)
+    on_change = None           # 봇 포지션 수량이 밖에서 바뀌었을 때 (서버측 비상 손절 수량 다시 맞춤)
     skip = None                # 같은 계좌의 다른 엔진(동전주 탭 실거래)이 표시한 종목을 주는 함수: 대조·인수에서 제외
     adopt_only = None          # 이 함수가 주는 종목만 인수 (동전주 탭 실거래: 자기 표시 종목만)
+
+    def _external_exit(self, sym: str, p, qty: int, now) -> None:
+        """봇이 내지 않은 매도로 줄어든 수량을 '토스에서 직접 매도'(MANUAL) 거래로 기록. 가격은 마지막 시세 (토스 체결가와 조금 다를 수 있음)."""
+        from core.models import ExitReason
+        px = float(getattr(p, "last_price", 0) or p.avg_price)
+        cost = 0.0
+        try:
+            cost = float(self.pf.est_exit_cost(px, qty, sym))
+        except Exception:  # noqa: BLE001
+            pass
+        cid = f"ext-{sym}-{int(now.timestamp())}"
+        self.pf.apply_exit_fill(cid, sym, qty, px, cost, 0.0, ExitReason.MANUAL, now)
+        t = self.pf.finalize_exit(cid, now)
+        if t is not None and self.db is not None:
+            try:
+                self.db.insert_trade(t)
+            except Exception:  # noqa: BLE001
+                log.debug("외부 매도 기록 실패", exc_info=True)
+        self._log("info", f"{self.name_of(sym)} {qty}주가 봇 주문 없이 줄었습니다 (토스에서 직접 매도 또는 비상 손절) "
+                          f"→ 거래 기록에 남김 · 기준가 {px:,.0f}")
 
     async def run(self) -> dict:
         now = self.clock.now()
@@ -91,18 +113,28 @@ class Reconciler:
             if sym in busy:
                 continue
             bq = self.pf.bot_qty_from_broker(sym, broker_qty.get(sym, 0))
-            if bq != p.qty:
-                issues.append(f"{self.name_of(sym)} 내부 {p.qty}주 / 브로커 {bq}주")
-                if bq <= 0:
-                    # 브로커에 없음 → 포지션 제거 (외부 청산 또는 조건주문 체결)
-                    self.pf.positions.pop(sym, None)
-                else:
-                    p.qty = bq
-        # 3) 브로커에는 있는데 봇 장부에 없는 '봇 몫' 수량 (재시작 직후 등) → 인수
+            if bq > p.qty:
+                # 12-11: 봇이 들고 있는 종목을 사용자가 토스에서 더 샀다 → 늘어난 수량은 사용자 주식 (봇이 팔지 않음)
+                extra = bq - p.qty
+                self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + extra
+                self._log("info", f"{self.name_of(sym)} 토스에서 직접 산 {extra}주는 사용자 주식으로 봅니다 (봇이 팔지 않음)")
+            elif bq < p.qty:
+                # 토스에서 직접 팔았거나 서버측 비상 손절이 체결됨 → 판 만큼 거래 기록으로 남김 (예전엔 기록 없이 지워 손익이 어긋남)
+                self._external_exit(sym, p, p.qty - bq, now)
+                if self.on_change:
+                    self.on_change(sym)
+        # 3) 브로커에는 있는데 봇 장부에 없는 '봇 몫' 수량 (재시작 직후 등) → 봇 주문으로 설명되는 만큼만 인수
         for sym, q in broker_qty.items():
             if sym in self.pf.positions or sym in busy or (only is not None and sym not in only):
                 continue
             bq = self.pf.bot_qty_from_broker(sym, q)
+            if bq > 0 and self.bot_net is not None:
+                # 12-11: 장중에 토스에서 직접 산 066910 583주를 봇 몫으로 인수해 4분 뒤 팔았다
+                mine = min(bq, max(0, int(self.bot_net(sym))))
+                if mine < bq:
+                    self.pf.baseline[sym] = self.pf.baseline.get(sym, 0) + (bq - mine)
+                    self._log("info", f"{self.name_of(sym)} 토스에서 직접 산 {bq - mine}주는 사용자 주식으로 봅니다 (봇이 팔지 않음)")
+                bq = mine
             if bq > 0:
                 issues.append(f"{self.name_of(sym)} 미등록 보유 {bq}주 → 관리 대상으로 인수")
                 avg = broker_avg.get(sym, 0.0)
