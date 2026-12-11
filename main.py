@@ -369,6 +369,20 @@ async def check_public_ip(allowed: str) -> str:
     return ""
 
 
+def toss_accepts(client) -> bool:
+    """토스가 지금 이 PC 의 접속을 실제로 받아들이는지 (토큰 발급 성공 · IP 차단 아님).
+    12-11: 저장한 허용 IP 와 공인 IP 조회값이 달라 '허용 IP 불일치'로 신규 진입을 멈췄지만, 토스는 토큰 발급·매도 체결을
+    정상 처리하고 있었다 (토스에 IP 를 여러 개 등록했거나 IP 조회 서비스가 다른 값을 돌려준 경우) → 1시간 넘게 진입 보류.
+    토스가 받아들이면 로컬 비교 결과보다 그쪽을 믿는다."""
+    if client is None:
+        return False
+    try:
+        return bool(getattr(client, "_token", "")) and not getattr(client, "ip_blocked", False) \
+            and float(client.token_expires_in()) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
 MODE_KO = {"demo": "데모", "paper": "페이퍼", "live": "실거래"}
 
 
@@ -1613,6 +1627,13 @@ class Runner:
             await e.start()
             if ip_note:
                 e.status_msg = ip_note
+        if ip_note and toss_accepts(shared):
+            for e in self.engines.values():
+                if e.risk.auto_hold == "허용 IP 불일치":
+                    e.risk.auto_hold = ""
+                    e.status_msg = ""
+            logging.getLogger("main").warning("공인 IP 조회값은 저장한 허용 IP 와 다르지만 토스가 이 PC 접속을 받아들여 "
+                                              "신규 진입을 그대로 허용합니다")
         self._engines_up = True
         # 페이퍼는 항상 켠다: 실거래로 도는 시장마다 옆에 가상 매매 엔진 (알고리즘 개선용 기록). 꺼지면 5분마다 다시 켠다
         await self._ensure_paper()
@@ -2066,7 +2087,7 @@ class Runner:
         for s in [self.settings, *self.settings_by_market.values()]:
             if hasattr(s.secrets, "allowed_ip"):
                 s.secrets.allowed_ip = ip
-        match = (not ip) or (now is None) or now == ip
+        match = (not ip) or (now is None) or now == ip or toss_accepts(getattr(self, "_shared", None))
         note = "" if match else ("지금 공인 IP가 저장한 허용 IP와 다릅니다. 토스 WTS > 설정 > Open API > 허용 IP 를 바꾸거나 "
                                  "등록한 네트워크에서 실행하세요. 신규 진입을 멈췄습니다.")
         for e in (getattr(self, "engines", {}) or {}).values():
