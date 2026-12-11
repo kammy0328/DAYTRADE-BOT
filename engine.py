@@ -37,6 +37,7 @@ from notify.telegram import Notifier
 from storage.logger_db import LoggerDB, build_report, format_report
 from strategy.momentum_breakout import make_strategy
 
+TF_SEC = {"3m": 180, "5m": 300, "15m": 900, "30m": 1800, "60m": 3600, "1d": 86400}   # 차트 봉 단위 (12-11 요청)
 log = logging.getLogger("engine")
 
 
@@ -2621,8 +2622,40 @@ class Engine:
         px = (t or {}).get("price") or self.last_price(sym)
         if cons and cons.get("target_avg") and px:
             cons = {**cons, "upside": cons["target_avg"] / px - 1}
+        led = getattr(self, "ledger", None)
+        if led is not None and time.time() - float(getattr(led, "at", 0) or 0) > 120 and getattr(self, "ledger_kick", None):
+            self.ledger_kick()                       # 방금 토스에서 사고판 것도 곧 보이게
+        fills = self.toss_fills(sym, all_bot=True)
         return {"ok": True, "symbol": sym, "name": name, "market": self.market, "tech": t,
-                "cons": cons if cons and (cons.get("day") == today or not running) else None, "pending": running}
+                "cons": cons if cons and (cons.get("day") == today or not running) else None, "pending": running,
+                "fills": list(reversed(fills[-15:]))}
+
+    def toss_fills(self, sym: str, all_bot: bool = False, limit: int = 200) -> list[dict]:
+        """토스 주문 내역(설정의 '이번 달 토스 기준'이 10분마다 받음)에서 이 종목 체결. mine=True 는 사용자가 직접 한 것.
+        봇 체결은 오늘 것은 장부에 있으니 all_bot 일 때 지난 날 것만."""
+        led = getattr(self, "ledger", None)
+        if led is None or self.mode != "live":
+            return []
+        try:
+            bot, lane = self.bot_oids()
+        except Exception:  # noqa: BLE001
+            bot, lane = set(), set()
+        day = self.day.isoformat()
+        out = []
+        for f in (led.st.get("orders") or {}).values():
+            if f.get("sym") != sym:
+                continue
+            try:
+                t = datetime.fromisoformat(str(f["at"]).replace("Z", "+00:00"))
+            except (TypeError, ValueError, KeyError):
+                continue
+            mine = f["id"] not in bot and f["id"] not in lane
+            if not mine and not (all_bot and t.astimezone(self.tz).date().isoformat() < day):
+                continue
+            out.append({"ts": int(t.timestamp()), "side": f["side"], "qty": f["qty"], "px": f["px"], "mine": mine,
+                        "lane": f["id"] in lane, "at": t.astimezone(self.tz).strftime("%m-%d %H:%M")})
+        out.sort(key=lambda x: x["ts"])
+        return out[-limit:]
 
     def note_oid(self, oid, kind: str) -> None:
         """토스 기준 손익을 나눌 때 쓰는 주문번호 기록: kind='lane' (중기 추세·밤사이) / 'bot' (주문 테스트)."""
@@ -2873,7 +2906,15 @@ class Engine:
             self._kill_handled = False
             self.log("info", "킬 스위치 해제 (데모/페이퍼)")
         elif cmd == "select":
-            self.selected = str(arg) if arg else None
+            a = arg if isinstance(arg, dict) else {"symbol": arg}
+            self.selected = str(a.get("symbol") or "") or None
+            tf = str(a.get("tf") or "1m")
+            if self.selected and tf != "1m" and tf in TF_SEC:
+                try:
+                    return {"ok": True, "chart": await asyncio.wait_for(self.chart_tf(self.selected, tf), 15.0)}
+                except Exception as e:  # noqa: BLE001
+                    log.debug("봉 조회 실패 %s %s %r", self.selected, tf, e)
+                    return {"ok": False, "msg": "차트를 불러오지 못했습니다"}
             if self.selected:
                 ch = self.chart(self.selected)
                 if not ch["bars"]:
@@ -3066,8 +3107,10 @@ class Engine:
         self.log("info", f"페이퍼 운용 금액을 {fmt_money(self.market, amount)}(으)로 바꿨습니다 (실거래 금액은 그대로)")
         return {"ok": True}
 
-    def chart(self, sym: str) -> dict:
-        """차트 데이터 + 오늘 이 종목의 매수·매도 체결 위치와 거래 기록."""
+    def chart(self, sym: str, all_fills: bool = False) -> dict:
+        """차트 데이터 + 이 종목의 매수·매도 체결 위치와 거래 기록.
+        봇 체결은 오늘 장부에서, 사용자가 토스에서 직접 한 체결(12-11 요청)은 토스 주문 내역에서.
+        all_fills: 다른 봉(여러 날)일 때 지난 날 봇 체결도 토스 주문 내역에서 함께."""
         p = self.candles.chart_payload(sym)
         day = self.day.isoformat()
         p["fills"] = []
@@ -3078,6 +3121,7 @@ class Engine:
                 continue
             p["fills"].append({"ts": ts, "side": f["side"], "purpose": f["purpose"], "reason": f["exit_reason"],
                                "qty": f["filled_qty"], "px": f["avg_fill_price"]})
+        p["fills"] += self.toss_fills(sym, all_bot=all_fills)
         p["trades"] = [t for t in self.db.trades_for_day(day) if t["symbol"] == sym]
         p["name"], p["en"] = self.scanner.name(sym), self.scanner.en_name(sym)
         try:                                            # 차트 가격표 옆 '1틱' 표시용 (호가 단위)
@@ -3092,6 +3136,75 @@ class Engine:
         except Exception:  # noqa: BLE001
             p["tick"] = None
         return p
+
+    async def chart_tf(self, sym: str, tf: str) -> dict:
+        """1분봉 말고 다른 봉 (3·5·15·30·60분, 일봉). 분봉은 토스 1분봉을 여러 쪽 받아 묶는다 (최대 2,000개, 1분 캐시)."""
+        sec = TF_SEC[tf]
+        off = self._utc_off()
+        bars: list[dict] = []
+        if tf == "1d":
+            rows = await self.md.get_daily_candles(sym, 200)
+            for r in rows:
+                d = r["t"]
+                bars.append({"t": int(d.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()),
+                             "o": r["o"], "h": r["h"], "l": r["l"], "c": r["c"], "v": r.get("v", 0), "closed": True})
+        else:
+            rows = await self._minutes(sym, min(2000, sec // 60 * 150))
+            cur = None
+            day_cv = day_ca = 0.0
+            last_day = None
+            for r in rows:
+                t = int(r["t"].timestamp())
+                b0 = (t + off) // sec * sec - off
+                dkey = (t + off) // 86400
+                if dkey != last_day:
+                    day_cv = day_ca = 0.0
+                    last_day = dkey
+                day_cv += r["v"]
+                day_ca += r["v"] * r["c"]
+                vw = day_ca / day_cv if day_cv else r["c"]
+                if cur is None or cur["t"] != b0:
+                    cur = {"t": b0, "o": r["o"], "h": r["h"], "l": r["l"], "c": r["c"], "v": r["v"], "closed": True, "vw": vw}
+                    bars.append(cur)
+                else:
+                    cur["h"], cur["l"] = max(cur["h"], r["h"]), min(cur["l"], r["l"])
+                    cur["c"], cur["v"], cur["vw"] = r["c"], cur["v"] + r["v"], vw
+        lp = self.last_price(sym)
+        if bars and lp:                                    # 실시간 시세가 있으면 마지막 봉에 반영
+            b = bars[-1]
+            b["c"], b["h"], b["l"] = lp, max(b["h"], lp), min(b["l"], lp)
+        p = self.chart(sym, all_fills=True)
+        p.update(bars=bars, tf=tf, history=False, vwap=(bars[-1].get("vw") if bars else None))
+        return p
+
+    async def _minutes(self, sym: str, n: int) -> list[dict]:
+        """토스 1분봉 n개 (오래된 → 최근). 같은 종목은 60초 동안 다시 받지 않는다."""
+        cache = self.__dict__.setdefault("_min_cache", {})
+        hit = cache.get(sym)
+        if hit and time.monotonic() - hit[0] < 60 and len(hit[1]) >= n:
+            return hit[1][-n:]
+        out: list[dict] = []
+        before = None
+        while len(out) < n:
+            rows = await self.md.get_candles_1m(sym, 200, before=before)
+            rows = [r for r in rows if not out or r["t"] < out[0]["t"]]
+            if not rows:
+                break
+            out = rows + out
+            before = rows[0]["t"]
+            if len(rows) < 150:                            # 더 이전 자료가 없음
+                break
+        cache[sym] = (time.monotonic(), out)
+        if len(cache) > 30:
+            cache.pop(next(iter(cache)))
+        return out[-n:]
+
+    def _utc_off(self) -> int:
+        try:
+            now = datetime.now(self.tz)
+            return int(now.utcoffset().total_seconds()) if now.utcoffset() else 32400
+        except Exception:  # noqa: BLE001
+            return 32400
 
     async def _chart_history(self, sym: str) -> dict | None:
         """장 마감 뒤 등 실시간 봉이 없을 때: 토스에서 그날 1분봉을 받아 차트만 그린다 (매매에는 안 씀)."""

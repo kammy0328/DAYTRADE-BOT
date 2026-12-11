@@ -106,6 +106,7 @@ class MyStocks:
             pct = last / h.avg_price - 1
             below = bool(stop and last <= stop)
             run_chg, run_low = self._run(sym, last)
+            fl = self._my_fills(sym)
             up = None if below else self._up_kind(pct, run_chg, tp, kp)
             a_stop, a_up = self._ask(sym, "stop"), (self._ask(sym, up) if up else {})
             rows.append({"symbol": sym, "name": h.name or self.e.scanner.name(sym), "qty": q,
@@ -116,10 +117,19 @@ class MyStocks:
                          "asked": a_stop.get("state") == "asked" and time.time() - float(a_stop.get("at", 0)) < ASK_TTL_S,
                          "held_today": a_stop.get("state") == "hold",
                          "up_asked": a_up.get("state") == "asked", "up_held": a_up.get("state") == "hold",
-                         "net_if_sold": (last - h.avg_price) * q - self._exit_cost(sym, last, q)})
+                         "net_if_sold": (last - h.avg_price) * q - self._exit_cost(sym, last, q),
+                         "last_buy": next((f["at"] for f in reversed(fl) if f["side"] == "BUY"), None),
+                         "last_sell": next((f["at"] for f in reversed(fl) if f["side"] == "SELL"), None)})
         rows.sort(key=lambda r: r["pct"])
         self.rows = rows
         return rows
+
+    def _my_fills(self, sym: str) -> list[dict]:
+        """토스에서 직접 사고판 체결 (토스 주문 내역, 오래된 → 최근). 없으면 빈 목록."""
+        try:
+            return [f for f in self.e.toss_fills(sym) if f.get("mine")]
+        except Exception:  # noqa: BLE001
+            return []
 
     def _exit_cost(self, sym: str, px: float, q: int) -> float:
         try:

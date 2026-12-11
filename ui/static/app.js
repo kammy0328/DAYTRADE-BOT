@@ -672,6 +672,22 @@
                                      lastValueVisible: false, crosshairMarkerVisible: false });
   }
   const OFF = () => (S.snap && S.snap.utc_offset != null ? S.snap.utc_offset : 9 * 3600);  // 차트는 시장 현지 시각
+  // 봉 단위 (12-11 요청): 1분은 실시간 그대로, 나머지는 토스 1분봉을 묶거나 일봉
+  const TF = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "60m": 3600, "1d": 86400 };
+  const TF_KO = { "1m": "1분봉", "3m": "3분봉", "5m": "5분봉", "15m": "15분봉", "30m": "30분봉", "60m": "60분봉", "1d": "일봉" };
+  try { S.tf = localStorage.getItem("ui.tf") || "1m"; } catch (e) { S.tf = "1m"; }
+  if (!TF[S.tf]) S.tf = "1m";
+  // 실시간 1분봉 소식을 고른 봉 단위에 합친다 (1분이 아닐 때)
+  function mergeMinute(p) {
+    if (!S.candle || !S.lastBar || !p.bars?.length || S.tf === "1d") return;
+    const m = p.bars[p.bars.length - 1], sec = TF[S.tf], off = OFF();
+    const t = Math.floor((m.t + off) / sec) * sec;               // 화면 시각 (현지)
+    const b = S.lastBar;
+    if (t > b.time) S.lastBar = { time: t, open: m.o, high: m.h, low: m.l, close: m.c };
+    else if (t === b.time) { b.high = Math.max(b.high, m.h); b.low = Math.min(b.low, m.l); b.close = m.c; }
+    else return;
+    S.candle.update(S.lastBar);
+  }
   // 현재가 옆: 1틱(호가 단위)이 얼마인지 · 지금 1분봉이 닫히기까지 남은 시간 (12-09 요청)
   function chartTag() {
     const el = $("#chTag");
@@ -683,16 +699,49 @@
     const live = b.time - OFF() >= Math.floor(now / 60) * 60 - 60;      // 지금 만들어지는 봉이면 남은 시간
     const parts = [];
     if (S.tick) parts.push(`1틱 ${S.tickText || money(S.tick)}${b.close ? ` (${(S.tick / b.close * 100).toFixed(2)}%)` : ""}`);
-    if (live) { const left = 60 - Math.floor(now % 60); parts.push(`봉 마감 0:${String(left % 60).padStart(2, "0")}`); }
-    if (y == null || !parts.length) { el.hidden = true; return; }
     let w = 56;
     try { w = S.chart.priceScale("right").width(); } catch (e) { /* 이전 버전 */ }
+    // 봉 마감까지 남은 시간: 현재가 가격표 바로 옆 같은 높이 (12-11 요청), 고른 봉 단위 기준
+    const lf = $("#chLeft");
+    const sec = TF[S.tf] || 60;
+    const off = OFF();
+    const cur = Math.floor((now + off) / sec) * sec - off;          // 지금 만들어지는 봉의 시작 (UTC)
+    const liveTf = sec < 86400 && b.time - off >= cur - sec && S.mktOpen !== false;
+    if (lf) {
+      if (liveTf && y != null) {
+        const left = Math.max(0, Math.ceil(cur + sec - now));
+        const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), s2 = left % 60;
+        lf.textContent = h ? `${h}:${String(m).padStart(2, "0")}:${String(s2).padStart(2, "0")}` : `${m}:${String(s2).padStart(2, "0")}`;
+        lf.title = "이 봉이 닫히기까지";
+        lf.style.right = `${w + 2}px`;
+        lf.style.top = `${Math.round(y) - 9}px`;
+        lf.hidden = false;
+      } else lf.hidden = true;
+    }
+    if (y == null || !parts.length) { el.hidden = true; return; }
     el.textContent = parts.join(" · ");
     el.style.right = `${w + 4}px`;
-    el.style.top = `${Math.round(y) - 22}px`;               // 현재가 선 바로 위 (가격표와 겹치지 않게)
+    el.style.top = `${Math.round(y) - 30}px`;               // 현재가 선 위 (봉 마감 표시와 겹치지 않게)
     el.hidden = false;
   }
   setInterval(chartTag, 1000);
+  // 봉 단위 고르기 (기억해 둠)
+  (function initTf() {
+    const seg = $("#tfSeg");
+    if (!seg) return;
+    const mark = () => seg.querySelectorAll("button").forEach((x) => { x.classList.toggle("on", x.dataset.tf === S.tf); x.setAttribute("aria-pressed", String(x.dataset.tf === S.tf)); });
+    mark();
+    seg.addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-tf]");
+      if (!b || b.dataset.tf === S.tf) return;
+      S.tf = b.dataset.tf;
+      try { localStorage.setItem("ui.tf", S.tf); } catch (e) { /* 저장 못 해도 됨 */ }
+      mark();
+      if (S.selected) select(S.selected, true);
+    });
+    // 1분이 아닌 봉은 1분마다 다시 받아 맞춘다 (실시간 소식이 없는 종목도 갱신)
+    setInterval(() => { if (S.selected && S.tf !== "1m" && !document.hidden) api("select", { symbol: S.selected, tf: S.tf }).then((r) => { if (r?.chart && r.chart.symbol === S.selected && S.tf !== "1m") setChart(r.chart); }); }, 60000);
+  })();
   function setChart(p) {
     if (!S.candle || !p || p.symbol !== S.selected) return;
     const note = $("#chartNote");
@@ -711,13 +760,13 @@
     }
     const bars = p.bars.map((b) => ({ time: b.t + OFF(), open: b.o, high: b.h, low: b.l, close: b.c }));
     S.candle.setData(bars);
-    S.vwap.setData(p.bars.map((b) => ({ time: b.t + OFF(), value: b.vw })));
+    S.vwap.setData(S.tf === "1d" ? [] : p.bars.filter((b) => b.vw != null).map((b) => ({ time: b.t + OFF(), value: b.vw })));
     S.lastBar = bars.length ? { ...bars[bars.length - 1] } : null;
     S.tick = p.tick || null; S.tickText = p.tick_text || null;
     setMarks(p, bars);
     chartTag();
-    if (S.fitFor !== p.symbol) {
-      S.fitFor = p.symbol;
+    if (S.fitFor !== p.symbol + S.tf) {
+      S.fitFor = p.symbol + S.tf;
       const ts = S.chart.timeScale();
       ts.applyOptions({ barSpacing: bars.length < 60 ? 12 : 7 });
       ts.scrollToRealTime();
@@ -729,12 +778,14 @@
     if (!S.candle.setMarkers) return;
     const times = new Set(bars.map((b) => b.time));
     const marks = (p.fills || []).map((f) => {
-      let t = Math.floor(f.ts / 60) * 60 + OFF();
+      const sec = TF[S.tf] || 60;
+      let t = Math.floor((f.ts + OFF()) / sec) * sec;
       if (!times.has(t)) { const near = bars.filter((b) => b.time <= t).pop(); if (!near) return null; t = near.time; }
       const buy = f.side === "BUY";
+      const who = f.mine ? "내 " : f.lane ? "추세 " : "";              // 토스에서 직접 한 매매는 '내 매수/내 매도'
       return { time: t, position: buy ? "belowBar" : "aboveBar", shape: buy ? "arrowUp" : "arrowDown",
-               color: buy ? "#ff5c5c" : "#4f8cff",
-               text: `${buy ? "매수" : "매도"} ${won(f.px)}${!buy && f.reason ? " · " + (REASON[f.reason] || f.reason) : ""}` };
+               color: f.mine ? (buy ? "#ffb86b" : "#8fb3ff") : buy ? "#ff5c5c" : "#4f8cff",
+               text: `${who}${buy ? "매수" : "매도"} ${won(f.px)}${f.mine && f.qty ? ` ${Math.round(f.qty).toLocaleString()}주` : ""}${!buy && f.reason ? " · " + (REASON[f.reason] || f.reason) : ""}` };
     }).filter(Boolean).sort((a, b) => a.time - b.time);
     S.candle.setMarkers(marks);
     const tr = p.trades || [];
@@ -760,11 +811,13 @@
     const w = (S.snap?.watch || []).find((x) => x.symbol === sym)
       || (S.snap?.positions || []).find((x) => x.symbol === sym)
       || (S.snap?.my?.rows || []).find((x) => x.symbol === sym);
-    $("#chartTitle").textContent = `${w ? w.name : sym}${w && w.en ? " · " + w.en : ""} · 1분봉`;
+    $("#chartTitle").textContent = `${w ? w.name : sym}${w && w.en ? " · " + w.en : ""} · ${TF_KO[S.tf]}`;
     if (S.fitFor !== sym && !reduceMotion()) { const ch = $("#chart"); ch.classList.add("swap"); void ch.offsetWidth; }
-    const res = await api("select", sym);
+    const tf = S.tf;
+    const res = await api("select", tf === "1m" ? sym : { symbol: sym, tf });
     requestAnimationFrame(() => $("#chart").classList.remove("swap"));
-    if (res.chart) setChart(res.chart);
+    if (res.ok === false && res.msg) toast(res.msg, true);
+    if (res.chart && tf === S.tf) setChart(res.chart);
   }
 
   // ------------------------------------------------------------ 포지션
@@ -862,7 +915,8 @@
       const day = (r.day_chg == null ? "" : ` · 오늘 <span class="${cls(r.day_chg)}">${pct(r.day_chg, 1)}</span>`) +
         (r.run_chg != null && Math.abs(r.run_chg) >= 0.005 ? ` · 30분 <span class="${cls(r.run_chg)}">${pct(r.run_chg, 1)}</span>` : "");
       const open = S.myOpen === r.symbol;
-      return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}${open ? " open" : ""}"><div class="my-nm" data-open="${sym}" role="button" tabindex="0" title="차트와 분석 보기"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small></div>
+      const when = [r.last_buy ? `매수 ${r.last_buy}` : "", r.last_sell ? `매도 ${r.last_sell}` : ""].filter(Boolean).join(" · ");
+      return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}${open ? " open" : ""}"><div class="my-nm" data-open="${sym}" role="button" tabindex="0" title="차트와 분석 보기"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small>${when ? `<small class="my-when">최근 ${when}</small>` : ""}</div>
         <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}${open ? insightHtml(r) : ""}</div>`;
     }).join("") || `<p class="muted my-none">지금 직접 산 주식이 없습니다</p>`;
   }
@@ -886,6 +940,11 @@
       h += `<p class="kv"><span>범위</span>${fnum(t.lo)} ~ ${fnum(t.hi)}${t.atr_pct ? ` · 하루 변동 약 ${(t.atr_pct * 100).toFixed(1)}%` : ""}${t.vol_ratio ? ` · 거래량 20일 평균의 ${t.vol_ratio.toFixed(1)}배` : ""}</p>`;
       if (rets) h += `<p class="kv"><span>수익률</span>${rets}</p>`;
     } else h += `<p class="muted">일봉을 받지 못했습니다</p>`;
+    if (d.fills?.length) {                        // 토스에서 사고판 기록 (최근 것부터)
+      h += `<h4>매매 기록</h4><ul class="my-fills">${d.fills.slice(0, 10).map((f) => `<li><span>${escapeHtml(f.at)}</span>` +
+        `<b class="${f.side === "BUY" ? "up" : "down"}">${f.mine ? "" : f.lane ? "추세 " : "봇 "}${f.side === "BUY" ? "매수" : "매도"}</b>` +
+        `<span>${Math.round(f.qty).toLocaleString()}주 · ${won(f.px)}</span></li>`).join("")}</ul>`;
+    } else h += `<h4>매매 기록</h4><p class="muted">토스 주문 내역을 아직 받지 못했습니다 (켜고 몇 분 뒤 보입니다)</p>`;
     h += `<h4>증권사 전망</h4>`;
     if (c && !c.error) {
       const up = c.upside != null ? ` <span class="${cls(c.upside)}">(지금보다 ${pct(c.upside, 1)})</span>` : "";
@@ -917,7 +976,7 @@
     if (S.myOpen) { select(sym); loadInsight(sym); }
   }
   // 감시 목록에 없는 내 주식 차트는 실시간 봉이 안 와서 30초마다 다시 받는다
-  setInterval(() => { if (S.myOpen && S.selected === S.myOpen && !document.hidden) api("select", S.myOpen).then((r) => { if (r?.chart && S.selected === S.myOpen) setChart(r.chart); }); }, 30000);
+  setInterval(() => { if (S.myOpen && S.selected === S.myOpen && S.tf === "1m" && !document.hidden) api("select", S.myOpen).then((r) => { if (r?.chart && S.selected === S.myOpen && S.tf === "1m") setChart(r.chart); }); }, 30000);
   document.addEventListener("keydown", (ev) => {
     const n = ev.target.closest?.("#myList [data-open]");
     if (n && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openMy(n.dataset.open); }
@@ -3422,7 +3481,7 @@
         case "state": applyState(m.data); break;
         case "ticks": onTicks(m.data); break;
         case "log": addLog(m.data); break;
-        case "chart": setChart(m.data); break;
+        case "chart": if (S.tf === "1m") setChart(m.data); else if (m.data?.symbol === S.selected) mergeMinute(m.data); break;
         case "fill":
           if (m.data.purpose === "EXIT") {
             const pos = (S.snap?.positions || []).find((p) => p.symbol === m.data.symbol);

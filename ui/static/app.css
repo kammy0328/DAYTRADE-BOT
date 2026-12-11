@@ -1643,3 +1643,11 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 
 /* 설정 > 토스 허용 IP */
 .ip-now { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+
+/* 차트 봉 단위 · 봉 마감 (가격표 옆) */
+.tf-seg { margin-left: auto; }
+.ch-left { padding: 0 5px; background: rgba(255, 255, 255, .9); color: #111; border: 0; font-weight: 600; }
+.my-when { color: var(--ink-3) !important; }
+.my-fills { list-style: none; padding: 0 !important; margin: 2px 0 !important; }
+.my-fills li { display: grid; grid-template-columns: 82px 56px 1fr; gap: 8px; font-variant-numeric: tabular-nums; }
+.my-fills .up { color: var(--up); } .my-fills .down { color: var(--down); }

@@ -653,8 +653,26 @@ class Runner:
             e.toss_month = {**mv, "month": month, "at": v["at"], "error": led.error}
         return {"ok": not led.error, **v}
 
+    def _ledger_attach(self) -> None:
+        """저장된 토스 주문 내역을 엔진에 붙인다 (차트의 내 매수·매도 표시, 내 주식 매매 기록용)."""
+        from execution.toss_ledger import TossLedger
+        led = self.__dict__.get("_ledger") or TossLedger(DATA_DIR)
+        self._ledger = led
+
+        def kick(self=self):
+            if time.monotonic() - getattr(self, "_ledger_kick_at", -1e9) < 120:
+                return
+            self._ledger_kick_at = time.monotonic()
+            asyncio.ensure_future(self.ledger_refresh())
+        for e in (getattr(self, "engines", {}) or {}).values():
+            e.ledger, e.ledger_kick = led, kick
+
     async def _ledger_loop(self) -> None:
         """토스 기준 이번 달 손익: 시작 3분 뒤 전체 기간, 그다음 10분마다 최근 5일만."""
+        try:
+            self._ledger_attach()
+        except Exception:  # noqa: BLE001
+            logging.getLogger("main").debug("토스 주문 내역 붙이기 실패", exc_info=True)
         await asyncio.sleep(180)
         full = True
         while True:
