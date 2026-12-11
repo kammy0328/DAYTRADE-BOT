@@ -1685,6 +1685,8 @@ class Runner:
         api = getattr(self, "_winapi", None)
         if api is None or api._win is None:
             return {"windowed": False}
+        if action == "tray":
+            return {"windowed": True, "max": api._max, **self.to_tray()}
         try:
             if action == "minimize":
                 api.minimize()
@@ -1699,6 +1701,65 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             return {"windowed": True, "max": api._max, "error": repr(e)}
         return {"windowed": True, "max": api._max}
+
+    # ------------------------------------------------------------------ 트레이 (알림 영역)
+    def _tray_status(self) -> str:
+        eng = getattr(self, "engines", {}) or {}
+        if not eng:
+            return "시작 중"
+        mode = MODE_KO.get(self.settings.mode, self.settings.mode)
+        run = any(not e.risk.manual_pause for e in eng.values())
+        n = sum(len(e.pf.positions) for e in eng.values())
+        return f"{mode} {'자동 매매 중' if run else '정지됨'} · 보유 {n}종목"
+
+    def to_tray(self) -> dict:
+        """창을 숨기고 트레이 아이콘만 남긴다 (매매는 계속)."""
+        from core.tray import Tray
+        win = getattr(self, "_win", None)
+        if win is None:
+            return {"ok": False, "msg": "전용 창에서만 쓸 수 있습니다"}
+        if not Tray.available():
+            return {"ok": False, "msg": "트레이 기능을 쓸 수 없는 실행입니다 (설치판에서 동작)"}
+        tr = self.__dict__.get("_tray")
+        if tr is None:
+            from ui.server import static_dir
+            tr = self._tray = Tray(getattr(self, "_win_title", "") or "단타봇", static_dir() / "icon.png", self.from_tray, self._tray_quit,
+                                   status=self._tray_status)
+        if not tr.show():
+            return {"ok": False, "msg": tr.error}
+        try:
+            win.hide()
+        except Exception as e:  # noqa: BLE001
+            tr.hide()
+            return {"ok": False, "msg": f"창을 숨기지 못했습니다 ({type(e).__name__})"}
+        self._in_tray = True
+        logging.getLogger("main").info("창을 트레이로 숨겼습니다 (매매는 계속)")
+        return {"ok": True, "msg": "트레이로 숨겼습니다. 알림 영역의 단타봇 아이콘을 두 번 누르면 다시 열립니다"}
+
+    def from_tray(self) -> None:
+        win = getattr(self, "_win", None)
+        self._in_tray = False
+        if win is not None:
+            try:
+                win.show()
+                win.restore()
+            except Exception:  # noqa: BLE001
+                pass
+        tr = self.__dict__.get("_tray")
+        if tr is not None:
+            tr.hide()
+
+    def _tray_quit(self) -> None:
+        """트레이 '종료': 창을 보이고 평소 닫기처럼 (매매 중이면 확인창)."""
+        self.from_tray()
+        win = getattr(self, "_win", None)
+        if win is None:
+            self.request_stop()
+            return
+        if not getattr(self, "_allow_close", False) and self._busy_for_close():
+            win.evaluate_js("window.__askClose && window.__askClose()")
+        else:
+            win.destroy()
 
     def _close_for_update(self) -> None:
         self._allow_close = True
@@ -2263,7 +2324,11 @@ class Runner:
             win.events.closing += self._on_closing      # 매매 중이면 바로 닫지 않고 확인창
             win.events.closed += self.request_stop
             self._win = win
+            self._win_title = title
             webview.start(private_mode=False)
+            tr = self.__dict__.get("_tray")
+            if tr is not None:
+                tr.hide()
             self.request_stop()
         self.stopped.wait(15)
 

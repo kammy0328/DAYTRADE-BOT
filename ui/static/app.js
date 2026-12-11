@@ -1338,6 +1338,7 @@
     const setMax = (m) => { $("#wMax").title = m ? "이전 크기" : "최대화"; document.body.classList.toggle("winmax", !!m); };
     setMax(w.max);
     $("#wMin").addEventListener("click", () => win("minimize"));
+    $("#wTray").addEventListener("click", async () => { const r = await win("tray"); if (r.ok === false) toast(r.msg, true); });
     $("#wMax").addEventListener("click", async () => setMax((await win("toggle")).max));
     $("#wClose").addEventListener("click", async () => { const r = await win("close"); if (r.ask && window.__askClose) window.__askClose(); });
     // 위쪽 막대 끌기 = Windows 기본 창 이동 (스냅·최대화 해제 포함). 버튼·입력칸 위에서는 끌지 않는다
@@ -2026,6 +2027,11 @@
     if (!$("#quitDialog").open) $("#quitDialog").showModal();
   };
   $("#quitCancel").addEventListener("click", () => $("#quitDialog").close());
+  $("#quitTray").addEventListener("click", async () => {
+    $("#quitDialog").close();
+    const r = await win("tray");
+    if (r.ok === false) toast(r.msg, true);
+  });
   $("#quitKeep").addEventListener("click", () => win("close_keep"));
   $("#quitFlat").addEventListener("click", () => {
     $("#quitFlat").disabled = true; $("#quitNote").textContent = "포지션을 시장가로 정리하는 중… 끝나면 닫힙니다.";

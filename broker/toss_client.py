@@ -211,6 +211,8 @@ class TossClient(MarketDataClient, TradingClient):
                     raise
                 log.warning("계좌 확인 실패(%s): 페이퍼는 계속 진행", e.code)
         if self._ws_task is None:
+            if not self.conn.connected and not self.conn.down_since_mono:
+                self.conn.down_since_mono = time.monotonic()    # 처음 붙기 전부터 잰다 (계속 못 붙으면 1분 뒤 경고)
             self._ws_task = asyncio.create_task(self._ws_loop(), name="toss-ws")
 
     async def close(self) -> None:
@@ -545,7 +547,13 @@ class TossClient(MarketDataClient, TradingClient):
         if not self._token:
             return {"state": "connecting", "label": "토스 연결 중"}
         if not self.conn.connected:
-            return {"state": "ws", "label": "토스 로그인됨 · 실시간 연결 대기"}
+            # 12-11: 잠깐 다시 붙는 동안에도 빨간 '실시간 연결 대기'가 떠 끊긴 것처럼 보였다 → 1분 안은 회색 '다시 연결 중',
+            # 1분 넘게 끊겨 있을 때만 경고 (몇 분째인지 함께)
+            since = self.conn.down_since_mono or 0.0
+            down = time.monotonic() - since if since else 0.0
+            if down < 60:
+                return {"state": "reconn", "label": "토스 연결됨 · 실시간 시세 다시 연결 중"}
+            return {"state": "ws", "label": f"토스 로그인됨 · 실시간 시세 끊김 {int(down // 60)}분째"}
         return {"state": "ok", "label": "토스 연결됨"}
 
     async def get_commission_rate(self, market: str = "KR") -> float | None:
@@ -625,6 +633,8 @@ class TossClient(MarketDataClient, TradingClient):
             except aiohttp.WSServerHandshakeError as e:
                 self.conn.connected = False
                 self.conn.last_error = f"handshake {e.status}"
+                if not self.conn.down_since_mono:
+                    self.conn.down_since_mono = time.monotonic()
                 if e.status == 401:
                     await self._safe_refresh()
                 elif e.status == 403:

@@ -2,6 +2,8 @@ aiohttp>=3.9
 python-dotenv>=1.0
 cryptography>=42
 pywebview>=5.0
+pystray>=0.19; sys_platform == "win32"    # 알림 영역(트레이) 아이콘
+Pillow>=10; sys_platform == "win32"       # 트레이 아이콘 그림
 tzdata>=2024.1; sys_platform == "win32"   # Windows 에는 시간대 DB 가 없어서 필요
 # 개발/테스트
 pytest>=8

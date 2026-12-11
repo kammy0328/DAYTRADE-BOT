@@ -445,7 +445,7 @@ body.ready:not(.booted) .lower { animation: boot .7s .22s var(--ease) both; }
 /* ---------- 창 조절 (제목줄 없는 창) ---------- */
 [hidden] { display: none !important; }
 .winctl { position: fixed; top: 0; right: 0; z-index: 300; display: flex; height: 48px; }
-body.windowed .bar { padding-right: 148px; }
+body.windowed .bar { padding-right: 192px; }
 .lock-drag { position: absolute; top: 0; left: 0; right: 0; height: 48px; }
 .winctl[hidden] { display: none; }
 .winctl button { width: 44px; height: 48px; border: 0; background: transparent; color: var(--ink-2); cursor: pointer;
@@ -1350,7 +1350,7 @@ body { grid-template-rows: auto auto auto auto minmax(0, 1fr) minmax(180px, 25vh
 .bar { display: block; height: auto; padding: 0; }
 body.windowed .bar { padding-right: 0; }
 .bar-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 48px; padding: 0 16px; }
-body.windowed .bar-row { padding-right: 148px; }
+body.windowed .bar-row { padding-right: 192px; }
 .bar-row .bar-left, .bar-row .bar-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .bar-row .bar-left { gap: 12px; }
 .bar-sub { display: flex; align-items: center; justify-content: space-between; gap: 14px; height: 46px; padding: 0 16px;

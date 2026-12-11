@@ -48,7 +48,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --windowed --name DaytradeBot --icon assets\icon.ico `
             --add-data "ui\static;ui\static" --add-data ".env.example;." --add-data "build_info.json;." `
-            --collect-submodules webview --collect-submodules intel --collect-submodules backtest --collect-data tzdata `
+            --collect-submodules webview --collect-submodules pystray --hidden-import PIL.Image --collect-submodules intel --collect-submodules backtest --collect-data tzdata `
             --distpath dist --workpath build\out main.py
           Copy-Item README.md dist\DaytradeBot\README.md
           New-Item -ItemType Directory -Force dist\DaytradeBot\tools | Out-Null
@@ -61,7 +61,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --onefile --windowed --name DaytradeBot --icon assets\icon.ico `
             --add-data "ui\static;ui\static" --add-data ".env.example;." --add-data "build_info.json;." `
-            --collect-submodules webview --collect-submodules intel --collect-submodules backtest --collect-data tzdata `
+            --collect-submodules webview --collect-submodules pystray --hidden-import PIL.Image --collect-submodules intel --collect-submodules backtest --collect-data tzdata `
             --distpath dist1 --workpath build\out1 main.py
           Copy-Item dist1\DaytradeBot.exe DaytradeBot.exe
       - name: Installer
