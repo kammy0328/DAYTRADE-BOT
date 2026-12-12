@@ -340,10 +340,12 @@ def label(name: str | None) -> str:
 
 
 def spa_pvalue(mat: dict, keys: list[str], base_key: str = DEFAULT, B: int = 1000, block: int = 3,
-               seed: int = 7) -> float:
+               seed: int = 7, pick: str | None = None) -> float:
     """한센(2005) SPA 일관 p값: '후보 여럿 중 1등이 기본보다 낫다'가 후보를 많이 겨뤄서 생긴 운일 확률.
     날짜를 3일 덩어리로 다시 뽑아(정지 부트스트랩) 후보마다 기본 대비 평균을 표준화하고, 1등의 값이 '아무 후보도
-    기본보다 낫지 않은 세상'에서 얼마나 흔한지 센다. 많이 진 후보는 보정에서 빼 후보를 늘려도 과하게 엄해지지 않는다."""
+    기본보다 낫지 않은 세상'에서 얼마나 흔한지 센다. 많이 진 후보는 보정에서 빼 후보를 늘려도 과하게 엄해지지 않는다.
+    pick 을 주면 '그 후보' 의 값으로 잰다 (12-12: 고를 수 없는 다른 후보(새 날짜 확인 전 조합 탐색 등)의 높은 값 덕에
+    실제로 고른 후보가 통과하던 문제 — 06:17 '우연 확률 22% → 기본 유지' 가 07:44 탐색 후보 추가 뒤 '7% → 교체' 로 뒤집힘)."""
     base = mat.get(base_key, {})
     n = len(keys)
     if n < 5 or any(d not in base for d in keys):
@@ -372,7 +374,11 @@ def spa_pvalue(mat: dict, keys: list[str], base_key: str = DEFAULT, B: int = 100
         om = max(1e-12, math.sqrt(sum((m - avg) ** 2 for m in bm) / B * n))
         stats.append((bm, om))
         center.append(mu if mu >= -om / sq * lim else 0.0)
-    t_obs = max(0.0, max(sq * mu / om for mu, (_bm, om) in zip(means, stats)))
+    if pick is not None and pick in ks:
+        i = ks.index(pick)
+        t_obs = max(0.0, sq * means[i] / stats[i][1])
+    else:
+        t_obs = max(0.0, max(sq * mu / om for mu, (_bm, om) in zip(means, stats)))
     if t_obs <= 0:
         return 1.0
     hit = 0
@@ -921,7 +927,7 @@ class AutoTuner:
             weak = {k for k, (c, nd) in conf.items() if c < CONF_MIN or nd < CONF_MIN_DAYS}
             strong = {k: v for k, v in rivals.items() if k not in weak}
             best = max(strong, key=strong.get) if strong else None
-            spa = spa_pvalue(mat, keys, B=300 if dry else 1000) if best else 1.0
+            spa = spa_pvalue(mat, keys, B=300 if dry else 1000, pick=best) if best else 1.0
             n_c = sum(1 for k, row in mat.items() if k != DEFAULT and all(d in row for d in keys))
             if best and spa > SPA_MAX:
                 why = (f"최근 {len(keys)}일 {label(best)} {strong[best] * 100:+.2f}% > 기본 {base * 100:+.2f}% 이지만, "
