@@ -1,0 +1,13 @@
+{
+  "version": "1.1.151",
+  "sha": "97f4b57295edfd3a7c3e4d03976664ee8d678849",
+  "setup": "DaytradeBot-Setup.exe",
+  "sha256": "4184f16e2bff9248f51a158e3836db50289288a4c45d955c29d4925026e744ee",
+  "size": 24523196,
+  "code_hash": "689ec7651d17419fbacd1e334fb93ca0e2fb3bf906d686f2577de85ffcf98580",
+  "ui_zip": "ui.zip",
+  "ui_sha256": "894f0f0c5a42f8359ec35b5b459b51fbf3104cb849de3d3e31995f3cbffbd39f",
+  "exe": "DaytradeBot.exe",
+  "built_at": "2026-12-12T07:43:50Z",
+  "notes": "운 보정(SPA): 실제로 고른 후보의 값으로 판단"
+}
