@@ -217,3 +217,33 @@ def test_sell_exact_qty():
     my = MyStocks(e)
     my.refresh(_up_holds())
     assert asyncio.run(my.sell("000660", qty=3))["ok"] and e.sold == [("000660", "SELL", 3)]
+
+
+def test_hide_removes_from_rows_alerts_and_unhide_restores():
+    e = _Eng()
+    my = MyStocks(e)
+    assert my.st["hidden"] == []                                    # 국내는 기본으로 빼는 종목 없음
+    my.refresh(_holds())
+    asked = []
+
+    async def propose(*a):
+        asked.append(a)
+    my.propose = propose
+    n0 = len(my.rows)
+    has = lambda: any(r["symbol"] == "005930" for r in my.rows)      # noqa: E731
+    assert my.hide("005930")["ok"] and not has()
+    my.refresh(_holds())
+    asyncio.run(my.check())
+    assert not has() and not any("삼성전자" in str(a[0]) for a in asked) and "삼성전자" not in my.text()
+    assert my.view()["hidden"] == [{"symbol": "005930", "name": "삼성전자"}]
+    my.hide("005930", False)
+    assert len(my.refresh(_holds())) == n0
+
+
+def test_us_hides_selina_by_default():
+    e = _Eng()
+    e.market = "US"
+    e.pf.baseline["SLNAF"] = 380
+    my = MyStocks(e)
+    rows = my.refresh([Holding("SLNAF", "셀리나 호스피탈리티", 380, 0.0405, 0.0001)])
+    assert rows == [] and my.st["hidden"] == ["SLNAF"]

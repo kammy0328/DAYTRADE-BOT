@@ -928,7 +928,7 @@
     const box = $("#myBox");
     if (!box) return;
     const rows = (my && my.rows) || [];
-    box.hidden = !my || (!rows.length && !(my.sold || []).length);
+    box.hidden = !my || (!rows.length && !(my.sold || []).length && !(my.hidden || []).length);
     if (box.hidden) return;
     $("#mySum").innerHTML = rows.length ? `<b class="${cls(my.pnl)}">${signed(my.pnl)}</b> <span class="${cls(my.pct)}">${pct(my.pct, 1)}</span>` : "";
     for (const [id, k] of [["#myStop", "stop_pct"], ["#myTp", "tp_pct"], ["#mySpike", "run_pct"]]) {
@@ -964,8 +964,10 @@
       const open = S.myOpen === r.symbol;
       const when = [r.last_buy ? `매수 ${r.last_buy}` : "", r.last_sell ? `매도 ${r.last_sell}` : ""].filter(Boolean).join(" · ");
       return `<div class="my-row${warn ? " warn" : hot ? " hot" : ""}${open ? " open" : ""}"><div class="my-nm" data-open="${sym}" role="button" tabindex="0" title="차트와 분석 보기"><b>${escapeHtml(r.name)}</b><small>${r.qty.toLocaleString()}주 · 매입 ${won(r.avg * r.qty)} · 평균 ${won(r.avg)} → ${won(r.last)}${day}${r.stop_pct > 0 ? ` · 손절 ${won(r.stop_px)}` : ""}</small>${when ? `<small class="my-when">최근 ${when}</small>` : ""}</div>
-        <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}${open ? insightHtml(r) : ""}</div>`;
+        <div class="my-ret ${cls(r.pct)}"><b>${pct(r.pct, 1)}</b><small>${signed(r.pnl)}</small></div>${tag}${acts}${open ? insightHtml(r) + `<div class="my-act"><button class="btn sm ghost" data-hide="${sym}" title="토스 잔고는 그대로 두고 이 목록·알림·텔레그램에서만 뺍니다">목록에서 빼기</button></div>` : ""}</div>`;
     }).join("") || `<p class="muted my-none">지금 직접 산 주식이 없습니다</p>`;
+    const hid = my.hidden || [];
+    if (hid.length) list.innerHTML += `<p class="muted my-hidden">뺀 종목: ${hid.map((h) => `${escapeHtml(h.name)} <button class="btn sm ghost" data-unhide="${escapeHtml(h.symbol)}">다시 보이기</button>`).join(" ")}</p>`;
   }
   // 내 주식 분석: 차트 지표 + 증권사 목표가 컨센서스 (이름을 누르면 펼침)
   S.myIns = {};
@@ -1196,6 +1198,9 @@
     } else if (b.dataset.hold) {
       const r = await api("my_hold", { symbol: b.dataset.hold, kind: b.dataset.kind || "stop" });
       toast(r.msg, !r.ok); $("#myList").dataset.key = "";
+    } else if (b.dataset.hide || b.dataset.unhide) {
+      const r = await api("my_hide", { symbol: b.dataset.hide || b.dataset.unhide, hide: !!b.dataset.hide });
+      toast(r.msg, !r.ok); if (b.dataset.hide) S.myOpen = null; $("#myList").dataset.key = "";
     }
   });
   for (const id of ["myStop", "myTp", "mySpike"]) {

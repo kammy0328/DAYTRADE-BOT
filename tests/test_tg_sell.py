@@ -103,3 +103,25 @@ async def test_runner_tg_sell_finds_holding_and_runs_exact_qty():
     await t.handle_button(_cq(f"z:{pid}"))
     assert cmds == [("close_part", {"symbol": "114800", "qty": 50})]
     assert "찾지 못했습니다" in await sell("에코프로 매도")
+
+
+async def test_fill_notification_once_per_order_live_only():
+    import types
+    from engine import Engine
+    from core.models import ExitReason, Purpose
+    sent = []
+    e = types.SimpleNamespace(mode="live", shadow=False, interactive=True, market="KR",
+                              prof=types.SimpleNamespace(label="국내"), scanner=types.SimpleNamespace(name=lambda s: "제주항공"),
+                              notifier=types.SimpleNamespace(fire=lambda k, t, th=0: sent.append((k, t))),
+                              _inverse=lambda: set())
+    o = types.SimpleNamespace(symbol="089590", filled_qty=122, avg_fill_price=10950.0, purpose=Purpose.ENTRY, exit_reason=None)
+    Engine._notify_fill(e, o)
+    assert sent[-1][0] == "FILL" and "매수 체결" in sent[-1][1] and "122주" in sent[-1][1]
+    t = types.SimpleNamespace(entry_price=10950.0, exit_price=11380.0, net_pnl=50000.0)
+    o2 = types.SimpleNamespace(symbol="089590", filled_qty=122, avg_fill_price=11380.0, purpose=Purpose.EXIT,
+                               exit_reason=ExitReason.MANUAL)
+    Engine._notify_fill(e, o2, t)
+    assert "매도 체결" in sent[-1][1] and "+3.93%" in sent[-1][1]
+    e.shadow = True
+    Engine._notify_fill(e, o)
+    assert len(sent) == 2                                                     # 페이퍼·후보는 알리지 않음

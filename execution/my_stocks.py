@@ -30,6 +30,9 @@ class MyStocks:
         self.e = eng
         st = eng.db.kv_get("my_stocks", {}) or {}
         self.st = {**DEFAULTS, "per": {}, "ask": {}, "sold": [], **st}
+        if "hidden" not in self.st:
+            # 12-14 사용자 요청: 셀리나 호스피탈리티(SLNAF, 2024년에 산 장외 종목)는 알림·목록·텔레그램에서 뺀다
+            self.st["hidden"] = ["SLNAF"] if getattr(eng, "market", "") == "US" else []
         self.propose = None      # main 이 넣어 줌: async (text, accept, decline, decline_label, key, accept_label) -> bool
         self.rows: list[dict] = []
         self.busy: set[str] = set()
@@ -92,8 +95,10 @@ class MyStocks:
         bot = self.e.pf.positions
         skip = self.managed()
         rows = []
+        hidden = set(self.st.get("hidden") or [])
+        self.names = {**getattr(self, "names", {}), **{h.symbol: h.name for h in holds or [] if h.symbol in hidden}}
         for h in holds or []:
-            if h.symbol in skip:
+            if h.symbol in skip or h.symbol in hidden:
                 continue
             q = int(h.qty) - (bot[h.symbol].qty if h.symbol in bot else 0)
             q = min(q, int(self.e.pf.baseline.get(h.symbol, q)))
@@ -150,7 +155,30 @@ class MyStocks:
         return {"rows": self.rows, "stop_pct": self.st.get("stop_pct", DEFAULT_STOP),
                 "tp_pct": self.st.get("tp_pct", DEFAULT_TP), "run_pct": self.st.get("run_pct", DEFAULT_SPIKE),
                 "pnl": tot, "pct": (tot / cost) if cost else 0.0, "sold": (self.st.get("sold") or [])[-10:],
-                "market": self.e.market}
+                "market": self.e.market,
+                "hidden": [{"symbol": s, "name": (getattr(self, "names", {}) or {}).get(s) or s}
+                           for s in self.st.get("hidden") or []]}
+
+    def hide(self, sym: str, hide: bool = True) -> dict:
+        """보유 목록·알림·텔레그램에서 빼기 (토스 잔고는 그대로, 다시 보이게 할 수 있음)."""
+        sym = str(sym or "").strip().upper() if not str(sym or "").isdigit() else str(sym)
+        if not sym:
+            return {"ok": False, "msg": "종목이 없습니다"}
+        cur = list(self.st.get("hidden") or [])
+        r = next((x for x in self.rows if x["symbol"] == sym), None)
+        name = (r or {}).get("name") or (getattr(self, "names", {}) or {}).get(sym) or sym
+        if hide:
+            if sym not in cur:
+                cur.append(sym)
+            self.rows = [x for x in self.rows if x["symbol"] != sym]
+            self.names = {**getattr(self, "names", {}), sym: name}
+        else:
+            cur = [s for s in cur if s != sym]
+        self.st["hidden"] = cur
+        self.save()
+        self.e.log("info", f"내 주식 {name}: " + ("목록·알림에서 숨김" if hide else "다시 보이게 함"), "alert")
+        return {"ok": True, "msg": f"{name}: " + ("보유 목록·알림·텔레그램에서 뺐습니다 (토스 잔고는 그대로)" if hide
+                                                 else "다시 보이게 했습니다 (다음 잔고 조회부터)")}
 
     # ------------------------------------------------------------------ 묻기 · 팔기
     def _session(self) -> bool:

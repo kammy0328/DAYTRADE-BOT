@@ -85,6 +85,7 @@ class OrderManager:
         self.on_exit_filled = None                  # callback(symbol)
         self.on_alert = None                        # callback(kind, msg)
         self.on_fill = None                         # callback(symbol, purpose, price, qty): 실거래·페이퍼 체결 실시간 비교용
+        self.on_order_done = None                   # callback(order, trade|None): 체결이 있던 주문이 끝나면 (텔레그램 체결 알림)
 
     # ------------------------------------------------------------------ 조회
     def active_order(self, symbol: str) -> Order | None:
@@ -441,6 +442,11 @@ class OrderManager:
                 pos.exiting = False  # 잔량이 남았으면 다음 틱에서 다시 평가
             elif self.on_position_closed:
                 self.on_position_closed(o.symbol)
+        if self.on_order_done is not None and o.filled_qty > 0:
+            try:
+                self.on_order_done(o, t if o.purpose == Purpose.EXIT else None)
+            except Exception:  # noqa: BLE001
+                log.debug("체결 알림 실패", exc_info=True)
         if o.state == OrderState.REJECTED:
             self.risk.on_reject()
         if o.purpose == Purpose.ENTRY and o.state == OrderState.CANCELED and o.filled_qty == 0:

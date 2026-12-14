@@ -920,6 +920,26 @@ class Runner:
     def _norm(s: str) -> str:
         return "".join(str(s).lower().split())
 
+    async def _tg_hide(self, name: str, hide: bool) -> str:
+        """/hide 셀리나 → 내 주식 목록·알림·텔레그램에서 뺀다. /unhide 는 뺀 목록에서 찾아 되돌린다."""
+        q = self._norm(name)
+        if not q:
+            return "종목 이름을 같이 보내 주세요. 예: /hide 셀리나"
+        cands = []
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            my = getattr(e, "my", None)
+            if my is None:
+                continue
+            pool = [(r["symbol"], r["name"]) for r in my.rows] if hide else \
+                [(h["symbol"], h["name"]) for h in my.view().get("hidden") or []]
+            cands += [(my, s, n) for s, n in pool if q in self._norm(n) or q == self._norm(s)]
+        if not cands:
+            return f"'{name}'에 맞는 {'보유' if hide else '뺀'} 종목이 없습니다."
+        if len(cands) > 1:
+            return "여러 종목이 맞습니다. 더 정확히 보내 주세요: " + ", ".join(n for _, _, n in cands)
+        my, s, _n = cands[0]
+        return my.hide(s, hide)["msg"]
+
     async def _tg_sell(self, text: str) -> str | None:
         """'제주항공 절반 매도' → 보유 종목을 찾아 확인 버튼. 실행은 버튼 두 번(정말 매도)으로만."""
         from core.market import fmt_money, fmt_px
@@ -1734,6 +1754,7 @@ class Runner:
         tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
         tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
         tg.on_sell = self._tg_sell
+        tg.on_hide = self._tg_hide
         for _e in self.engines.values():          # 내 주식 손절 확인: 그때그때 지금 텔레그램으로
             if getattr(_e, "my", None) is not None:
                 _e.my.propose = self._my_propose
@@ -2266,7 +2287,7 @@ class Runner:
             await self._tg.stop()
             from notify.telegram_control import TelegramControl
             self._tg = TelegramControl(token, chat, self.engines)
-            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve; self._tg.on_sell = self._tg_sell
+            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve; self._tg.on_sell = self._tg_sell; self._tg.on_hide = self._tg_hide
             if self.settings.mode in ("paper", "live"):
                 self._tg.start()
         logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))

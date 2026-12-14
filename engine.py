@@ -185,6 +185,7 @@ class Engine:
         self.om.on_entry_filled = self._entry_filled
         self.om.on_exit_filled = lambda sym: (self._schedule_cat_sync(sym), self._refresh_chart_marks(sym))
         self.om.on_position_closed = self._on_position_closed
+        self.om.on_order_done = self._notify_fill
         self.om.on_alert = self._alert
         self.om.estimate_costs = self.mode == "live" and (not self.shadow or self.lane_live)   # 토스 체결 알림의 수수료·세금 0 → 요율로 추정
         self.om.on_slippage = self._on_slippage
@@ -1872,6 +1873,27 @@ class Engine:
         else:
             await self.md.set_tick_subscriptions(subs, market=self.market)
 
+    def _notify_fill(self, o, t=None) -> None:
+        """실거래 단타 체결을 텔레그램으로 (주문 하나가 끝날 때 한 번: 나눠 체결돼도 합쳐서)."""
+        if self.mode != "live" or self.shadow or not getattr(self, "interactive", True):
+            return
+        sym, q, px = o.symbol, int(o.filled_qty), float(o.avg_fill_price or 0.0)
+        name = self.scanner.name(sym)
+        inv = " (인버스)" if sym in self._inverse() else ""
+        if o.purpose == Purpose.ENTRY:
+            text = (f"[{self.prof.label}] 매수 체결: {name}{inv}\n{q:,}주 · {fmt_px(sym, px)} · "
+                    f"{fmt_money(self.market, q * px)}")
+        else:
+            why = o.exit_reason.value if o.exit_reason else ""
+            if t is not None:
+                pct = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0.0
+                tail = f"\n손익 {fmt_money(self.market, t.net_pnl, signed=True)} ({pct:+.2f}%, 비용 포함)"
+            else:
+                tail = ""
+            text = (f"[{self.prof.label}] 매도 체결: {name}{inv}\n{q:,}주 · {fmt_px(sym, px)}"
+                    + (f" · {why}" if why else "") + tail)
+        self.notifier.fire("FILL", text, 0)
+
     def _on_position_closed(self, symbol: str) -> None:
         self._schedule_cat_sync(symbol)
         if not self.risk.kill.active and symbol in self.scanner.held:
@@ -2931,6 +2953,11 @@ class Engine:
             return await self.my_insight(arg if isinstance(arg, dict) else {"symbol": str(arg or "")})
         if cmd == "search":
             return await self.search_stocks(str((arg or {}).get("q", "") if isinstance(arg, dict) else arg or ""))
+        if cmd == "my_hide":
+            if self.my is None:
+                return {"ok": False, "msg": "실거래에서만 쓸 수 있습니다"}
+            a = arg if isinstance(arg, dict) else {"symbol": str(arg or "")}
+            return self.my.hide(str(a.get("symbol", "")), bool(a.get("hide", True)))
         if cmd in ("my_sell", "my_hold", "my_stop"):
             if self.my is None:
                 return {"ok": False, "msg": "실거래에서만 쓸 수 있습니다"}
@@ -2940,7 +2967,10 @@ class Engine:
                     frac = min(1.0, max(0.0, float(a.get("frac", 1.0))))
                 except (TypeError, ValueError):
                     frac = 1.0
-                return await self.my.sell(str(a.get("symbol", "")), frac or 1.0)
+                r = await self.my.sell(str(a.get("symbol", "")), frac or 1.0)
+                if r.get("ok"):
+                    self.notifier.fire("FILL", f"[{self.prof.label}] 내 주식 매도 체결 (화면에서)\n{r['msg']}", 0)
+                return r
             if cmd == "my_hold":
                 k = str(a.get("kind") or "stop")
                 return self.my.hold(str(a.get("symbol", "")), k if k in ("up", "sig") else "stop")

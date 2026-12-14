@@ -63,6 +63,7 @@ HELP = ("단타봇 원격 조작\n"
         "/go 자동 매매 시작\n"
         "/close 보유 포지션 전부 시장가 종료 (60초 안에 /confirm 필요)\n"
         "/my 토스에서 직접 산 내 주식 수익률 (손절선 아래·익절선 위·하루 급등이면 매도 확인 버튼이 옵니다)\n"
+        "/hide 종목 내 주식을 목록·알림에서 빼기 (/unhide 종목 다시 보이기)\n"
         "매도: '제주항공 절반 매도', '손오공 30% 팔아', '삼성전자 10주 매도', '인버스 전부 청산' 처럼 보내면 확인 버튼이 옵니다\n"
         "그 밖의 글은 봇에게 묻기로 답합니다 (예: 지금 왜 안 사?). /new 대화 새로 시작")
 
@@ -74,6 +75,7 @@ class TelegramControl:
         self.engines = engines
         self.on_ask = None            # async (q, clear) -> dict: 명령이 아닌 글은 '봇에게 묻기'로 (Runner 가 설정)
         self.on_sell = None           # async (text) -> str | None: '제주항공 절반 매도' 같은 글 → 확인 버튼 (Runner 가 설정)
+        self.on_hide = None           # async (name, hide) -> str: /hide 종목 · /unhide 종목
         self.base = api_base or f"https://api.telegram.org/bot{token}"
         self._sf = session_factory or (lambda: aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)))
         self._session: aiohttp.ClientSession | None = None
@@ -263,6 +265,11 @@ class TelegramControl:
         if msg.get("date", 0) < self._started - 5:
             return None
         cmd0 = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        if cmd0 in ("/hide", "/unhide") and self.on_hide is not None:
+            arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            out = await self.on_hide(arg, cmd0 == "/hide")
+            await self.reply(out)
+            return out
         if self.on_sell is not None and (cmd0 in ("/sell", "/매도") or (not cmd0 and is_sell_text(text))):
             try:
                 out = await self.on_sell(text.split(None, 1)[1] if cmd0 and len(text.split(None, 1)) > 1 else
