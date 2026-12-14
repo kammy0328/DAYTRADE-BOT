@@ -1,0 +1,13 @@
+{
+  "version": "1.1.158",
+  "sha": "3b4f031001e9009e08053192c430a0789e1d3f70",
+  "setup": "DaytradeBot-Setup.exe",
+  "sha256": "63416d04917d83d9e76a40c97def55bb3a7e13fda8f93488d685d8d94250d545",
+  "size": 24549642,
+  "code_hash": "921176abded0619376024ed516f2d7a57fb8381ad1cf6a7a23ae30f34b3d5080",
+  "ui_zip": "ui.zip",
+  "ui_sha256": "04920f507a5ab5771fdae804e6b89e287b65d30d8309b1a5c21c9dd63ce48868",
+  "exe": "DaytradeBot.exe",
+  "built_at": "2026-12-14T22:11:14Z",
+  "notes": "매일 점검 2026-12-15: 알고리즘 변경 없음 (국내 리플레이 같은 방향 1회째), 점검 도구 로그 순서 수정"
+}
