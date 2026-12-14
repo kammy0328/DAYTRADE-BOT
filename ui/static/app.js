@@ -206,7 +206,9 @@
       ? `신규 매수 잠금: ${s.regime.reason}` + (s.regime.inverse ? ` (${(s.regime.inverse.held || []).length ? "인버스 보유 중" : "인버스 대기"})` : "")
         + `\n지수가 회복하면 자동으로 풀립니다`
         + (ivn ? `\n\n하락장 대응: 잠금이 ${s.regime.inverse.wait_min}분 넘게 이어지면 ${ivn}를 사서 잠금 동안 보유하고, 시장이 회복되면 정리합니다` : "")
-      : "지수가 급락하거나 5분봉 20이평 아래에 오래 머물면 신규 매수를 멈춥니다";
+        + (s.regime.inverse?.guard ? `\n지금은 멈춤: ${s.regime.inverse.guard}` : "")
+      : "지수가 급락하거나 5분봉 20이평 아래에 오래 머물면 신규 매수를 멈춥니다"
+        + (s.regime.inverse?.guard ? `\n인버스 실거래 멈춤: ${s.regime.inverse.guard}` : "");
     // 지수 카드는 그 시장 실거래 엔진 것 하나로 (페이퍼·후보·동전주 화면에서도 같은 숫자, 바꿔도 다시 불러오지 않음)
     const ixBase = S.market.replace(/_N$/, "");
     const ixSrc = (S.states[ixBase] && S.states[ixBase].regime) || s.regime;

@@ -210,6 +210,11 @@ async def _drain(n: int = 4) -> None:
         await asyncio.sleep(0)
 
 
+# 1분봉 안의 가격 순서. auto: 양봉은 시가→저가→고가→종가 (트레일링 스톱이 고점 뒤 저가에 걸리는 경우를 놓쳐 낙관적일 수 있음).
+# worst: 모든 봉을 시가→고가→저가→종가 (고점을 먼저 찍고 내려옴, 보유 중 스톱에 가장 불리) — 결과가 봉 안 순서에 얼마나 기대는지 확인용
+PATH_MODE = "auto"
+
+
 async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: str,
                      until: datetime | None = None, log=None) -> dict:
     tz = settings.profile.tz
@@ -247,7 +252,8 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
                 b = md.series[sym].by_time.get(m) if sym in md.series else None
                 if b is None:
                     continue
-                path = [b["o"], b["l"], b["h"], b["c"]] if b["c"] >= b["o"] else [b["o"], b["h"], b["l"], b["c"]]
+                path = [b["o"], b["h"], b["l"], b["c"]] if PATH_MODE == "worst" or b["c"] < b["o"] else \
+                    [b["o"], b["l"], b["h"], b["c"]]
                 eng._on_tick(Tick(sym, path[k], b["v"] / 4, ts))
                 await _drain()
             await eng.om.manage()

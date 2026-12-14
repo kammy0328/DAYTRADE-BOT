@@ -1622,10 +1622,62 @@ class Engine:
         ext = float(getattr(r, "inverse_max_vwap_ext", 0.0) or 0.0)
         if ext > 0 and ser is not None and ser.vwap and px > ser.vwap * (1 + ext):
             return                                   # 이미 많이 오른 뒤라 VWAP 근처로 눌릴 때까지 기다림
+        if self._inv_guard_block(sym):                 # 실전 성적 보호로 멈춤 (페이퍼만 계속)
+            return
         self._inv_try_at = now
         sig = EntrySignal(sym, px, px - r.inverse_trail_atr * atr,
                           f"하락장 대응 인버스 (시장 필터 {r.inverse_wait_min}분 이상 잠금: {self.regime.lock_reason})", 0.0, atr)
         await self._try_entry(sig)
+
+    # ------------------------------------------------------------------ 인버스 실전 성적 보호 (12-14)
+    # 12-08~12-14 실거래 인버스 12회 중 3회만 이익 (-43,438원), 같은 날 실시간 페이퍼도 10회 중 4회 (-33,061원).
+    # 리플레이(1분봉)는 같은 기간 이익 쪽으로 봤다 → 실전에서 계속 지면 실거래 인버스를 멈추고 페이퍼로만 확인,
+    # 페이퍼 인버스가 멈춘 뒤 4회 이상·합계 이익이 나면 다시 산다.
+    INV_GUARD_N, INV_GUARD_MIN, INV_GUARD_WIN, INV_RESUME_N = 8, 6, 0.4, 4
+
+    def inv_guard(self) -> dict:
+        now_m = time.monotonic()
+        c = self.__dict__.get("_inv_guard_cache")
+        if c and now_m - c[0] < 60:
+            return c[1]
+        st = {"paused": False}
+        inv = tuple(self._inverse())
+        if self.mode == "live" and not self.shadow and inv:
+            q = ",".join("?" * len(inv))
+            live = self.db._query(f"SELECT net, exit_time FROM trades WHERE mode='live' AND symbol IN ({q}) "
+                                  f"ORDER BY exit_time DESC LIMIT ?", (*inv, self.INV_GUARD_N))
+            if len(live) >= self.INV_GUARD_MIN:
+                net = sum(float(r["net"] or 0) for r in live)
+                win = sum(1 for r in live if float(r["net"] or 0) > 0) / len(live)
+                if net < 0 and win < self.INV_GUARD_WIN:
+                    since = str(live[0]["exit_time"])
+                    pap = self.db._query(f"SELECT net FROM trades WHERE mode='paper' AND symbol IN ({q}) AND exit_time > ?",
+                                         (*inv, since))
+                    pn = sum(float(r["net"] or 0) for r in pap)
+                    ok = len(pap) >= self.INV_RESUME_N and pn > 0
+                    st = {"paused": not ok, "n": len(live), "net": net, "win": win, "since": since,
+                          "paper_n": len(pap), "paper_net": pn}
+        prev = (c[1] if c else {}).get("paused")
+        self.__dict__["_inv_guard_cache"] = (now_m, st)
+        if prev is not None and prev != st["paused"] or (prev is None and st["paused"]):
+            if st["paused"]:
+                msg = (f"인버스 실거래 멈춤: 최근 실거래 인버스 {st['n']}회 {fmt_money(self.market, st['net'], signed=True)} "
+                       f"(이긴 비율 {st['win'] * 100:.0f}%). 페이퍼로만 계속 보고, 멈춘 뒤 페이퍼 인버스가 "
+                       f"{self.INV_RESUME_N}회 이상 합계 이익이면 다시 삽니다")
+                self._alert("GUARD", f"[{self.prof.label}] {msg}")
+            elif prev:
+                self._alert("GUARD", f"[{self.prof.label}] 인버스 실거래 다시 시작: 멈춘 뒤 페이퍼 인버스 "
+                                     f"{st.get('paper_n', 0)}회 {fmt_money(self.market, st.get('paper_net', 0), signed=True)}")
+        return st
+
+    def _inv_guard_block(self, sym: str) -> str:
+        if sym not in self._inverse() or self.mode != "live" or self.shadow:
+            return ""
+        g = self.inv_guard()
+        if not g.get("paused"):
+            return ""
+        return (f"인버스 실전 성적 보호 (최근 실거래 {g['n']}회 {fmt_money(self.market, g['net'], signed=True)}, "
+                f"페이퍼 확인 {g['paper_n']}/{self.INV_RESUME_N}회)")
 
     INVERSE_INDEX = {"114800": "KOSPI", "251340": "KOSDAQ"}     # 인버스 ETF → 따라가는 지수
 
@@ -1652,7 +1704,8 @@ class Engine:
         if r.inverse_mode == "hold" and self.regime.locked and self._lock_since:
             wait_left = max(0, int(r.inverse_wait_min * 60 - (now - self._lock_since).total_seconds()))
         return {"symbols": inv, "names": [self.scanner.name(s) for s in inv], "mode": r.inverse_mode,
-                "held": held, "wait_s": wait_left, "wait_min": r.inverse_wait_min}
+                "held": held, "wait_s": wait_left, "wait_min": r.inverse_wait_min,
+                "guard": self._inv_guard_block(inv[0]) if self.mode == "live" and not self.shadow else ""}
 
     def _forced_watch(self) -> list:
         inv, bull = self._inverse(), self._bull()
@@ -1770,7 +1823,8 @@ class Engine:
                  or ("" if inv else self._rank_block(sym))
                  or regime_block
                  or self.regime.symbol_blocked(sym)
-                 or self._lane_block(sym))
+                 or self._lane_block(sym)
+                 or self._inv_guard_block(sym))
         if not block:
             await self.scanner.refresh_warnings(sym, force=True)
             block = self.scanner.entry_block_reason(sym, self.clock.now())
