@@ -12,6 +12,7 @@ from datetime import time as dtime
 
 PRESETS = {"069500": "KODEX 200", "360750": "TIGER 미국S&P500", "411060": "ACE KRX금현물"}
 MIN_AMOUNT, MAX_AMOUNT = 1_000, 1_000_000
+ADVANCE_FRAC = 0.10            # 1주 값의 10% 까지 모자라면 미리 당겨 산다 (12-14)
 START = dtime(10, 0)          # 개장 직후 흔들림을 피해 10시 이후에 산다
 DEFAULT = {"on": False, "amount": 10_000, "basket": [], "funded_day": "", "done_day": "", "note": "", "buys": [], "plan_from": "",
            "auto": False}
@@ -44,6 +45,13 @@ class Saver:
             self.st["buys"] = [b if len(b) >= 4 else [*b, sym] for b in self.st["buys"]]
         for k in ("symbol", "name", "carry", "shares", "invested", "px"):
             self.st.pop(k, None)
+        if int(self.st.get("rule_v") or 1) < 2:
+            # 12-14 '하루 금액만큼 미리 당겨 사기'로 바뀜: 오늘 모자라서 못 산 날이면 오늘 한 번 더 확인 (적립은 다시 안 함)
+            self.st["rule_v"] = 2
+            d = self.st.get("done_day") or ""
+            if d and d == self.st.get("funded_day") and not any(b[0] == d for b in self.st["buys"]) \
+                    and "모으는 중" in (self.st.get("note") or ""):
+                self.st["done_day"] = ""
         self.busy = False
 
     def save(self) -> None:
@@ -147,7 +155,10 @@ class Saver:
         12-09: 하루 9,000원을 셋으로 나눠 종목마다 1주 값이 찰 때까지 기다리니 KODEX 200(8만원대)은 28일, 나머지도 8일 동안
         아무것도 안 샀다 → 통으로 모으면 3일째부터 사고, 비율은 몇 주 안에 1/3씩으로 맞춰진다 (가장 모자란 종목을 못 사면 기다림)."""
         act = [i for i in self.active() if asks.get(i["symbol"])]
-        pool = sum(max(0.0, float(i["carry"])) for i in self.active())
+        pool = sum(float(i["carry"]) for i in self.active())       # 미리 당겨 쓴 몫(음수)도 빼고 본다
+        # 12-14: 모은 돈 23,027원이 1주 23,280원에 253원 모자라 하루를 그냥 넘겼다 → 조금 모자라면 미리 당겨 산다
+        # (모자란 돈이 1주 값의 10% 이하이면서 하루 금액 이하일 때만, 다음 적립에서 갚음, 이미 당겨 쓴 상태면 기다림)
+        day_amt = float(self.st.get("amount") or 0.0)
         inv = {i["symbol"]: float(i["invested"]) for i in act}
         out: dict[str, int] = {}
         for _ in range(50):
@@ -157,7 +168,8 @@ class Saver:
             px = {i["symbol"]: asks[i["symbol"]] * 1.003 for i in act}
             gap = {i["symbol"]: i["weight"] * tot - inv[i["symbol"]] for i in act}
             k = max(gap, key=lambda s: gap[s] / px[s])
-            if gap[k] < px[k] * 0.5 or pool < px[k]:
+            adv = min(day_amt, px[k] * ADVANCE_FRAC)
+            if gap[k] < px[k] * 0.5 or pool < 0 or pool + adv < px[k]:
                 break
             out[k] = out.get(k, 0) + 1
             inv[k] += px[k]
@@ -187,6 +199,8 @@ class Saver:
             take = min(rest, max(0.0, float(o["carry"])))
             o["carry"] = float(o["carry"]) - take
             rest -= take
+        if rest > 0:                                  # 하루 금액만큼 미리 당겨 산 몫: 다음 적립에서 갚는다
+            it["carry"] = float(it["carry"]) - rest
         it["px"] = px
         self.st["buys"] = (self.st["buys"] + [[day, qty, px, sym]])[-600:]
         self.save()

@@ -2552,7 +2552,7 @@ class Engine:
             for it in list(sv.active()):
                 asks[it["symbol"]] = await self._saver_price(it["symbol"])
             want = sv.pooled_plan({k: v for k, v in asks.items() if v})
-            pool = sum(max(0.0, float(i["carry"])) for i in sv.active())
+            pool = sum(float(i["carry"]) for i in sv.active())
             for it in list(sv.active()):
                 sym = it["symbol"]
                 ask = asks.get(sym)

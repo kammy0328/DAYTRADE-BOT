@@ -224,3 +224,46 @@ def test_auto_saver_uses_three_way_basket_and_keeps_history():
     assert set(act) == set(PRESETS) and len(set(act.values())) == 1
     assert next(i for i in sv.st["basket"] if i["symbol"] == "069500")["shares"] == 3
     assert sv.st["on"] and not sv.ensure_auto_basket()          # 이미 세 종목이면 그대로
+
+
+class _KV:
+    def __init__(self, v=None):
+        self.v = v
+
+    def kv_get(self, k):
+        return self.v
+
+    def kv_set(self, k, v):
+        self.v = v
+
+
+def _today_state():
+    return {"on": True, "amount": 5000, "funded_day": "2026-12-14", "done_day": "2026-12-14", "auto": True,
+            "note": "2026-12-14 KODEX 200 모으는 중 (1주 80,320) · TIGER 미국S&P500 모으는 중 (1주 23,280)",
+            "basket": [{"symbol": "069500", "name": "KODEX 200", "weight": 1 / 3, "carry": 6360.33, "shares": 0, "invested": 0.0, "px": 0.0},
+                       {"symbol": "360750", "name": "TIGER 미국S&P500", "weight": 1 / 3, "carry": 15000.0, "shares": 0, "invested": 0.0, "px": 0.0},
+                       {"symbol": "411060", "name": "ACE KRX금현물", "weight": 1 / 3, "carry": 1666.67, "shares": 1, "invested": 21973.0, "px": 22160.0}],
+            "buys": [["2026-12-11", 1, 21970.0, "411060"]]}
+
+
+def test_12_14_short_253won_buys_by_advancing_and_rechecks_today():
+    from execution.saver import Saver
+    sv = Saver(_KV(_today_state()))
+    assert sv.st["done_day"] == "" and sv.st["funded_day"] == "2026-12-14"       # 오늘 다시 확인 (적립은 안 함)
+    assert sv.due("2026-12-14", __import__("datetime").time(10, 30))
+    want = sv.pooled_plan({"069500": 80320.0, "360750": 23280.0, "411060": 22150.0})
+    assert want == {"360750": 1}                                               # 253원 모자라도 1주
+    sv.filled("2026-12-14", "360750", 1, 23280.0, 3.5)
+    pool = sum(i["carry"] for i in sv.st["basket"])
+    assert -300 < pool < 0                                                      # 당겨 쓴 만큼 마이너스, 내일 적립에서 갚음
+    assert sv.pooled_plan({"069500": 80320.0, "360750": 23280.0, "411060": 22150.0}) == {}
+    again = Saver(_KV(sv.st))                                                  # 이미 산 날은 다시 확인하지 않음
+    assert again.st["done_day"] == sv.st["done_day"]
+
+
+def test_advance_only_when_short_by_10pct():
+    from execution.saver import Saver
+    st = _today_state()
+    st["basket"][1]["carry"] = 15000 - 2500                                     # 모은 돈 20,527 → 2,753원 모자람 (11.8%)
+    sv = Saver(_KV(st))
+    assert sv.pooled_plan({"069500": 80320.0, "360750": 23280.0, "411060": 22150.0}) == {}
