@@ -27,7 +27,10 @@ def _pct(x: float) -> str:
 
 
 def log_summary(folder: Path, out: dict, p=print) -> None:
-    files = sorted(folder.glob("bot.log*"), key=lambda f: f.stat().st_mtime)
+    # 수정 시각이 아니라 파일 이름(날짜)으로 정렬한다. 원격 기기에서 가져온 사본은 수정 시각이 모두
+    # 가져온 시각으로 같아져, 시각 정렬이면 오늘 로그(bot.log)가 빠지고 옛 로그 3개만 읽혔다.
+    # bot.log.YYYY-MM-DD 는 이름순이 날짜순이고, 이름 없는 bot.log(오늘)는 맨 뒤로 보낸다.
+    files = sorted(folder.glob("bot.log*"), key=lambda f: (f.name == "bot.log", f.name))
     if not files:
         return p("로그 없음")
     lv = collections.Counter()
