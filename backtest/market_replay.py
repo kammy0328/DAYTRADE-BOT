@@ -44,6 +44,7 @@ class ReplayDataset:
     universe: dict[date, list[str]]
     index_bars: dict[str, list[dict]] = field(default_factory=dict)
     index_prev_close: dict[tuple, float] = field(default_factory=dict)
+    investor: dict = field(default_factory=dict)   # {종목: {날짜 iso: {"inst": 기관 순매수 주, "frgn": ...}}} (국내, 있으면)
 
     def days(self) -> list[date]:
         return sorted(self.universe)

@@ -195,6 +195,8 @@ class Engine:
         self._entry_meta: dict[str, dict] = {}
         self._jmin = ""
         self._flows: dict[str, tuple[float, dict | None]] = {}   # 종목별 오늘 수급 (외국인·기관·프로그램) 캐시
+        self._inst: dict[str, tuple[str, dict]] = {}             # 종목별 날짜별 기관·외국인 순매수 (하루 한 번)
+        self._inst_wait: set[str] = set()
         self._flow_at = 0.0
         self._near_day = None
         self._near: dict[str, int] = {}
@@ -1492,6 +1494,9 @@ class Engine:
                    "block": getattr(w, "blocked", "") or ""}
             if flow:
                 rec.update({k: flow.get(k) for k in ("foreigner", "institution", "program", "fi_ratio", "prog_ratio")})
+            i5 = self.inst5(sym) if self.market == "KR" else None      # 기관 5일 순매수 (나중에 효과 검증용 기록)
+            if i5 is not None:
+                rec["inst5"] = i5
             if book and book.get("ask") and book.get("bid"):
                 mid = (book["ask"] + book["bid"]) / 2
                 av, bv = book.get("ask_vol") or 0, book.get("bid_vol") or 0
@@ -1699,9 +1704,53 @@ class Engine:
 
     def _day_gate(self, ser) -> str:
         st = self.s.strategy
+        if st.inst_buy5:
+            why = self._inst_gate(ser.symbol)
+            if why:
+                return why
         if not (st.min_gap_pct > 0 or st.prev_day_min_change > 0):
             return ""
         return ser.day_gate(self.clock.now(), self.s.profile.open_hm, st.min_gap_pct, st.prev_day_min_change)
+
+    # ------------------------------------------------------------------ 기관 5일 순매수 (12-14 사용자 기준)
+    def inst5(self, sym: str) -> float | None:
+        """오늘을 뺀 최근 5거래일 기관 순매수 합 (주). 모르면 None. 리플레이는 데이터셋 기록, 실전은 하루 한 번 받아 둔 값."""
+        d0 = getattr(self, "day", None)
+        day = (d0 or self.clock.now().date()).isoformat()
+        ds_obj = getattr(self.md, "ds", None)
+        if ds_obj is not None:                        # 리플레이: 데이터셋에 받아 둔 기록 (없으면 모름)
+            rows = (getattr(ds_obj, "investor", None) or {}).get(sym) or {}
+        else:
+            cache, wait = self.__dict__.setdefault("_inst", {}), self.__dict__.setdefault("_inst_wait", set())
+            got = cache.get(sym)
+            if got is None or got[0] != day:
+                if self._flow_ok() and hasattr(self.md, "get_investor_history") and sym not in wait:
+                    wait.add(sym)
+                    asyncio.ensure_future(self._inst_fetch(sym, day))
+                return None
+            rows = got[1]
+        past = sorted(d for d in rows if d < day and "inst" in rows[d])[-5:]
+        if len(past) < 3:
+            return None
+        return sum(rows[d]["inst"] for d in past)
+
+    async def _inst_fetch(self, sym: str, day: str) -> None:
+        try:
+            rows = await self.md.get_investor_history(sym, 8)
+        except Exception as e:  # noqa: BLE001
+            log.debug("기관 순매수 조회 실패 %s: %r", sym, e)
+            rows = {}
+        finally:
+            self._inst_wait.discard(sym)
+        self._inst[sym] = (day, rows)
+
+    def _inst_gate(self, sym: str) -> str:
+        if self.market != "KR" or sym in self._inverse():
+            return ""
+        v = self.inst5(sym)
+        if v is None:
+            return "기관 수급 확인 전"
+        return "" if v > 0 else "기관 5일 순매도"
 
     async def _try_entry(self, sig: EntrySignal) -> None:
         sym = sig.symbol

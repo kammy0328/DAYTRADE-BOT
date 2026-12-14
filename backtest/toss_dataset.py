@@ -71,6 +71,48 @@ async def _fetch_daily(cli, market: str, n_days: int, progress=lambda *_: None) 
 US_INVERSE_EXTRA = {"SH", "PSQ"}   # 미국 인버스 후보 (S&P500 · 나스닥 1배) 분봉을 함께 받아 둔다
 
 
+async def _investor(cli, syms: list[str], days: list, progress=lambda *_: None) -> dict:
+    """리플레이 종목의 날짜별 기관 순매수 (12-14 '기관 5일 순매수' 후보 검증용). data/investor_kr.json 에 모아 두고
+    모자란 종목만 받는다. 받지 못하면 빈 값 (그 종목은 후보에서 '확인 전'으로 걸러진다)."""
+    import json as _json
+    from config.settings import DATA_DIR as _DD
+    if not hasattr(cli, "get_investor_history") or not days:
+        return {}
+    path = _DD / "investor_kr.json"
+    try:
+        cache = _json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    first = (days[0] - timedelta(days=10)).isoformat()
+    last = days[-1].isoformat()
+    need = [s for s in syms if not (cache.get(s) and min(cache[s]) <= first and max(cache[s]) >= last)]
+    sem = asyncio.Semaphore(3)
+    n_days = len(days) + 10
+    fails = [0]
+
+    async def one(s):
+        async with sem:
+            try:
+                got = await cli.get_investor_history(s, min(100, n_days + 5))
+            except BrokerError:
+                fails[0] += 1
+                return
+            if got:
+                cache[s] = {**cache.get(s, {}), **got}
+    if need:
+        progress(f"기관 순매수 기록: {len(need)}종목 받기")
+        await asyncio.gather(*(one(s) for s in need))
+        keep = (days[0] - timedelta(days=200)).isoformat()
+        cache = {s: {d: v for d, v in rows.items() if d >= keep} for s, rows in cache.items()}
+        try:
+            path.write_text(_json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+    cov = sum(1 for s in syms if cache.get(s) and min(cache[s]) <= days[0].isoformat())
+    progress(f"기관 순매수 기록: {cov}/{len(syms)}종목이 전 기간을 덮음 (실패 {fails[0]})")
+    return {s: cache[s] for s in syms if s in cache}
+
+
 async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print,
                           cli: TossClient | None = None, include_today: bool = False,
                           band: tuple | None = None, min_amount: float = 0.0) -> ReplayDataset:
@@ -198,7 +240,8 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                 progress(f"오래된 분봉 캐시 {gone:,}줄 정리")
         except Exception:  # noqa: BLE001
             pass
-        return ReplayDataset(bars, prev_close, names, universe, ib, ipc)
+        inv = await _investor(cli, [s for s in need if s not in set(extra)], days, progress) if market == "KR" else {}
+        return ReplayDataset(bars, prev_close, names, universe, ib, ipc, inv)
     finally:
         db.close()
         if own:

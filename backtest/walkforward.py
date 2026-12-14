@@ -181,7 +181,14 @@ def _flow(market: str) -> dict:
         return {}
     wide = {**_INV60, "regime.inverse_risk": 0.0075, "scanner.change_max": 0.20, "scanner.overheat_block": 0.25,
             "scanner.spike_block_pct": 0.08}
+    lead = {**_INV60, "regime.inverse_risk": 0.0075}
     return {"flow_wide": wide,
+            # 12-14 사용자가 제주항공을 고른 기준: 거래대금+갭 돌파 · 전일 강세+기관 5일 순매수 · 체결강도
+            # (체결강도는 리플레이에 틱이 없어 겨룰 수 없음 → 실거래 일지로 따로 본다)
+            "flow_prev10": {**wide, "strategy.prev_day_min_change": 0.10},
+            "flow_gap3_prev5": {**wide, "strategy.min_gap_pct": 0.03, "strategy.prev_day_min_change": 0.05},
+            "flow_inst5": {**wide, "strategy.inst_buy5": True},
+            "lead_inst5": {**lead, "strategy.inst_buy5": True},
             "flow_amt20": {**wide, "scanner.min_amt5m": 2_000_000_000},
             "flow_amt50": {**wide, "scanner.min_amt5m": 5_000_000_000},
             "flow_amt20_r5": {**wide, "scanner.min_amt5m": 2_000_000_000, "strategy.max_turnover_rank": 5}}

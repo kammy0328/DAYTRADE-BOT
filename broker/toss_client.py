@@ -66,6 +66,26 @@ def parse_order(o: dict, event: str = "") -> BrokerOrderUpdate:
     )
 
 
+def parse_investor(res) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for r in (res or {}).get("records") or []:
+        d = str(r.get("date", ""))[:10]
+        if not d:
+            continue
+        row = {}
+        for k, nm in (("institution", "inst"), ("foreigner", "frgn")):
+            x = r.get(k)
+            v = x.get("netBuyVolume") if isinstance(x, dict) else None
+            if v is not None:
+                try:
+                    row[nm] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        if row:
+            out[d] = row
+    return out
+
+
 class TossClient(MarketDataClient, TradingClient):
     def __init__(self, settings, is_peak: Callable[[], bool] | None = None,
                  is_market_hours: Callable[[], bool] | None = None, trading_enabled: bool = True):
@@ -385,6 +405,12 @@ class TossClient(MarketDataClient, TradingClient):
             if a is not None or n is not None:
                 out["program"] = (a or 0.0) + (n or 0.0)
         return out if len(out) > 1 else None
+
+    async def get_investor_history(self, symbol: str, count: int = 30) -> dict[str, dict]:
+        """국내 종목의 날짜별 투자자 순매수 (주). {날짜: {"inst": 기관, "frgn": 외국인}}. 오늘 값은 장중 잠정."""
+        res = await self._request("GET", f"/api/v1/stocks/{symbol}/investor-trading", "STOCK_TRADING_TREND",
+                                  params={"count": max(1, min(100, count))})
+        return parse_investor(res)
 
     async def get_rankings(self, kind: str = "MARKET_TRADING_AMOUNT", count: int = 100,
                            exclude_caution: bool = True, market: str = "KR") -> list[RankingItem]:
