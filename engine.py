@@ -679,6 +679,14 @@ class Engine:
         else:
             self.log("info", "업데이트 전 실행 상태를 이어서 자동 매매를 계속합니다")
         self._restore_state()
+        if self.mode == "live" and not self.shadow:
+            try:
+                n_t, n_o = self.db.split_adopted("live")
+                if n_t or n_o:
+                    self.log("info", f"사용자 주식을 판 기록 {n_t}건(주문 {n_o}건)을 봇 장부에서 뺐습니다 "
+                                     f"(봇이 직접 산 적 없는 종목, 12-11 손오공 등)", "risk")
+            except Exception as e:  # noqa: BLE001
+                log.warning("인수 거래 분리 실패 %r", e)
         self._guard("실거래 비용 다시 계산", self._backfill_costs)
         self._guard("페이퍼 상태 점검", self._check_shadow_cash)
         try:

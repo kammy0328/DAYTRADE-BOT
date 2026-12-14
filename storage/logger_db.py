@@ -166,6 +166,21 @@ class LoggerDB:
                            (self.mode, limit))
         return [{"ts": r["ts"], "level": r["level"], "cat": r["category"], "msg": r["message"]} for r in rows][::-1]
 
+    def split_adopted(self, mode: str = "live") -> tuple[int, int]:
+        """봇이 직접 산 적 없는 종목을 판 기록(사용자 주식을 인수해 판 것, 12-11 손오공)을 봇 장부에서 뺀다.
+        12-14 사용자: '내가 매매한 건 신경 꺼' → 누적 손익·최근 거래·성적 판단·토스 장부의 봇 몫에서 모두 제외.
+        지우지 않고 mode 를 '<모드>_adopted' 로 바꿔 둔다 (되돌릴 수 있게). 몇 줄 옮겼는지 (거래, 주문)."""
+        new = f"{mode}_adopted"
+        entry = """EXISTS (SELECT 1 FROM orders o WHERE o.mode=? AND o.symbol={t}.symbol AND o.purpose='ENTRY'
+                   AND o.filled_qty>0 AND o.day<={t}.day AND o.day>=date({t}.day, '-7 day'))"""
+        with self._lock:
+            c1 = self._conn.execute(f"UPDATE trades SET mode=? WHERE mode=? AND NOT {entry.format(t='trades')}",
+                                    (new, mode, mode)).rowcount
+            c2 = self._conn.execute(f"UPDATE orders SET mode=? WHERE mode=? AND purpose='EXIT' AND NOT "
+                                    f"{entry.format(t='orders')}", (new, mode, mode)).rowcount
+            self._conn.commit()
+        return c1, c2
+
     def daily_summary(self, days: int = 10, strategy_only: bool = False) -> list[dict]:
         """strategy_only: 봇이 직접 산 적 없는 종목(사용자 주식을 인수해 판 것 등)의 거래는 뺀다 (12-11 손오공).
         실전 성적 감속처럼 '전략 성적'을 볼 때만 쓴다. 장부·누적 손익은 그대로 모두 센다."""
