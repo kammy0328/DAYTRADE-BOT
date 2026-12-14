@@ -79,6 +79,14 @@ def static_reject(info: StockInfo | None, price: float, amount: float, sc) -> st
     return ""
 
 
+def amount_recent(ser, n: int = 5) -> float:
+    """최근 n개 1분봉 거래대금 합 (단기 수급). 봉에 거래대금이 없으면 거래량 × 종가로."""
+    tot = 0.0
+    for b in ser.closed1(n):
+        tot += b.amount if b.amount else b.volume * b.close
+    return tot
+
+
 def daily_atr(daily: list[dict], n: int = 14) -> float | None:
     """일봉 ATR(n). 과거 일봉(오늘 제외)이 3개 미만이면 None."""
     rows = [d for d in daily if d.get("h") and d.get("l")]
@@ -229,6 +237,8 @@ class Scanner:
                 spike = self._recent_spike(r.symbol, now)
                 if spike >= self.sc.spike_block_pct:
                     reason = "직전 급등 스파이크"
+                elif self.sc.min_amt5m and amount_recent(ser, 5) < self.sc.min_amt5m:
+                    reason = "최근 5분 거래대금 부족"
             w.blocked = reason
             w.score = self._score(w)
             cands.append(w)

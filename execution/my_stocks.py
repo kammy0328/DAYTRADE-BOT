@@ -264,7 +264,7 @@ class MyStocks:
                 f"{r['qty']}주 · 평균 {fmt_px(r['symbol'], r['avg'])} → 지금 {fmt_px(r['symbol'], r['last'])} "
                 f"({r['pct'] * 100:+.1f}%, {fmt_money(m, r['pnl'], signed=True)})\n\n"
                 f"과거 일봉 검증에서 이 신호 뒤 더 버티면 평소보다 나빴던 신호입니다. 손절을 누르고 한 번 더 확인하면 "
-                f"시장가로 {r['qty']}주를 모두 팝니다. 판단은 직접 하시고, 프로그램 화면에서 근거를 볼 수 있습니다.")
+                f"시장가로 {r['qty']}주를 모두 팝니다 (절반 매도는 절반만). 판단은 직접 하시고, 프로그램 화면에서 근거를 볼 수 있습니다.")
         self.e.log("warn", f"내 주식 {r['name']} 차트 손절 신호 ({sg.get('why', '')}) · 확인을 기다립니다", "alert")
         await self._send(r, text, "손절", "오늘은 보류", "sig")
 
@@ -278,9 +278,14 @@ class MyStocks:
 
         async def decline(sym=sym, kind=kind) -> str:
             return self.hold(sym, kind)["msg"]
+
+        async def half(sym=sym) -> str:
+            return (await self.sell(sym, 0.5))["msg"]
         prefix = {"stop": "my", "sig": "ms"}.get(kind, "mu")
+        n2 = int(r["qty"]) // 2
         try:
-            await self.propose(text, accept, decline, decline_label, f"{prefix}{m}{sym}{self._day()}", accept_label)
+            await self.propose(text, accept, decline, decline_label, f"{prefix}{m}{sym}{self._day()}", accept_label,
+                               *((half, f"절반 매도 ({n2}주)") if n2 >= 1 else ()))
         except Exception:  # noqa: BLE001
             log.debug("텔레그램 확인 요청 실패", exc_info=True)
 
@@ -293,7 +298,7 @@ class MyStocks:
                 f"{r['qty']}주 · 평균 {fmt_px(r['symbol'], r['avg'])} → 지금 {fmt_px(r['symbol'], r['last'])} "
                 f"({r['pct'] * 100:+.1f}%, {fmt_money(m, r['pnl'], signed=True)})\n"
                 f"손절선 {r['stop_pct'] * 100:.0f}% ({fmt_px(r['symbol'], r['stop_px'])})\n\n"
-                f"손절을 누르고 한 번 더 확인하면 시장가로 {r['qty']}주를 모두 팝니다. 프로그램 화면에서도 할 수 있습니다.")
+                f"손절을 누르고 한 번 더 확인하면 시장가로 {r['qty']}주를 모두 팝니다 (절반 매도는 절반만). 프로그램 화면에서도 할 수 있습니다.")
         self.e.log("warn", f"내 주식 {r['name']} 손절선 도달 ({r['pct'] * 100:+.1f}%) · 손절할지 확인을 기다립니다", "alert")
         await self._send(r, text, "손절", "오늘은 보류", "stop")
 
@@ -311,7 +316,7 @@ class MyStocks:
                 f"평가 {fmt_money(m, r['pnl'], signed=True)} ({r['pct'] * 100:+.1f}%) · 지금 다 팔면 수수료·세금 빼고 약 "
                 f"{fmt_money(m, r['net_if_sold'], signed=True)}\n\n"
                 f"'전부 매도'를 누르고 한 번 더 확인하면 시장가로 {r['qty']}주를 모두 팝니다. "
-                f"절반만 팔기는 프로그램 화면에서 할 수 있습니다.")
+                f"'절반 매도'는 절반만 팝니다.")
         self.e.log("info", f"내 주식 {r['name']} {'익절선 도달' if kind == 'tp' else '급등'} ({why}) · 팔지 확인을 기다립니다", "alert")
         await self._send(r, text, "전부 매도", "계속 보유", kind)
 
@@ -325,8 +330,8 @@ class MyStocks:
         self.e.log("info", f"내 주식 {name}: 오늘은 {what}", "alert")
         return {"ok": True, "msg": f"{name} 오늘은 {what}합니다 (내일 다시 확인)"}
 
-    async def sell(self, sym: str, frac: float = 1.0) -> dict:
-        """사용자가 확인한 매도: 사용자 몫 전부(frac=1) 또는 일부를 시장가로."""
+    async def sell(self, sym: str, frac: float = 1.0, qty: int | None = None) -> dict:
+        """사용자가 확인한 매도: 사용자 몫 전부(frac=1) 또는 일부(frac, 또는 주 수 qty)를 시장가로."""
         r = next((x for x in self.rows if x["symbol"] == sym), None)
         if r is None:
             return {"ok": False, "msg": "지금 보유 목록에 없는 종목입니다"}
@@ -334,7 +339,10 @@ class MyStocks:
             return {"ok": False, "msg": "정규장 시간에만 팔 수 있습니다. 장이 열리면 다시 눌러 주세요"}
         if sym in self.busy:
             return {"ok": False, "msg": "이미 주문 중입니다"}
-        qty = int(r["qty"]) if frac >= 1 else max(1, int(r["qty"] * frac))
+        if qty is not None:
+            qty = max(1, min(int(qty), int(r["qty"])))
+        else:
+            qty = int(r["qty"]) if frac >= 1 else max(1, int(r["qty"] * frac))
         self.busy.add(sym)
         try:
             got, px, cost, why = await self.e.lane_trade(sym, "SELL", qty, r["last"], "my")

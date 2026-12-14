@@ -114,6 +114,12 @@ def _saver(runner) -> dict | None:
         for i in v["basket"]],
         "넣은 돈 합계": round(v["invested"]), "평가액 합계": round(v["value"]), "손익 합계": round(v["gain"]),
         "매수 횟수": v["n"], "마지막 매수": v["last"], "오늘 산 날": v["done_day"], "메모": v["note"],
+        "사는 규칙": ("거래일마다 '매 거래일 금액'을 모은 돈에 더하고, 10시 이후 하루 한 번 산다 (개장 직후 흔들림 피함). "
+                  "모은 돈이 목표 비율보다 가장 모자란 종목의 1주 값이 될 때만 1주씩 사고, 모자라면 다음 날로 넘긴다. "
+                  "단타 운용 금액 몫은 남겨 두고 그 위의 주문가능 금액으로만 산다. 봇이 같은 종목을 단타 중이거나 자동 매매가 "
+                  "꺼져 있으면 기다린다. 파는 일은 없다."),
+        "모은 돈 (아직 안 쓴)": round(v["carry"]),
+        "오늘 차례": _saver_today(kr, v),
         "계획 출처": v.get("plan_from") or "", "실거래 여부": kr.mode == "live"}
     al = getattr(runner, "alloc", None)
     if al is not None:
@@ -121,6 +127,24 @@ def _saver(runner) -> dict | None:
         if plan:
             out["프로그램 제안(장기 계획)"] = [{k: i.get(k) for k in ("title", "detail", "why")} for i in plan][:2]
     return out
+
+
+def _saver_today(kr, v: dict) -> str:
+    try:
+        from execution.saver import START
+        now = kr.clock.now()
+        day = now.date().isoformat()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not v["on"]:
+        return "꺼져 있음"
+    if v["done_day"] == day:
+        return f"오늘 차례 끝남 ({v['note']})"
+    if now.time() < START:
+        return f"아직 10시 전이라 기다리는 중 (지금 {now.strftime('%H:%M')})"
+    if getattr(kr.phase, "value", "") not in ("TRADING", "NO_NEW_ENTRY"):
+        return f"장 상태가 '{kr.phase.label}'이라 기다리는 중"
+    return f"10시가 지나 곧 확인 (메모: {v['note']})"
 
 
 def _coins(runner) -> dict:

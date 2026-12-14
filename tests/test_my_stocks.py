@@ -76,7 +76,7 @@ def test_asks_once_and_sells_only_on_accept():
     my = MyStocks(e)
     asked = []
 
-    async def propose(text, acc, dec, dl, key, al="수락"):
+    async def propose(text, acc, dec, dl, key, al="수락", *ex):
         asked.append((text, acc, dec, key))
         return True
     my.propose = propose
@@ -126,7 +126,7 @@ def test_take_profit_asks_and_half_sell():
     my = MyStocks(e)
     asked = []
 
-    async def propose(text, acc, dec, dl, key, al="수락"):
+    async def propose(text, acc, dec, dl, key, al="수락", *ex):
         asked.append((text, acc, dec, dl, key, al))
     my.propose = propose
     rows = my.refresh(_up_holds())
@@ -193,3 +193,27 @@ def test_spike_ignored_while_in_loss():
     my.refresh([Holding("000660", "SK하이닉스", 4, 260_000, 240_000)])   # 평균보다 아래 (−7.7%)
     asyncio.run(my.check())
     assert not asked and my.rows[0]["up"] is None
+
+
+def test_alert_has_half_button_that_sells_half():
+    e = _Eng()
+    e.pf.baseline["000660"] = 4
+    my = MyStocks(e)
+    asked = []
+
+    async def propose(text, acc, dec, dl, key, al="수락", *ex):
+        asked.append(ex)
+    my.propose = propose
+    my.refresh(_up_holds())
+    asyncio.run(my.check())
+    half, label = asked[0]
+    assert label == "절반 매도 (2주)"
+    assert "2주" in asyncio.run(half()) and e.sold == [("000660", "SELL", 2)]
+
+
+def test_sell_exact_qty():
+    e = _Eng()
+    e.pf.baseline["000660"] = 4
+    my = MyStocks(e)
+    my.refresh(_up_holds())
+    assert asyncio.run(my.sell("000660", qty=3))["ok"] and e.sold == [("000660", "SELL", 3)]

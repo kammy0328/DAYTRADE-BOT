@@ -2967,6 +2967,19 @@ class Engine:
             await self._exit(sym, p.qty, ExitReason.MANUAL, "수동 청산")
             if self.om.active_order(sym) is None and sym in self.pf.positions:
                 return {"ok": False, "msg": "청산 주문이 거부됐습니다. 활동 기록을 확인해 주세요"}
+        elif cmd == "close_part":                     # 텔레그램 '인버스 절반 매도' 같은 일부 청산
+            a = arg if isinstance(arg, dict) else {}
+            sym = str(a.get("symbol") or "")
+            p = self.pf.positions.get(sym)
+            if not p:
+                return {"ok": False, "msg": "이미 청산됐거나 보유하지 않은 종목입니다"}
+            q = max(1, min(int(a.get("qty") or 0), p.qty))
+            if q >= p.qty:
+                p.exiting = True
+            await self._exit(sym, q, ExitReason.MANUAL, f"수동 일부 청산 {q}/{p.qty}주" if q < p.qty else "수동 청산")
+            if self.om.active_order(sym) is None and self.pf.positions.get(sym) is p and p.qty > 0 and q >= p.qty:
+                return {"ok": False, "msg": "청산 주문이 거부됐습니다. 활동 기록을 확인해 주세요"}
+            return {"ok": True, "msg": f"{self.scanner.name(sym)} {q}주 청산 주문을 냈습니다"}
         elif cmd == "reset_kill":
             if self.mode == "live":
                 return {"ok": False, "msg": "실거래 모드에서는 당일 킬 스위치를 해제할 수 없습니다"}

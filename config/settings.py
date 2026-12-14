@@ -131,6 +131,7 @@ class ScannerSettings:
     rvol_lookback_days: int = 5
     vi_cooldown_s: int = 300          # VI 해제 후 진입 보류 시간
     spike_block_pct: float = 0.05     # 최근 3분 내 +5% 이상 단발 급등이면 추격 금지
+    min_amt5m: float = 0.0            # 최근 5분 거래대금 하한 (단기 수급이 몰린 종목만, 0 = 안 씀). 12-14 제주항공 같은 종목 후보
 
 
 @dataclass

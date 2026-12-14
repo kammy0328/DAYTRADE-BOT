@@ -891,13 +891,96 @@ class Runner:
             except asyncio.TimeoutError:
                 pass
 
-    async def _my_propose(self, text, accept, decline, decline_label, key, accept_label="수락") -> bool:
+    async def _my_propose(self, text, accept, decline, decline_label, key, accept_label="수락", extra=None,
+                          extra_label="") -> bool:
         tg = getattr(self, "_tg", None)
         if tg is None or not tg.enabled:
             return False
         if getattr(tg, "resolver", None) is None:
             tg.resolver = self._tg_resolve
-        return bool(await tg.propose(text, accept, decline, decline_label, key=key, accept_label=accept_label))
+        return bool(await tg.propose(text, accept, decline, decline_label, key=key, accept_label=accept_label,
+                                     extra=extra, extra_label=extra_label))
+
+    # ------------------------------------------------------------------ 텔레그램 '제주항공 절반 매도'
+    def _tg_holdings(self) -> list[dict]:
+        """매도할 수 있는 것: 봇 포지션(국내·미국 실거래)과 내 주식."""
+        out = []
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            for sym, p in list(e.pf.positions.items()):
+                out.append({"m": m, "e": e, "kind": "bot", "symbol": sym, "name": p.name or e.scanner.name(sym),
+                            "qty": int(p.qty), "avg": float(p.avg_price), "last": float(e.last_price(sym) or p.last_price or 0)})
+            my = getattr(e, "my", None)
+            for r in (getattr(my, "rows", None) or []):
+                if int(r.get("qty") or 0) > 0:
+                    out.append({"m": m, "e": e, "kind": "my", "symbol": r["symbol"], "name": r["name"], "qty": int(r["qty"]),
+                                "avg": float(r["avg"]), "last": float(r.get("last") or 0)})
+        return out
+
+    @staticmethod
+    def _norm(s: str) -> str:
+        return "".join(str(s).lower().split())
+
+    async def _tg_sell(self, text: str) -> str | None:
+        """'제주항공 절반 매도' → 보유 종목을 찾아 확인 버튼. 실행은 버튼 두 번(정말 매도)으로만."""
+        from core.market import fmt_money, fmt_px
+        from notify.telegram_control import parse_sell
+        name, frac, qty = parse_sell(text)
+        hold = self._tg_holdings()
+        if not name:
+            if not hold:
+                return "팔 수 있는 보유 종목이 없습니다."
+            return "어떤 종목을 팔지 함께 보내 주세요. 예: 제주항공 절반 매도\n보유: " + ", ".join(
+                sorted({h["name"] for h in hold}))[:600]
+        q = self._norm(name)
+        exact = [h for h in hold if q in (self._norm(h["name"]), self._norm(h["symbol"]))]
+        cands = exact or [h for h in hold if q in self._norm(h["name"]) or q == self._norm(h["symbol"])]
+        if not cands:
+            if not hold:
+                return f"'{name}': 지금 보유한 종목이 없습니다."
+            return f"보유 종목에서 '{name}'을(를) 찾지 못했습니다.\n보유: " + ", ".join(sorted({h["name"] for h in hold}))[:600]
+        if len({h["symbol"] for h in cands}) > 1:
+            return f"'{name}'에 맞는 종목이 여럿입니다. 이름을 더 정확히 보내 주세요: " + ", ".join(sorted({h["name"] for h in cands}))
+        tg = getattr(self, "_tg", None)
+        if tg is None:
+            return "텔레그램이 꺼져 있습니다."
+        for h in cands:                          # 같은 종목을 봇과 내가 따로 들고 있으면 둘 다 따로 묻는다
+            n_all = h["qty"]
+            if qty is not None:
+                n = max(1, min(qty, n_all))
+            elif frac is not None:
+                n = n_all if frac >= 1 else max(1, int(n_all * frac))
+            else:
+                n = None
+            who = "내 주식" if h["kind"] == "my" else "봇 포지션"
+            pct = (h["last"] / h["avg"] - 1) * 100 if h["avg"] and h["last"] else 0.0
+            pnl = (h["last"] - h["avg"]) * n_all if h["last"] else 0.0
+            head = (f"📤 매도 확인: {h['name']} ({who})\n"
+                    f"{n_all}주 · 평균 {fmt_px(h['symbol'], h['avg'])} → 지금 {fmt_px(h['symbol'], h['last'])} "
+                    f"({pct:+.1f}%, {fmt_money(h['m'], pnl, signed=True)})\n")
+
+            def runner(h=h):
+                async def go(n: int) -> str:
+                    if h["kind"] == "my":
+                        return (await h["e"].my.sell(h["symbol"], qty=n))["msg"]
+                    r = await h["e"].command("close_part", {"symbol": h["symbol"], "qty": n})
+                    return r.get("msg") or ("청산 주문을 냈습니다" if r.get("ok") else "청산하지 못했습니다")
+                return go
+            go = runner()
+
+            async def cancel(h=h) -> str:
+                return f"{h['name']} 매도를 취소했습니다"
+            if n is not None:
+                label = "전부" if n >= n_all else f"{n}주"
+                await tg.propose(head + f"\n'{label} 매도'를 누르고 한 번 더 확인하면 시장가로 {n}주를 팝니다.",
+                                 lambda go=go, n=n: go(n), cancel, "취소", ttl_s=600, accept_label=f"{label} 매도 ({n}주)")
+            else:
+                half = n_all // 2
+                await tg.propose(head + "\n얼마나 팔지 고른 뒤 한 번 더 확인하면 시장가로 팝니다.",
+                                 lambda go=go, n_all=n_all: go(n_all), cancel, "취소", ttl_s=600,
+                                 accept_label=f"전부 매도 ({n_all}주)",
+                                 **({"extra": (lambda go=go, half=half: go(half)), "extra_label": f"절반 매도 ({half}주)"}
+                                    if half >= 1 else {}))
+        return ""
 
     def _my_resolve(self, key: str):
         """내 주식 버튼 (key = my(손절선)/ms(차트 손절 신호)/mu(익절·급등) + 시장 2자 + 종목 + 날짜 10자):
@@ -915,7 +998,13 @@ class Runner:
 
         async def decline() -> str:
             return my.hold(sym, "up" if up else "sig" if sig else "stop")["msg"]
-        return (accept, decline, "계속 보유", "전부 매도") if up else (accept, decline, "오늘은 보류", "손절")
+
+        async def half() -> str:
+            return (await my.sell(sym, 0.5))["msg"]
+        r = next((x for x in my.rows if x["symbol"] == sym), None)
+        n2 = int((r or {}).get("qty") or 0) // 2
+        ex = (half, f"절반 매도 ({n2}주)") if n2 >= 1 else (None, "")
+        return (accept, decline, "계속 보유", "전부 매도", *ex) if up else (accept, decline, "오늘은 보류", "손절", *ex)
 
     def _tg_resolve(self, key: str):
         """다시 켠 뒤 눌린 텔레그램 버튼: 같은 제안이 아직 남아 있으면 그 제안의 수락·거절."""
@@ -1644,6 +1733,7 @@ class Runner:
         sec = next(iter(self.settings_by_market.values())).secrets
         tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
         tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
+        tg.on_sell = self._tg_sell
         for _e in self.engines.values():          # 내 주식 손절 확인: 그때그때 지금 텔레그램으로
             if getattr(_e, "my", None) is not None:
                 _e.my.propose = self._my_propose
@@ -2176,7 +2266,7 @@ class Runner:
             await self._tg.stop()
             from notify.telegram_control import TelegramControl
             self._tg = TelegramControl(token, chat, self.engines)
-            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve
+            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve; self._tg.on_sell = self._tg_sell
             if self.settings.mode in ("paper", "live"):
                 self._tg.start()
         logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 
@@ -17,12 +18,52 @@ import aiohttp
 
 log = logging.getLogger("telegram.control")
 
+_SELL_WORD = re.compile(r"(매도|팔아|팔자|팔래|팔기|팔어|정리해|청산|손절해|익절해|sell)", re.I)
+_QTY_WORD = re.compile(r"(절반|반만|반\s|반$|\d+(\.\d+)?\s*%|퍼센트|프로|\d+\s*주|전부|전량|모두|다\s|다$|싹|전체|1/2|1/3|2/3|3분의|반\s*매도)")
+
+
+def is_sell_text(text: str) -> bool:
+    """'제주항공 절반 매도' 처럼 종목 + 양 + 매도 말이 있으면 매도 요청. 질문(왜/?)은 묻기로 보낸다."""
+    t = text.strip()
+    if "?" in t or "왜" in t or "할까" in t or "될까" in t or "어때" in t or "안 " in t or "않" in t or len(t) > 60:
+        return False
+    return bool(_SELL_WORD.search(t))
+
+
+def parse_sell(text: str) -> tuple[str, float | None, int | None]:
+    """→ (종목 이름 부분, 비율 0~1, 주 수). 비율·주 수가 없으면 (이름, None, None)."""
+    t = " " + text.strip() + " "
+    frac: float | None = None
+    qty: int | None = None
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(%|퍼센트|프로)", t)
+    if m:
+        frac = max(0.0, min(1.0, float(m.group(1)) / 100))
+    elif re.search(r"(\d)\s*/\s*(\d)", t):
+        a, b = re.search(r"(\d)\s*/\s*(\d)", t).groups()
+        frac = int(a) / int(b) if int(b) else None
+    elif re.search(r"(\d)\s*분의\s*(\d)", t):
+        b, a = re.search(r"(\d)\s*분의\s*(\d)", t).groups()
+        frac = int(a) / int(b) if int(b) else None
+    elif re.search(r"(절반|반만|\s반\s|반매도|반\s*팔)", t):
+        frac = 0.5
+    elif re.search(r"(전부|전량|모두|\s다\s|싹|전체)", t):
+        frac = 1.0
+    m2 = re.search(r"(\d+)\s*주", t)
+    if m2 and frac is None:
+        qty = int(m2.group(1))
+    name = re.sub(r"(\d+(?:\.\d+)?\s*(%|퍼센트|프로|주)|\d\s*/\s*\d|\d\s*분의\s*\d|절반|반만|전부|전량|모두|싹|전체|"
+                  r"매도|팔아줘|팔아|팔자|팔래|팔기|팔어|정리해줘|정리해|청산해줘|청산|손절해줘|손절해|익절해줘|익절해|해줘|줘|sell|"
+                  r"좀|만|지금|시장가로|시장가|바로|빨리|해)", " ", t, flags=re.I)
+    name = re.sub(r"\s(다|반)\s", " ", " " + name + " ")
+    return " ".join(name.split()), frac, qty
+
 HELP = ("단타봇 원격 조작\n"
         "/status 오늘 손익·보유 종목·상태\n"
         "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
         "/go 자동 매매 시작\n"
         "/close 보유 포지션 전부 시장가 종료 (60초 안에 /confirm 필요)\n"
         "/my 토스에서 직접 산 내 주식 수익률 (손절선 아래·익절선 위·하루 급등이면 매도 확인 버튼이 옵니다)\n"
+        "매도: '제주항공 절반 매도', '손오공 30% 팔아', '삼성전자 10주 매도', '인버스 전부 청산' 처럼 보내면 확인 버튼이 옵니다\n"
         "그 밖의 글은 봇에게 묻기로 답합니다 (예: 지금 왜 안 사?). /new 대화 새로 시작")
 
 
@@ -32,6 +73,7 @@ class TelegramControl:
         self.chat_id = str(chat_id).strip()
         self.engines = engines
         self.on_ask = None            # async (q, clear) -> dict: 명령이 아닌 글은 '봇에게 묻기'로 (Runner 가 설정)
+        self.on_sell = None           # async (text) -> str | None: '제주항공 절반 매도' 같은 글 → 확인 버튼 (Runner 가 설정)
         self.base = api_base or f"https://api.telegram.org/bot{token}"
         self._sf = session_factory or (lambda: aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)))
         self._session: aiohttp.ClientSession | None = None
@@ -110,15 +152,23 @@ class TelegramControl:
 
     # ------------------------------------------------------------------ 제안 버튼 (수락·거절)
     @staticmethod
-    def _kb(pid: str, armed: bool = False, decline_label: str = "거절", accept_label: str = "수락") -> dict:
+    def _kb(pid: str, armed: bool = False, decline_label: str = "거절", accept_label: str = "수락",
+            extra_label: str = "", armed_kind: str = "y") -> dict:
         if armed:
-            return {"inline_keyboard": [[{"text": f"✅ 정말 {accept_label}", "callback_data": f"y:{pid}"},
+            lab = extra_label if armed_kind == "z" else accept_label
+            return {"inline_keyboard": [[{"text": f"✅ 정말 {lab}", "callback_data": f"{armed_kind}:{pid}"},
                                          {"text": "취소", "callback_data": f"c:{pid}"}]]}
-        return {"inline_keyboard": [[{"text": accept_label, "callback_data": f"a:{pid}"},
-                                     {"text": decline_label, "callback_data": f"d:{pid}"}]]}
+        row = [{"text": accept_label, "callback_data": f"a:{pid}"}]
+        if extra_label:                                   # 예: 전부 매도 · 절반 매도 · 계속 보유
+            row.append({"text": extra_label, "callback_data": f"x:{pid}"})
+        row.append({"text": decline_label, "callback_data": f"d:{pid}"})
+        return {"inline_keyboard": [row]}
+
+    def _kb_of(self, pid: str, p: dict) -> dict:
+        return self._kb(pid, decline_label=p["dl"], accept_label=p.get("al", "수락"), extra_label=p.get("el", ""))
 
     async def propose(self, text: str, accept, decline, decline_label: str = "거절", ttl_s: float = 86400,
-                      key: str | None = None, accept_label: str = "수락") -> str | None:
+                      key: str | None = None, accept_label: str = "수락", extra=None, extra_label: str = "") -> str | None:
         """수락·거절 버튼이 붙은 제안. accept/decline 은 결과 문구를 돌려주는 async 함수. 수락은 한 번 더 눌러야 실행.
         key 를 주면 버튼에 담아, 프로그램을 다시 켠 뒤 눌러도 resolver 로 지금 제안을 찾아 실행한다."""
         if not self.enabled:
@@ -127,10 +177,10 @@ class TelegramControl:
         now = time.monotonic()
         self._props = {k: v for k, v in self._props.items() if v["until"] > now}
         self._props[pid] = {"accept": accept, "decline": decline, "until": now + ttl_s, "armed": 0.0, "dl": decline_label,
-                            "al": accept_label}
+                            "al": accept_label, "extra": extra, "el": extra_label if extra else ""}
         try:
             await self._api("sendMessage", chat_id=self.chat_id, text=text, disable_web_page_preview=True,
-                            reply_markup=self._kb(pid, decline_label=decline_label, accept_label=accept_label))
+                            reply_markup=self._kb_of(pid, self._props[pid]))
         except Exception as e:  # noqa: BLE001
             log.warning("텔레그램 제안 보내기 실패 %r", e)
             self._props.pop(pid, None)
@@ -163,28 +213,35 @@ class TelegramControl:
             got = self.resolver(pid[1:])                 # 다시 켠 뒤: 아직 남아 있는 제안이면 이어서
             if got:
                 acc, dec, dl = got[:3]
+                ex = got[4] if len(got) > 4 else None
                 p = self._props[pid] = {"accept": acc, "decline": dec, "until": now + 86400, "armed": 0.0, "dl": dl,
-                                        "al": got[3] if len(got) > 3 else "수락"}
+                                        "al": got[3] if len(got) > 3 else "수락", "extra": ex,
+                                        "el": (got[5] if len(got) > 5 else "") if ex else ""}
         if p is None or p["until"] < now:
             await self._answer(cq, "지난 제안입니다. 프로그램 대시보드에서 확인하세요")
             await self._set_kb(cq, None)
             return "만료"
-        if kind == "a":
+        if kind in ("a", "x"):
+            if kind == "x" and not p.get("extra"):
+                return None
             p["armed"] = now + 60
-            await self._set_kb(cq, self._kb(pid, armed=True, accept_label=p.get("al", "수락")))
+            p["armk"] = "z" if kind == "x" else "y"
+            await self._set_kb(cq, self._kb(pid, armed=True, accept_label=p.get("al", "수락"), extra_label=p.get("el", ""),
+                                            armed_kind=p["armk"]))
             await self._answer(cq, "한 번 더 눌러야 적용됩니다 (60초)")
             return "확인 대기"
         if kind == "c":
             p["armed"] = 0.0
-            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"], accept_label=p.get("al", "수락")))
+            await self._set_kb(cq, self._kb_of(pid, p))
             await self._answer(cq, "취소했습니다")
             return "취소"
-        if kind == "y" and p["armed"] < now:
+        if kind in ("y", "z") and (p["armed"] < now or p.get("armk", "y") != kind):
             p["armed"] = 0.0
-            await self._set_kb(cq, self._kb(pid, decline_label=p["dl"], accept_label=p.get("al", "수락")))
-            await self._answer(cq, f"시간이 지났습니다. {p.get('al', '수락')}을 다시 눌러 주세요")
+            await self._set_kb(cq, self._kb_of(pid, p))
+            lab = p.get("el") if kind == "z" else p.get("al", "수락")
+            await self._answer(cq, f"시간이 지났습니다. {lab}을 다시 눌러 주세요")
             return "확인 만료"
-        fn = p["accept"] if kind == "y" else p["decline"] if kind == "d" else None
+        fn = p["accept"] if kind == "y" else p.get("extra") if kind == "z" else p["decline"] if kind == "d" else None
         if fn is None:
             return None
         self._props.pop(pid, None)
@@ -194,7 +251,7 @@ class TelegramControl:
         except Exception as e:  # noqa: BLE001
             out = f"적용하지 못했습니다: {e!r}"[:200]
         await self._answer(cq, out)
-        await self.reply(("✅ " if kind == "y" else "🙅 ") + out)
+        await self.reply(("✅ " if kind in ("y", "z") else "🙅 ") + out)
         return out
 
     # ------------------------------------------------------------------ 명령 처리
@@ -205,6 +262,18 @@ class TelegramControl:
             return None                                  # 등록 안 된 대화는 답도 하지 않음
         if msg.get("date", 0) < self._started - 5:
             return None
+        cmd0 = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        if self.on_sell is not None and (cmd0 in ("/sell", "/매도") or (not cmd0 and is_sell_text(text))):
+            try:
+                out = await self.on_sell(text.split(None, 1)[1] if cmd0 and len(text.split(None, 1)) > 1 else
+                                         ("" if cmd0 else text))
+            except Exception as e:  # noqa: BLE001
+                log.warning("텔레그램 매도 요청 실패 %r", e)
+                out = f"매도 요청을 처리하지 못했습니다: {e!r}"[:200]
+            if out is not None:                          # None: 보유 종목과 안 맞는 말 → 묻기로
+                if out:
+                    await self.reply(out)
+                return out or "(매도 제안)"
         if not text.startswith("/") or text.split()[0].split("@")[0].lower() in ("/ask", "/q", "/new"):
             if self.on_ask is None:
                 return None

@@ -1,0 +1,105 @@
+"""텔레그램 '제주항공 절반 매도' (12-14): 말 알아듣기, 세 번째 버튼(절반 매도)도 두 번 눌러야 실행."""
+from notify.telegram_control import TelegramControl, is_sell_text, parse_sell
+from tests.test_tg_buttons import _cq, _tc
+
+
+def test_parse_sell_words():
+    assert parse_sell("제주항공 절반 매도") == ("제주항공", 0.5, None)
+    assert parse_sell("손오공 30% 팔아") == ("손오공", 0.3, None)
+    assert parse_sell("삼성전자 10주 매도") == ("삼성전자", None, 10)
+    assert parse_sell("KODEX 인버스 다 팔아") == ("KODEX 인버스", 1.0, None)
+    assert parse_sell("제주항공 매도") == ("제주항공", None, None)
+    assert is_sell_text("제주항공 반 팔아줘") and is_sell_text("인버스 청산")
+    for q in ("오늘 왜 장기투자 안 사?", "제주항공 팔까?", "왜 인버스 매도 안 했어", "인버스 매도 안 해"):
+        assert not is_sell_text(q), q
+
+
+async def test_extra_button_needs_second_tap():
+    t, calls = _tc()
+    ran = []
+
+    async def acc():
+        ran.append("all")
+        return "전부"
+
+    async def half():
+        ran.append("half")
+        return "절반"
+
+    async def dec():
+        return "취소"
+    pid = await t.propose("매도", acc, dec, "취소", extra=half, extra_label="절반 매도 (5주)")
+    row = calls[-1][1]["reply_markup"]["inline_keyboard"][0]
+    assert [b["text"] for b in row] == ["수락", "절반 매도 (5주)", "취소"]
+    assert await t.handle_button(_cq(f"x:{pid}")) == "확인 대기" and ran == []
+    assert await t.handle_button(_cq(f"y:{pid}")) == "확인 만료" and ran == []       # 절반을 눌렀는데 '정말 수락'은 무효
+    assert await t.handle_button(_cq(f"x:{pid}")) == "확인 대기"
+    assert await t.handle_button(_cq(f"z:{pid}")) == "절반" and ran == ["half"]
+
+
+async def test_sell_text_goes_to_on_sell_and_falls_back_to_ask():
+    t, calls = _tc()
+    got, asked = [], []
+
+    async def on_sell(text):
+        got.append(text)
+        return None if "없는" in text else ""
+
+    async def on_ask(q, clear):
+        asked.append(q)
+        return {"ok": True, "answer": "답"}
+    t.on_sell, t.on_ask = on_sell, on_ask
+    t._started = 0
+    msg = lambda s: {"chat": {"id": 777}, "text": s, "date": 10}      # noqa: E731
+    assert await t.handle(msg("제주항공 절반 매도")) == "(매도 제안)" and got == ["제주항공 절반 매도"]
+    assert await t.handle(msg("/sell 손오공 30%")) == "(매도 제안)" and got[-1] == "손오공 30%"
+    assert await t.handle(msg("없는종목 매도")) == "(묻기)"
+    assert await t.handle(msg("오늘 왜 장기투자 안 사?")) == "(묻기)" and len(got) == 3
+
+
+async def test_runner_tg_sell_finds_holding_and_runs_exact_qty():
+    import types
+    import main
+    sold, cmds = [], []
+
+    class _My:
+        rows = [{"symbol": "089590", "name": "제주항공", "qty": 1426, "avg": 9800.0, "last": 11000.0}]
+
+        async def sell(self, sym, frac=1.0, qty=None):
+            sold.append((sym, qty))
+            return {"ok": True, "msg": f"제주항공 {qty}주 매도"}
+
+    class _P:
+        name, qty, avg_price, last_price = "KODEX 인버스", 100, 4000.0, 4100.0
+
+    class _E:
+        market = "KR"
+        my = _My()
+        pf = types.SimpleNamespace(positions={"114800": _P()})
+        scanner = types.SimpleNamespace(name=lambda s: s)
+
+        def last_price(self, s):
+            return 4100.0
+
+        async def command(self, cmd, arg=None):
+            cmds.append((cmd, arg))
+            return {"ok": True, "msg": "청산 주문"}
+    t, calls = _tc()
+    r = types.SimpleNamespace(engines={"KR": _E()}, _tg=t)
+    r._tg_holdings = types.MethodType(main.Runner._tg_holdings, r)
+    r._norm = main.Runner._norm
+    sell = types.MethodType(main.Runner._tg_sell, r)
+    assert await sell("제주항공 절반 매도") == ""
+    pid = calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"][2:]
+    assert "713주" in calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["text"]
+    await t.handle_button(_cq(f"a:{pid}"))
+    await t.handle_button(_cq(f"y:{pid}"))
+    assert sold == [("089590", 713)]
+    assert await sell("인버스 매도") == ""                                   # 양을 안 정하면 전부·절반 버튼
+    row = calls[-1][1]["reply_markup"]["inline_keyboard"][0]
+    assert [b["text"] for b in row] == ["전부 매도 (100주)", "절반 매도 (50주)", "취소"]
+    pid = row[1]["callback_data"][2:]
+    await t.handle_button(_cq(f"x:{pid}"))
+    await t.handle_button(_cq(f"z:{pid}"))
+    assert cmds == [("close_part", {"symbol": "114800", "qty": 50})]
+    assert "찾지 못했습니다" in await sell("에코프로 매도")

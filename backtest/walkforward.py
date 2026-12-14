@@ -161,6 +161,7 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             # 12-10 '급등주 미리 찾아 들어가기': 시초 갭으로 시작한 종목 · 전일 급등주 다음 날 (리플레이로 겨룸, 이길 때만 바뀜)
             # 시초 구간 돌파(ORB)는 12-07 전 종목 대상으로 국내 -6.4%·미국 -5.0% 였다 → 갭 종목만 + 단계 청산으로 다시 본다
             **_surge(market),
+            **_flow(market),
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
             "pos3": {"risk.max_positions": 3, "risk.max_weight": 0.3},          # 3종목까지, 종목당 30%
@@ -170,6 +171,20 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             **missed_candidates.active(market),          # 막힌 신호가 자꾸 올랐던 조건만 한 단계 낮춘 후보
             **ai_candidates.active(market),            # Claude 가 제안한 후보 (최대 2개, 똑같이 리플레이로 검증)
             **explore.active(market)}                  # 조합 탐색에서 올린 조합 (최대 3개, 앞으로 검증을 통과해야 고름)
+
+
+def _flow(market: str) -> dict:
+    """12-14 '거래대금·단기 수급 몰린 종목' (사용자가 제주항공으로 크게 번 날). 지금 국내 1등 위에서:
+    감시 등락률 상한 12% → 20%, 상한가 근접 차단 22% → 25%, 3분 +5% 급등 차단 → +8%, 최근 5분 거래대금 하한.
+    리플레이로 겨뤄 운을 빼고도 이길 때만 자동으로 바뀐다 (국내만, 미국은 거래대금 단위가 달라 따로)."""
+    if market != "KR":
+        return {}
+    wide = {**_INV60, "regime.inverse_risk": 0.0075, "scanner.change_max": 0.20, "scanner.overheat_block": 0.25,
+            "scanner.spike_block_pct": 0.08}
+    return {"flow_wide": wide,
+            "flow_amt20": {**wide, "scanner.min_amt5m": 2_000_000_000},
+            "flow_amt50": {**wide, "scanner.min_amt5m": 5_000_000_000},
+            "flow_amt20_r5": {**wide, "scanner.min_amt5m": 2_000_000_000, "strategy.max_turnover_rank": 5}}
 
 
 def _surge(market: str) -> dict:
