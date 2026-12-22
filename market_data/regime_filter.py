@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from broker.base_client import BrokerError, MarketDataClient
+from core.repeat_log import RepeatWarn
 from market_data.candle_builder import CandleBuilder, floor_time
 
 log = logging.getLogger("regime")
@@ -53,6 +54,7 @@ class RegimeFilter:
         self.symbol_cooldown: dict[str, datetime] = {}
         self._last_candle_sync: datetime | None = None
         self._last_display: datetime | None = None
+        self._warn = RepeatWarn(log)       # 12-23: 허용 IP 차단 중 같은 실패가 몇 초마다 찍혔다
 
     @property
     def locked(self) -> bool:
@@ -82,8 +84,9 @@ class RegimeFilter:
         try:
             prices = await (self._proxy_prices(syms) if self.proxy else self.md.get_index_prices(syms))
         except BrokerError as e:
-            log.warning("지수 조회 실패: %s", e)
+            self._warn.warn("index", "지수 조회 실패: %s", e)
             return
+        self._warn.ok("index")
         need_candles = self._last_candle_sync is None or now - self._last_candle_sync >= timedelta(seconds=60)
         for sym, st in self.indices.items():
             if sym in prices:

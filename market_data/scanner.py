@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from broker.base_client import BrokerError, MarketDataClient, StockInfo
 from core.market import market_of, sec_of
+from core.repeat_log import RepeatWarn
 from market_data.candle_builder import CandleBuilder
 
 log = logging.getLogger("scanner")
@@ -174,6 +175,14 @@ class Scanner:
         wc.fetched = now
         return types
 
+    @property
+    def _warn(self) -> RepeatWarn:
+        """12-23: 허용 IP 차단 중 랭킹 실패가 몇 초마다 찍혔다. 같은 실패는 10분에 한 번만 남긴다."""
+        rw = self.__dict__.get("_repeat_warn")
+        if rw is None:
+            rw = self.__dict__["_repeat_warn"] = RepeatWarn(log)
+        return rw
+
     # ------------------------------------------------------------------ 스캔
     async def scan(self) -> list[WatchItem]:
         now = self.clock.now()
@@ -182,10 +191,11 @@ class Scanner:
             try:
                 got = await self.md.get_rankings(kind, 100, True, market=self.s.market)
             except BrokerError as e:
-                log.warning("랭킹 조회 실패(%s): %s", kind, e)
+                self._warn.warn(f"rank:{kind}", "랭킹 조회 실패(%s): %s", kind, e)   # 같은 실패는 10분에 한 번만
                 if i == 0:
                     return list(self.watch.values())
                 continue
+            self._warn.ok(f"rank:{kind}")
             for r in got:
                 if r.symbol not in seen:
                     seen.add(r.symbol)
