@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from coin import strategies as S
+from core.live_lock import live_lock
 
 log = logging.getLogger("coin")
 COINS = ("BTC", "ETH")
@@ -87,7 +88,7 @@ class Lane:
         n, names = 0, []
         for c in COINS:
             cc = self.st["coins"][c]
-            if cc["mode"] != "paper":
+            if cc["mode"] != "paper" or (cc["pos"] or {}).get("live"):   # 가상으로 내렸어도 실제 보유가 남아 있으면 지우지 않는다
                 continue
             n += len(cc["trades"])
             cc.update(pos=None, trades=[], since=_now(), doctor=None, vb_day=0, last_hour=0)
@@ -117,6 +118,7 @@ class Lane:
         await self._prices()
         now = _now()
         self.ensure_capital()
+        self._lock_check(now)
         for c in COINS:
             px = self.price.get(c)
             if not px:
@@ -204,6 +206,8 @@ class Lane:
         notional = cc["equity"]
         live = cc["mode"] == "live" and self.kind == "spot"
         qty = notional / px
+        if live and live_lock().on:
+            return
         if live:
             try:
                 acct = await self.hub.upbit.accounts()
@@ -272,7 +276,21 @@ class Lane:
             return False, "워크포워드 두 해 모두 이익인 전략이 없어 가상 매매만"
         if now - cc["demoted_at"] < 7 * DAY:
             return False, "최근 실거래에서 내려와 7일 쉬는 중"
+        if live_lock().on:
+            return False, "조건은 넘었지만 실거래 잠금 중이라 가상 매매만"
         return True, "조건 충족"
+
+    def _lock_check(self, now: float) -> None:
+        """실거래 잠금 중이면 실거래 코인을 가상 매매로 돌린다. 실제 보유가 있으면 규칙대로 팔 때까지 관리한다 (pos.live).
+        성적 때문에 내리는 것이 아니라서 7일 쉬기는 걸지 않는다."""
+        if not live_lock().on:
+            return
+        for c in COINS:
+            cc = self.st["coins"][c]
+            if cc["mode"] == "live":
+                cc["mode"], cc["since"] = "paper", now
+                self.note(f"{c} 실거래 잠금: 가상 매매로 돌립니다" + (" · 실제 보유분은 규칙대로 정리" if cc["pos"] else ""), tg=True)
+                self.save()
 
     def _promotion(self, now: float) -> None:
         for c in COINS:

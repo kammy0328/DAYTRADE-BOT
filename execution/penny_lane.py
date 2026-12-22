@@ -19,6 +19,8 @@ import time
 from datetime import date
 from pathlib import Path
 
+from core.live_lock import live_lock
+
 log = logging.getLogger("main")
 
 DEMOTE_DD = 0.08
@@ -119,10 +121,23 @@ class PennyLanes:
         return max(0.0, float(e.s.risk.capital) - used)
 
     # ------------------------------------------------------------------ 엔진
-    def _live_ok(self, m: str) -> bool:
+    def _acct_ok(self, m: str) -> bool:
+        """메인 단타가 실제 계좌로 도는 실행인가 (잠금과 상관없이)."""
         sh = getattr(self.r, "_shared", None)
         main = (getattr(self.r, "engines", {}) or {}).get(m)
         return bool(sh is not None and getattr(sh, "trading_enabled", False) and main is not None and main.mode == "live")
+
+    def _live_ok(self, m: str) -> bool:
+        return self._acct_ok(m) and not live_lock().on
+
+    def _off_why(self, m: str) -> str:
+        return ("실거래 잠금 중이라 가상 매매만 합니다" if self._acct_ok(m) and live_lock().on
+                else "메인 단타가 실거래가 아니라 동전주도 가상으로 돌립니다")
+
+    def _held_live(self, m: str) -> bool:
+        """동전주 탭이 실제 계좌로 산 종목이 남아 있나 (claims.json: 껐다 켜도 남는다)."""
+        from execution.claims import claims
+        return bool(claims().mine(f"penny:{m}", m))
 
     def _proven(self, m: str) -> bool:
         from config.settings import DATA_DIR
@@ -204,7 +219,8 @@ class PennyLanes:
         e = self.engines.get(m)
         today = None
         if e is None:
-            await self.start(m, live=x["mode"] == "live" and self._live_ok(m))
+            # 실제 보유가 남아 있으면 가상으로 내렸거나 잠갔어도 실거래 엔진으로 켜서 손절·익절을 이어 간다 (정리되면 가상으로)
+            await self.start(m, live=self._acct_ok(m) and (self._held_live(m) or (x["mode"] == "live" and self._live_ok(m))))
             return
         flat = not e.pf.positions and not e.om.active_orders()
         closed = not e._is_market_hours()
@@ -221,11 +237,14 @@ class PennyLanes:
                 ok, why = promote_check(self._proven(m), self._live_ok(m), x.get("demoted_at"), today)
                 note = self._proof_note(m) if not ok and self._live_ok(m) else ""
                 x["why"] = f"{why} · {note}" if note else why
+                if self._acct_ok(m) and live_lock().on:
+                    note = "검증은 통과" if self._proven(m) else self._proof_note(m)
+                    x["why"] = self._off_why(m) + (f" · {note}" if note else "")
                 if ok:
                     x.update(mode="live", since=today, bad=0)
                     log.warning("%s 동전주 탭을 실거래로 올립니다: %s", m, why)
         elif not self._live_ok(m):
-            x.update(mode="paper", why="메인 단타가 실거래가 아니라 동전주도 가상으로 돌립니다", bad=0)   # 성적 문제가 아니라 대기 없이
+            x.update(mode="paper", why=self._off_why(m), bad=0)   # 성적 문제가 아니라 대기 없이
         elif closed and not tuning and x["checked"] != today and e.phase.value in ("AFTER", "CLOSED"):
             x["checked"] = today                                      # 하루 한 번 (장 마감 뒤 새 계산 결과로)
             self._decide_live(m, e, x, today)

@@ -7,8 +7,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Callable
 
 from core.clock import Phase
+from core.live_lock import REASON as LOCK_REASON
 from core.models import EntrySignal, ExitReason, ExitSignal, Position
 from core.market import fmt_money, fmt_px
 from core.ticks import round_to_tick, tick_size
@@ -66,6 +68,7 @@ class RiskManager:
         self.manual_pause = False    # 사용자 킬스위치 (해제할 때까지 신규 진입 없음)
         self.auto_hold = ""          # 자동 판단으로 오늘 관망 / 허용 IP 불일치 같은 자동 대기 사유
         self.avail_capital: float | None = None   # 토스 주문가능 기준 굴릴 수 있는 금액 (모르면 None)
+        self.live_lock: Callable[[], bool] | None = None   # 실거래 잠금 (엔진이 실거래일 때만 연결, core/live_lock.py)
         self.armed = True            # live 는 UI 에서 '실거래 시작'을 눌러야 True
         self.capital_override: float | None = None
         self.size_factor = 1.0       # 실전 성적 감속 (1.0 = 평소, 0.5 = 절반 수량)
@@ -142,8 +145,13 @@ class RiskManager:
     # ------------------------------------------------------------------ 진입 판단
     hold_symbols: set = set()     # 하락장 인버스 '보유' 모드 종목 (엔진이 설정)
 
+    def locked(self) -> bool:
+        return self.live_lock is not None and bool(self.live_lock())
+
     def entry_block(self, symbol: str, phase: Phase, has_active_order: bool) -> str:
         now = self.clock.now()
+        if self.locked():
+            return LOCK_REASON
         if not self.armed:
             return "실거래 대기"
         if self.kill.active:
@@ -414,7 +422,7 @@ class RiskManager:
             "kill": self.kill.__dict__, "safe_mode": self.safe_mode, "manual_pause": self.manual_pause,
             "capital_set": float(self.r.capital), "avail_capital": self.avail_capital,
             "capital_max": bool(getattr(self.r, "capital_max", False)),
-            "auto_hold": self.auto_hold, "armed": self.armed,
+            "auto_hold": self.auto_hold, "armed": self.armed, "live_lock": self.locked(),
             "paused": bool(self.paused_until and self.clock.now() < self.paused_until),
             "pause_reason": self.pause_reason,
             "positions": len(self.pf.positions), "max_positions": self.tier()["max_positions"],

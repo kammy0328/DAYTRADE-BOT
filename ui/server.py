@@ -197,6 +197,7 @@ class UIServer:
         self.on_review = None        # async (force) -> dict: 주간 AI 진단 지금 실행 (Runner 가 설정)
         self.on_explore = None       # async (body) -> dict: 조합 탐색 켜기/끄기 (Runner 가 설정)
         self.on_ask = None           # async (body) -> dict: 봇에게 묻기 (Claude)
+        self.on_live_lock = None     # (body) -> dict : 실거래 잠금 (Runner 가 설정)
         self.extras = None           # 전체 탭에 붙일 것 (전체 자산·페이퍼 vs 실거래·양도차익): Runner 가 설정
         self.on_window = None        # (action: str) -> dict : 창 최소화·최대화·닫기 (pywebview 창일 때만)
         self.coin = None             # coin.kimp.KimpMonitor (Runner 가 설정)
@@ -224,6 +225,8 @@ class UIServer:
         self.app.router.add_get("/api/overview", self.overview)
         self.app.router.add_post("/api/alloc", self.alloc_post)
         self.app.router.add_post("/api/market_mode", self.market_mode)
+        self.app.router.add_get("/api/live_lock", self.live_lock_api)
+        self.app.router.add_post("/api/live_lock", self.live_lock_api)
         self.app.router.add_get("/api/trade", self.trade_api)
         self.app.router.add_post("/api/review", self.review_api)
         self.app.router.add_post("/api/explore", self.explore_api)
@@ -315,6 +318,22 @@ class UIServer:
             return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
         body = await req.json()
         return web.json_response(await self.on_market_mode(str(body.get("market", "US")), bool(body.get("paper"))))
+
+    async def live_lock_api(self, req: web.Request) -> web.Response:
+        """실거래 잠금: 상태(GET) · 켜기/끄기(POST {on, confirm}). 끄기는 확인 문구가 맞아야 한다."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        if self.on_live_lock is None:
+            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+        body = {}
+        if req.method == "POST":
+            try:
+                body = await req.json()
+            except ValueError:
+                body = None
+            if not isinstance(body, dict) or "on" not in body:
+                return web.json_response({"ok": False, "msg": "잘못된 요청"})
+        return web.json_response(await self.on_live_lock(body))
 
     async def telegram(self, req: web.Request) -> web.Response:
         if not self._auth(req):

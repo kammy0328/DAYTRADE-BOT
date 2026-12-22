@@ -25,6 +25,8 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from core.live_lock import REASON as LOCK_REASON, live_lock
+
 log = logging.getLogger("trend")
 
 MA_DAYS = 150
@@ -495,6 +497,8 @@ class TrendSleeves:
                 why = v.get("why") or "검증 실패"
             elif not live_ok:
                 why = "메인 단타가 실거래가 아니라 가상 매매만 합니다"
+            elif live_lock().on:
+                why = "실거래 잠금 중이라 가상 매매만 합니다"
             elif days < PAPER_DAYS:
                 why = f"가상 매매 {days}/{PAPER_DAYS}거래일 (지나면 실거래)"
             elif bud < self.min_live(m):
@@ -509,6 +513,14 @@ class TrendSleeves:
                 log.warning("%s 중기 추세 실거래로 올림 (몫 %s)", m, f"{bud:,.0f}")
                 self._notify(f"[단타봇] {'국내' if m == 'KR' else '미국'} 중기 추세를 실거래로 올렸습니다 (몫 {bud:,.0f})")
             x["why"] = why
+            return
+        if live_ok and live_lock().on:
+            held = any(int(q) > 0 for q in x["live"]["holds"].values())
+            if held:                                  # 산 ETF 가 있으면 실거래로 두고 규칙대로 파는 것만 한다 (_rebalance_live)
+                x["why"] = f"{LOCK_REASON}: 새로 사지 않고, 가진 ETF 는 규칙대로 팔기만 합니다"
+            else:                                     # 성적 때문이 아니라서 10거래일 쉬기는 걸지 않는다
+                x["mode"], x["why"] = "paper", f"{LOCK_REASON}: 가상 매매로 돌립니다"
+                log.warning("%s 중기 추세 %s", m, x["why"])
             return
         reason = ""
         if not live_ok:
@@ -574,6 +586,9 @@ class TrendSleeves:
 
     async def _rebalance_live(self, m: str, main, x: dict, w: dict, tk: str, mk: str) -> None:
         lb = x["live"]
+        locked = live_lock().on
+        if locked and lb.get("lock_rebal") == mk:     # 잠금 중 이번 달 팔 것은 다 봤다 (잠금을 풀면 그때 마저 맞춤)
+            return
         bud = self.budget(m)
         if not bud:
             x["note"] = "총자산을 아직 몰라 실거래 맞춤을 미룸"
@@ -595,6 +610,8 @@ class TrendSleeves:
         orders = plan_orders(w, bud, holds, px)
         names = self.names(m)
         done, fail = [], []
+        if locked:                                    # 파는 것만
+            orders = [o for o in orders if o[1] == "SELL"]
         for s, side, q in orders:
             if side == "BUY":
                 try:
@@ -616,7 +633,7 @@ class TrendSleeves:
                 fail.append(f"{names.get(s, s)} {why}")
         lb["holds"] = {s: q for s, q in holds.items() if q > 0}
         if not fail:
-            lb["rebal"] = mk
+            lb["lock_rebal" if locked else "rebal"] = mk
         x["note"] = f"{tk} 실거래 맞춤: " + (" · ".join(done) if done else "바꿀 것 없음") + (f" · 못 한 것: {' · '.join(fail)}" if fail else "")
         main.log("info", f"중기 추세: {x['note']}", "save")
 

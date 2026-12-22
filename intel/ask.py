@@ -68,7 +68,8 @@ def engine_state(e, data_dir: Path) -> dict:
     return {
         "시장": s.get("market_label"), "모드": s.get("mode"), "장 상태": s.get("phase_label"), "현지 시각": (s.get("now") or "")[:16],
         "다음 개장": (s.get("next_open") or "")[:16],
-        "자동 매매": "정지" if r.get("manual_pause") else "켜짐",
+        "자동 매매": "실거래 잠금 (실제 매수 없음, 가상 매매만. 설정 > 실거래 잠금에서 사용자가 직접 켜고 끔)" if r.get("live_lock")
+        else "정지" if r.get("manual_pause") else "켜짐",
         "오늘 전략": (s.get("auto") or {}).get("label"), "전략 계산 상태": (s.get("auto") or {}).get("status"),
         "신규 진입 마감(현지)": s.get("entry_until"),
         "매수 조건 기준": {"거래량 배수(RVOL) 최소": e.s.scanner.min_rvol,

@@ -21,6 +21,7 @@ from broker.toss_client import TossClient
 from config.settings import Settings
 from core.clock import Clock, MarketSchedule, Phase, SimClock
 from core.events import EventBus
+from core.live_lock import MSG as LOCK_MSG, REASON as LOCK_REASON, live_lock
 from core.market import fmt_money, fmt_px
 from core.models import (BROKER_STATUS_MAP, Candle, EntrySignal, ExitReason, OrderState, OrderType, Position,
                          Purpose, Side, Tick, new_client_id)
@@ -140,6 +141,7 @@ class Engine:
         self._tick_strategy = getattr(self.strategy, "tick_driven", False)
         self.pf = Portfolio(settings)
         self.risk = RiskManager(settings, self.pf, clock)
+        self.risk.live_lock = self.live_locked
         self._lock_since = None
         self._inv_try_at = None
         self._strong_since = None
@@ -323,6 +325,10 @@ class Engine:
         except Exception:  # noqa: BLE001
             ph = self.phase
         return ph in (Phase.PREOPEN, Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY, Phase.LIQUIDATION)
+
+    def live_locked(self) -> bool:
+        """실거래 잠금으로 이 엔진이 새로 사지 못하는 상태인가 (토스 실제 주문을 내는 엔진만. 가상 매매·리플레이는 늘 False)."""
+        return self.mode == "live" and isinstance(self.trading, TossClient) and live_lock().on
 
     def last_price(self, symbol: str) -> float | None:
         ser = self.candles.series.get(symbol)
@@ -696,7 +702,7 @@ class Engine:
         except BrokerError as e:
             self.status_msg = f"브로커 연결 실패: {e.code} {e.message}"
             self.log("error", self.status_msg)
-            if e.ip_blocked:
+            if e.ip_blocked and not isinstance(self.md, TossClient):      # 토스 클라이언트는 스스로 한 번만 알린다
                 self._alert("IP_BLOCKED", "허용 IP 가 아닙니다. 토스증권 WTS > 설정 > Open API > 허용 IP 에 이 PC 의 공인 IP 를 등록하세요.")
         await self._preopen_tasks(initial=True)
         loops = [self._scheduler_loop(), self._scanner_loop(), self._regime_loop(), self._order_loop(),
@@ -998,7 +1004,10 @@ class Engine:
                 await self.md.ensure_token(force=True)
                 self.log("info", "장 시작 전 접근 토큰 갱신 완료")
             except BrokerError as e:
-                self._alert("TOKEN", f"토큰 갱신 실패: {e.code}")
+                if e.ip_blocked or self.md.ip_blocked:       # 허용 IP 차단: 이미 따로 알렸다 (기록만)
+                    self.log("warn", f"토큰 갱신 실패: {e.code} (허용 IP 차단)", "alert")
+                else:
+                    self._alert("TOKEN", f"토큰 갱신 실패: {e.code}")
         # 장 운영 시간 (조기개장·지연 대응)
         try:
             cal = await self.md.get_market_calendar(market=self.market)
@@ -1305,6 +1314,9 @@ class Engine:
         elif ph in (Phase.PREOPEN, Phase.OPENING):
             head, tone = f"{ph.label} · {sch.no_entry_until or '09:05'} 부터 매수 시작", "idle"
             todo = "장 초반 흔들림이 지나면 감시 종목에서 돌파를 찾습니다"
+        elif r.get("live_lock"):
+            head, tone = "실거래 잠금 · 실제로는 사지 않습니다", "warn"
+            todo = "가상 매매(페이퍼)는 계속 돌며 기록을 쌓습니다. 실제 보유가 있으면 손절·익절은 그대로 합니다"
         elif r.get("manual_pause"):
             head, tone = "자동매매 꺼짐 · 신호가 나와도 사지 않습니다", "warn"
             todo = "손익 아래 '자동매매 시작'을 누르면 매수를 시작합니다 (보유 종목 손절·익절은 계속)"
@@ -1578,7 +1590,7 @@ class Engine:
         self._strong_since = self._strong_since or now
         if (now - self._strong_since).total_seconds() < r.bull_wait_min * 60 or self.phase != Phase.TRADING:
             return
-        if self._past_entry_window() or self.risk.manual_pause or self.risk.kill.active:
+        if self._past_entry_window() or self.risk.manual_pause or self.risk.kill.active or self.risk.locked():
             return
         if any(s in self.pf.positions or self.om.active_order(s) is not None for s in bull):
             return
@@ -1607,7 +1619,7 @@ class Engine:
         self._lock_since = self._lock_since or now
         if (now - self._lock_since).total_seconds() < r.inverse_wait_min * 60 or self.phase != Phase.TRADING:
             return
-        if self._past_entry_window() or self.risk.manual_pause or self.risk.kill.active:
+        if self._past_entry_window() or self.risk.manual_pause or self.risk.kill.active or self.risk.locked():
             return
         if any(s in self.pf.positions or self.om.active_order(s) is not None for s in inv):
             return
@@ -1728,7 +1740,7 @@ class Engine:
         왜 안 샀는지 그때그때 보이게. 사용자가 정지한 동안·페이퍼는 보내지 않는다."""
         if self.shadow or self.mode != "live" or not self.interactive or not self.s.notify.missed_alerts:
             return
-        if block.startswith("정지됨") or self.risk.manual_pause:
+        if block.startswith("정지됨") or self.risk.manual_pause or self.risk.locked():
             return
         st = getattr(self, "_missed_st", None)
         if st is None or st["day"] != self.day:
@@ -2066,13 +2078,19 @@ class Engine:
                     asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
         # WS 장기 단절 알림 + 데이터 품질 기록 (장중 끊긴 시간·횟수)
         conn = self.md.conn
+        if self.status_msg.startswith("브로커 연결 실패") and conn.connected:
+            self.status_msg = ""                  # 켤 때 막혔다가 풀렸다
         self._dq_track(conn)
         if conn.down_since_mono and self._is_market_hours():
             down = self.clock.monotonic() - conn.down_since_mono if self.mode == "demo" else \
                 asyncio.get_event_loop().time() - conn.down_since_mono
             if down > self.s.api.ws_long_outage_alert_s and not self._ws_alerted:
                 self._ws_alerted = True
-                self._alert("WS_DOWN", f"실시간 시세 연결이 {int(down)}초째 끊겨 있습니다 ({conn.last_error}).")
+                msg = f"실시간 시세 연결이 {int(down)}초째 끊겨 있습니다 ({conn.last_error})."
+                if getattr(self.md, "ip_blocked", False):    # 같은 원인(허용 IP)을 이미 알렸다
+                    self.log("warn", msg, "alert")
+                else:
+                    self._alert("WS_DOWN", msg)
         elif conn.connected:
             self._ws_alerted = False
         # 일일 리포트
@@ -2182,7 +2200,8 @@ class Engine:
         tier = self.risk.tier()
         lines = [f"[{self.prof.label}] 개장 {BRIEF_MIN}분 전 브리핑 {loc.month}/{loc.day} ({'월화수목금토일'[loc.weekday()]})",
                  f"운용 {fmt_money(self.market, self.risk.capital)} · 최대 {tier['max_positions']}종목 · 자동 매매 "
-                 + ("켜짐" if not self.risk.manual_pause else "꺼짐 (▶ 시작을 눌러야 삽니다)")]
+                 + ("실거래 잠금 (실제로는 사지 않습니다)" if self.risk.locked() else
+                    "켜짐" if not self.risk.manual_pause else "꺼짐 (▶ 시작을 눌러야 삽니다)")]
         if self.risk.slow_reason:
             lines.append(f"감속: {self.risk.slow_reason}")
         for k in ("전략", "시장", "감시", "재료", "주의", "다음"):
@@ -2502,6 +2521,8 @@ class Engine:
         """실거래 경로 점검: 1주 시장가 매수 → 체결되면 바로 1주 시장가 매도. 봇 장부·손익에는 넣지 않는다."""
         if self.mode != "live" or not isinstance(self.trading, TossClient):
             return {"ok": False, "msg": "실거래 모드에서만 할 수 있습니다 (페이퍼는 가상 체결이라 실제 주문 경로를 거치지 않음)"}
+        if self.live_locked():
+            return {"ok": False, "msg": LOCK_MSG}
         if self.phase not in (Phase.OPENING, Phase.TRADING, Phase.NO_NEW_ENTRY, Phase.LIQUIDATION):
             return {"ok": False, "msg": f"정규장 시간에만 할 수 있습니다 (지금: {self.phase.label})"}
         if getattr(self, "_test_busy", False):
@@ -2613,6 +2634,9 @@ class Engine:
                 if px:
                     it["px"] = px
         if not sv.due(day, now.time()):
+            return
+        if self.live_locked():
+            sv.skip(day, "실거래 잠금 중이라 사지 않습니다", done=False)
             return
         if self.risk.manual_pause or (self.mode == "live" and not self.risk.armed):
             sv.skip(day, "자동 매매가 꺼져 있어 기다리는 중", done=False)
@@ -2883,6 +2907,8 @@ class Engine:
         if not isinstance(self.trading, TossClient) or self.mode != "live":
             return 0, 0.0, 0.0, "실거래가 아님"
         sd = Side.BUY if side == "BUY" else Side.SELL
+        if sd == Side.BUY and self.live_locked():
+            return 0, 0.0, 0.0, LOCK_REASON
         if sym in self.pf.positions or self.om.active_order(sym) is not None:
             return 0, 0.0, 0.0, "단타가 같은 종목을 거래 중"
         self.rec.ignore = set(self.rec.ignore) | {sym}
@@ -3152,6 +3178,9 @@ class Engine:
         else:
             return {"ok": False, "msg": f"알 수 없는 명령 {cmd}"}
         self._persist_state()
+        if cmd in ("unhalt", "resume") and self.live_locked():
+            return {"ok": True, "locked": True,
+                    "msg": "실거래 잠금 중이라 실제로는 사지 않습니다. 실제 보유 관리와 가상 매매만 합니다"}
         return {"ok": True}
 
     def settings_view(self) -> dict:
@@ -3522,7 +3551,7 @@ class Engine:
             "risk": {**self.risk.to_dict(), "capital_auto": self._capital_auto()}, "regime": {**self.regime.to_dict(), "inverse": self._inverse_view(now)},
             "save": self.saver.view() if self.saver is not None else None,
             "my": self.my.view() if self.my is not None else None,
-            "toss_month": self.toss_month,
+            "toss_month": self.toss_month, "live_lock": live_lock().view(),
             "positions": [{**p.to_dict(now), "en": self.scanner.en_name(p.symbol)} for p in self.pf.positions.values()],
             "orders": [o.to_dict() for o in self.om.active_orders()],
             "watch": watch, "watch_at": watch_at,

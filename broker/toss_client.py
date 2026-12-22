@@ -28,7 +28,9 @@ import aiohttp
 from broker.base_client import (BrokerError, ConnState, Holding, MarketDataClient, RankingItem, StockInfo,
                                 TradingClient, Warning_)
 from broker.rate_limiter import RateLimiter
+from core.alert_gate import AlertGate
 from core.clock import kst_now
+from core.live_lock import CODE as LOCK_CODE, MSG as LOCK_MSG, live_lock
 from core.market import MARKETS, market_of, sec_of
 from core.models import BrokerOrderUpdate, OrderType, Side, Tick
 from core.ticks import fmt_price
@@ -87,6 +89,8 @@ def parse_investor(res) -> dict[str, dict]:
 
 
 class TossClient(MarketDataClient, TradingClient):
+    _buy_ids: set[str] = set()
+
     def __init__(self, settings, is_peak: Callable[[], bool] | None = None,
                  is_market_hours: Callable[[], bool] | None = None, trading_enabled: bool = True):
         self.s = settings
@@ -103,6 +107,10 @@ class TossClient(MarketDataClient, TradingClient):
         self.account_seq: str = str(self.secrets.account_seq or "")
         self.clock_skew_s: float | None = None
         self.ip_blocked = False
+        self.alert_gate = AlertGate()  # 접속 차단 알림은 한 번만 (Runner 가 파일에 남는 것으로 바꿔 끼움)
+        self._auth_fail: BrokerError | None = None      # 토큰 발급이 거절되면 잠깐 쉰다 (30초 → 최대 5분)
+        self._auth_wait = 0.0
+        self._auth_next = 0.0
         self.auth_error = ""          # 토큰 발급 실패 사유 (키 오류 등), 성공하면 비움
         # websocket
         self.conn = ConnState()
@@ -127,6 +135,7 @@ class TossClient(MarketDataClient, TradingClient):
         self._market_hours_fns: list[Callable[[], bool]] = []
         self._hours_by_mk: dict[str, Callable[[], bool]] = {}
         self._stale_streak = 0                 # 받을 게 없어 '끊김'으로 다시 붙은 횟수 (체결이 오면 0)
+        self._buy_ids = set()                  # 이 실행에서 낸 매수 주문번호 (실거래 잠금 중 정정을 막는 데 씀)
 
     def register(self, market: str, *, on_tick=None, on_order_update=None, on_conditional_update=None,
                  on_reconnected=None, on_alert=None, is_market_hours=None) -> None:
@@ -137,12 +146,37 @@ class TossClient(MarketDataClient, TradingClient):
             self._market_hours_fns.append(is_market_hours)
             self._hours_by_mk[market] = is_market_hours
         if on_alert:
-            self.on_alert = self._fanout_alert
+            self.on_alert = self._account_alert
 
-    def _fanout_alert(self, kind: str, msg: str) -> None:
+    def _account_alert(self, kind: str, msg: str) -> None:
+        """접속·계좌 알림은 국내·미국 공통이라 한 번만 보낸다 (예전엔 시장마다 한 통씩 두 통)."""
         for h in self._handlers.values():
             if h.get("alert"):
                 h["alert"](kind, msg)
+                return
+
+    # ------------------------------------------------------------------ 허용 IP 차단
+    def _ip_block(self, src: str, msg: str) -> None:
+        """src: 'rest' (토큰·조회·주문) / 'ws' (실시간 시세). 막힌 동안은 처음 한 번 + 하루 한 번만 알린다. 화면 상태는 계속 표시."""
+        self.ip_blocked = True
+        if src == "ws" and self.alert_gate.is_open("ip:rest"):
+            return                                   # 같은 원인: 이미 알림
+        if self.on_alert and self.alert_gate.open(f"ip:{src}"):
+            self._alert("IP_BLOCKED", msg)
+
+    def _ip_ok(self, src: str) -> None:
+        if not self.alert_gate.is_open(f"ip:{src}"):
+            return
+        told = self.alert_gate.close(f"ip:{src}")
+        if not (self.alert_gate.is_open("ip:rest") or self.alert_gate.is_open("ip:ws")):
+            self.ip_blocked = False
+        if told:
+            self._alert("IP_OK", "토스 접속이 다시 됩니다. 시세를 받아 계속합니다." if src == "rest" else
+                        "실시간 시세 연결이 다시 됩니다.")
+
+    def retry_auth(self) -> None:
+        """쉬는 시간을 없애고 다음 요청에서 바로 토큰을 다시 받아 본다 (허용 IP 를 바꿨을 때, 절전에서 깼을 때)."""
+        self._auth_fail, self._auth_wait, self._auth_next = None, 0.0, 0.0
 
     def _h(self, market: str, key: str, fallback):
         h = self._handlers.get(market)
@@ -221,7 +255,13 @@ class TossClient(MarketDataClient, TradingClient):
         if self._session is None:
             timeout = aiohttp.ClientTimeout(total=self.api.http_timeout_s)
             self._session = aiohttp.ClientSession(timeout=timeout)
-        await self.ensure_token()
+        try:
+            await self.ensure_token()
+        except BrokerError as e:
+            if e.code != "missing-credentials" and self._ws_task is None:
+                # 켤 때 막혀 있어도(허용 IP 등) 실시간 연결은 계속 시도한다: 풀리면 다시 켜지 않아도 시세가 이어지게
+                self._start_ws()
+            raise
         if not self.account_seq:
             # 페이퍼(시세 전용)에서도 계좌 조회(주문가능금액·수수료율)는 하므로 계좌 번호를 미리 찾는다
             try:
@@ -231,9 +271,12 @@ class TossClient(MarketDataClient, TradingClient):
                     raise
                 log.warning("계좌 확인 실패(%s): 페이퍼는 계속 진행", e.code)
         if self._ws_task is None:
-            if not self.conn.connected and not self.conn.down_since_mono:
-                self.conn.down_since_mono = time.monotonic()    # 처음 붙기 전부터 잰다 (계속 못 붙으면 1분 뒤 경고)
-            self._ws_task = asyncio.create_task(self._ws_loop(), name="toss-ws")
+            self._start_ws()
+
+    def _start_ws(self) -> None:
+        if not self.conn.connected and not self.conn.down_since_mono:
+            self.conn.down_since_mono = time.monotonic()        # 처음 붙기 전부터 잰다 (계속 못 붙으면 1분 뒤 경고)
+        self._ws_task = asyncio.create_task(self._ws_loop(), name="toss-ws")
 
     async def close(self) -> None:
         self._stop = True
@@ -258,6 +301,9 @@ class TossClient(MarketDataClient, TradingClient):
                 return self._token
             if not self.secrets.client_id or not self.secrets.client_secret:
                 raise BrokerError(0, "missing-credentials", ".env 에 TOSS_CLIENT_ID / TOSS_CLIENT_SECRET 을 설정하세요")
+            if self._auth_fail is not None and time.monotonic() < self._auth_next:
+                f = self._auth_fail                  # 거절된 지 얼마 안 됨: 토스에 다시 묻지 않고 같은 이유로 실패
+                raise BrokerError(f.status, f.code, f.message)
             await self.limiter.acquire("AUTH", 0)
             assert self._session is not None
             async with self._session.post(
@@ -270,15 +316,21 @@ class TossClient(MarketDataClient, TradingClient):
                     code = body.get("error") if isinstance(body.get("error"), str) else \
                         (body.get("error") or {}).get("code", "auth-failed")
                     if r.status == 403 or code == "access_denied":
-                        self.ip_blocked = True
-                        self._alert("IP_BLOCKED", "허용 IP 가 아닌 곳에서 토큰 발급을 시도했습니다. WTS > 설정 > Open API > 허용 IP 를 확인하세요.")
+                        self._ip_block("rest", "토스가 이 PC 의 접속을 막았습니다 (허용 IP 아님). 시세를 못 받아 가상 매매 기록도 멈춥니다. "
+                                               "토스증권 WTS > 설정 > Open API > 허용 IP 에 지금 공인 IP 를 넣어 주세요. 풀리면 알려 드립니다.")
                     self.auth_error = str(code)
-                    raise BrokerError(r.status, str(code), str(body))
+                    err = BrokerError(r.status, str(code), str(body))
+                    if 400 <= r.status < 500 and r.status != 429:
+                        self._auth_wait = min(300.0, self._auth_wait * 2 or 30.0)
+                        self._auth_fail, self._auth_next = err, time.monotonic() + self._auth_wait
+                    raise err
             self.auth_error = ""
+            self.retry_auth()
             self._token = body["access_token"]
             self._token_exp = time.time() + float(body.get("expires_in", 86400))
             self._token_version += 1
-            self.ip_blocked = False
+            if not self.alert_gate.is_open("ip:rest"):       # 막혔던 동안은 실제 조회가 되는 것까지 보고 푼다 (_ip_ok)
+                self.ip_blocked = False
             log.info("토큰 발급 완료 (v%d, 만료 %ds)", self._token_version, int(body.get("expires_in", 0)))
             return self._token
 
@@ -291,6 +343,7 @@ class TossClient(MarketDataClient, TradingClient):
         if not accts:
             raise BrokerError(404, "account-not-found", "종합매매 계좌가 없습니다")
         self.account_seq = str(accts[0]["accountSeq"])
+        self._declare_evt.set()                      # 계좌를 늦게 찾았으면 주문 알림 구독을 다시 선언
 
     def _alert(self, kind: str, msg: str) -> None:
         if self.on_alert:
@@ -322,6 +375,7 @@ class TossClient(MarketDataClient, TradingClient):
                 # 12-09 04:03: 페이퍼 운용 금액을 바꿔 엔진을 다시 켤 때 닫힌 클라이언트로 남은 준비 작업이 assert 로 죽어
                 # 'Task exception was never retrieved' 가 쏟아짐 → 호출하는 쪽이 이미 처리하는 BrokerError 로
                 raise BrokerError(0, "CLIENT_CLOSED", "연결을 닫는 중입니다")
+            self._guard_buy(method, path, body)      # 보내기 직전 (한도 대기·재시도 사이에 잠갔어도 안 나가게)
             try:
                 async with self._session.request(method, f"{self.api.rest_base}{path}", params=params,
                                                  json=body, headers=headers) as r:
@@ -329,6 +383,7 @@ class TossClient(MarketDataClient, TradingClient):
                     self._observe_date(r.headers)
                     data = await r.json(content_type=None) if r.content_length != 0 else {}
                     if 200 <= r.status < 300:
+                        self._ip_ok("rest")
                         return (data or {}).get("result", data)
                     err = (data or {}).get("error") or {}
                     code = err.get("code", "unknown") if isinstance(err, dict) else str(err)
@@ -344,8 +399,8 @@ class TossClient(MarketDataClient, TradingClient):
                         await self.ensure_token(force=True)
                         continue
                     if r.status == 403 and code == "ip-not-allowed":
-                        self.ip_blocked = True
-                        self._alert("IP_BLOCKED", "허용 IP 가 아닙니다 (403). 공인 IP 가 바뀌었는지 확인하세요.")
+                        self._ip_block("rest", "토스가 이 PC 의 접속을 막았습니다 (허용 IP 아님). 공인 IP 가 바뀌었는지 확인하고 토스증권 WTS > "
+                                               "설정 > Open API > 허용 IP 에 지금 공인 IP 를 넣어 주세요. 풀리면 알려 드립니다.")
                     if r.status >= 500 and idempotent and attempt <= retries:
                         await asyncio.sleep(0.5 * 2 ** (attempt - 1))
                         continue
@@ -501,6 +556,17 @@ class TossClient(MarketDataClient, TradingClient):
         if not self.trading_enabled:
             raise BrokerError(0, "trading-disabled", "이 클라이언트는 시세 전용입니다")
 
+    def _guard_buy(self, method: str, path: str, body: dict | None) -> None:
+        """실거래 잠금: 실제 매수가 되는 요청은 여기서 막는다 (어느 기능이 냈든). 매도·취소·조회·매도 조건주문은 그대로."""
+        if method in ("GET", "DELETE") or not live_lock().on:
+            return
+        parts = [body or {}] + [v for v in (body or {}).values() if isinstance(v, dict)]
+        buy = any(str(p.get(k) or "").upper() == "BUY" for p in parts for k in ("side", "orderSide"))
+        if path.endswith("/modify"):
+            buy = buy or path.split("/")[-2] in self._buy_ids
+        if buy:
+            raise BrokerError(423, LOCK_CODE, LOCK_MSG)
+
     async def place_order(self, client_id, symbol, side, qty, order_type, price) -> str:
         self._need_trading()
         body = {"clientOrderId": client_id, "symbol": symbol, "side": side.value,
@@ -508,8 +574,11 @@ class TossClient(MarketDataClient, TradingClient):
         if order_type == OrderType.LIMIT:
             body["price"] = fmt_price(price, sec_of(symbol))
         # clientOrderId 멱등키 덕분에 네트워크 오류 재시도가 안전하다
+        self._guard_buy("POST", "/api/v1/orders", body)
         res = await self._request("POST", "/api/v1/orders", "ORDER", body=body, account=True, priority=0,
                                   idempotent=True)
+        if side == Side.BUY:
+            self._buy_ids.add(str(res["orderId"]))
         return res["orderId"]
 
     async def modify_order(self, broker_id, qty, order_type, price, symbol: str | None = None) -> str:
@@ -526,6 +595,8 @@ class TossClient(MarketDataClient, TradingClient):
                 fmt_price(price, "US_STOCK" if isinstance(price, float) and price % 1 else "STOCK")
         res = await self._request("POST", f"/api/v1/orders/{broker_id}/modify", "ORDER", body=body,
                                   account=True, priority=0, idempotent=False)
+        if str(broker_id) in self._buy_ids:
+            self._buy_ids.add(str(res["orderId"]))
         return res["orderId"]
 
     async def cancel_order(self, broker_id) -> None:
@@ -616,6 +687,7 @@ class TossClient(MarketDataClient, TradingClient):
             self._declare_evt.set()
 
     def force_reconnect(self, reason: str = "") -> None:
+        self.retry_auth()
         self.conn.last_error = reason or "forced"
         self._force_reconnect.set()
 
@@ -664,8 +736,7 @@ class TossClient(MarketDataClient, TradingClient):
                 if e.status == 401:
                     await self._safe_refresh()
                 elif e.status == 403:
-                    self.ip_blocked = True
-                    self._alert("IP_BLOCKED", "WebSocket 연결이 403 으로 거부됐습니다 (허용 IP).")
+                    self._ip_block("ws", "토스 실시간 시세 연결이 거부됐습니다 (허용 IP). 토스증권 WTS > 설정 > Open API > 허용 IP 를 확인하세요.")
                     backoff = 30.0
                 await self._sleep_backoff(backoff)
                 backoff = min(backoff * 2, 30.0)
@@ -680,6 +751,7 @@ class TossClient(MarketDataClient, TradingClient):
                 continue
 
             backoff = 1.0
+            self._ip_ok("ws")
             self.conn.connected = True
             self.conn.last_msg_mono = time.monotonic()
             self.conn.down_since_mono = 0.0

@@ -1697,3 +1697,31 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 
 /* 업데이트 진행 중: 버전 버튼은 눌리지 않게 흐리게 */
 #btnUpdate:disabled, #updOk:disabled, #utGo:disabled, #fxGo:disabled { opacity: .55; cursor: progress; }
+
+/* 실거래 잠금 (12-23): 위쪽 표시와 설정 스위치 */
+.lk-chip { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 11px 0 9px; border-radius: 999px; flex: none; white-space: nowrap;
+  border: 1px solid var(--line-2); background: transparent; color: var(--ink-2); font-size: 12px; cursor: pointer; transition: color .25s, border-color .25s, background .25s; }
+.lk-chip:hover { color: var(--ink); border-color: var(--ink-3); }
+.lk-chip svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; overflow: visible; }
+.lk-chip .lk-s { transform-origin: 11px 7.2px; transition: transform .45s var(--ease); }
+.lk-chip.off { color: var(--up); border-color: rgba(255, 92, 92, .55); background: var(--up-wash); }
+.lk-chip.off .lk-s { transform: translateY(-1.6px) rotate(24deg); }
+.lk-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 12px; text-align: left;
+  border: 1px solid var(--line-2); background: #0a0a0a; cursor: pointer; transition: border-color .25s, background .25s; }
+.lk-row:hover { border-color: var(--ink-3); }
+.lk-row:disabled { opacity: .6; cursor: progress; }
+.lk-row .ctl-txt { display: flex; flex-direction: column; gap: 1px; }
+.lk-row b { font-size: 13.5px; }
+.lk-row small { color: var(--ink-3); font-size: 12px; }
+.lk-row .sw { flex: none; width: 38px; height: 22px; border-radius: 999px; background: #2a2a2e; position: relative; transition: background .3s; }
+.lk-row .sw i { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #8d8d94; transition: transform .3s var(--ease), background .3s; }
+.lk-row.on .sw { background: #ececec; }
+.lk-row.on .sw i { transform: translateX(16px); background: #000; }
+.lk-open { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .32s var(--ease), opacity .25s; }
+.lk-open.in { grid-template-rows: 1fr; opacity: 1; }
+.lk-open-in { overflow: hidden; min-height: 0; }
+.lk-open-in > p { font-size: 12.5px; color: var(--ink-2); margin: 12px 0; }
+.lk-open-in > p b { color: var(--ink); }
+#lkHint { margin-top: 10px !important; }
+@media (max-width: 1240px) { .lk-chip span { display: none; } .lk-chip { padding: 0 6px; } .ask-btn { white-space: nowrap; flex: none; } .gsearch { min-width: 0; } }
+@media (prefers-reduced-motion: reduce) { .lk-chip .lk-s, .lk-row .sw i, .lk-open { transition: none; } }

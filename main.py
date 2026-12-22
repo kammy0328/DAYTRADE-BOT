@@ -38,6 +38,9 @@ sys.path.insert(0, str(ROOT))
 
 from broker.toss_client import REQ_PRIO, TossClient  # noqa: E402
 from config.settings import APP_DIR, DATA_DIR, ENV_PATH, USER_DIR, load_settings, set_env_value  # noqa: E402,F401
+from core.alert_gate import AlertGate  # noqa: E402
+from core.live_lock import CONFIRM as LOCK_CONFIRM, live_lock  # noqa: E402
+from core.models import Purpose  # noqa: E402
 from core.vault import Vault  # noqa: E402
 from engine import Engine, resume_mark  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
@@ -525,6 +528,7 @@ class Runner:
         self.ui.on_allowed_ip = self.handle_allowed_ip
         self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
+        self.ui.on_live_lock = self.handle_live_lock
         self.ui.on_paper = self.set_paper
         self.ui.on_review = self.run_review
         self.ui.on_explore = self.handle_explore
@@ -1710,6 +1714,7 @@ class Runner:
         if mode in ("paper", "live"):
             # 국내·미국 엔진이 공유하는 토스 클라이언트 (실거래면 주문도 이 클라이언트로)
             shared = TossClient(self.settings, trading_enabled=(mode == "live"))
+            shared.alert_gate = AlertGate(DATA_DIR / "alert_state.json")   # 껐다 켜도 같은 차단을 다시 알리지 않게
         self.engines = {}
         for m, s in self.settings_by_market.items():
             # 시장별 모드: 실거래 중에도 미국은 페이퍼로 돌릴 수 있다 (운용 금액이 작을 때 기록만 쌓기)
@@ -2200,7 +2205,10 @@ class Runner:
         for s in [self.settings, *self.settings_by_market.values()]:
             if hasattr(s.secrets, "allowed_ip"):
                 s.secrets.allowed_ip = ip
-        match = (not ip) or (now is None) or now == ip or toss_accepts(getattr(self, "_shared", None))
+        sh = getattr(self, "_shared", None)
+        if hasattr(sh, "retry_auth"):
+            sh.retry_auth()                          # 토스에서도 방금 바꿨을 수 있으니 바로 다시 접속해 본다
+        match = (not ip) or (now is None) or now == ip or toss_accepts(sh)
         note = "" if match else ("지금 공인 IP가 저장한 허용 IP와 다릅니다. 토스 WTS > 설정 > Open API > 허용 IP 를 바꾸거나 "
                                  "등록한 네트워크에서 실행하세요. 신규 진입을 멈췄습니다.")
         for e in (getattr(self, "engines", {}) or {}).values():
@@ -2320,6 +2328,50 @@ class Runner:
         live = self.settings.mode == "live"
         msg = "미국은 페이퍼로 매매합니다" if paper else ("미국도 실거래로 매매합니다" if live else "미국은 전체 모드를 따릅니다 (지금은 페이퍼)")
         return {"ok": True, "msg": msg, "us_paper": paper}
+
+    # ------------------------------------------------------------------ 실거래 잠금 (설정 화면에서만 켜고 끈다)
+    def _live_engines(self) -> list:
+        pens = getattr(getattr(self, "penny", None), "engines", None) or {}
+        return [e for e in [*(getattr(self, "engines", {}) or {}).values(), *pens.values()] if e.mode == "live"]
+
+    async def handle_live_lock(self, body: dict) -> dict:
+        """status: 지금 상태 / {"on": true}: 잠그기 (바로) / {"on": false, "confirm": "해제"}: 풀기."""
+        lk = live_lock()
+        if "on" not in body:
+            return {"ok": True, **lk.view(), "confirm": LOCK_CONFIRM}
+        lg = logging.getLogger("main")
+        if body["on"] is True:
+            was, saved = lk.on, lk.lock()
+            n = 0
+            for e in self._live_engines():               # 이미 나가 있는 매수 주문은 취소
+                try:
+                    n += sum(1 for o in e.om.active_orders() if o.purpose == Purpose.ENTRY)
+                    await e.om.cancel_all(Purpose.ENTRY, "실거래 잠금")
+                except Exception:  # noqa: BLE001
+                    lg.warning("실거래 잠금: 미체결 매수 취소 실패", exc_info=True)
+            if not was:
+                lg.warning("실거래 잠금을 켰습니다 (미체결 매수 %d건 취소 요청)", n)
+                asyncio.ensure_future(self._tg_send("ARM", ["[단타봇] 실거래 잠금을 켰습니다\n실제 매수는 나가지 않고 가상 매매만 계속합니다"]))
+            msg = "잠갔습니다. 실제 매수는 나가지 않고, 가상 매매와 실제 보유 관리는 계속합니다"
+            if n:
+                msg += f" (미체결 매수 {n}건 취소 요청)"
+            if not saved:
+                msg += ". 다만 파일에 저장하지 못해 다시 켜면 풀릴 수 있습니다. 다시 켠 뒤 확인해 주세요"
+            return {"ok": True, **lk.view(), "msg": msg}
+        if body["on"] is not False:
+            return {"ok": False, **lk.view(), "msg": "켜기 또는 끄기만 고를 수 있습니다"}
+        if str(body.get("confirm") or "").strip() != LOCK_CONFIRM:
+            return {"ok": False, **lk.view(), "msg": f"풀려면 '{LOCK_CONFIRM}' 라고 적어 주세요"}
+        if not lk.on:
+            return {"ok": True, **lk.view(), "msg": "이미 풀려 있습니다"}
+        for e in (getattr(self, "engines", {}) or {}).values():      # 푸는 순간 바로 사지 않게 단타는 꺼 둔 채로 시작
+            if e.mode == "live" and not e.risk.manual_pause:
+                await e.command("halt")
+        if not lk.unlock():
+            return {"ok": False, **lk.view(), "msg": "저장하지 못해 풀지 않았습니다. 잠금은 그대로입니다"}
+        lg.warning("사용자가 설정 화면에서 실거래 잠금을 풀었습니다")
+        asyncio.ensure_future(self._tg_send("ARM", ["[단타봇] 실거래 잠금을 풀었습니다\n이제 실제 매수가 나갈 수 있습니다"]))
+        return {"ok": True, **lk.view(), "msg": "잠금을 풀었습니다. 단타는 '자동매매'를 눌러야 시작합니다. 동전주와 코인 현물은 검증을 통과하면 바로 실거래로 올라갑니다"}
 
     # ------------------------------------------------------------------ 실거래 옆 페이퍼 (시장별, 다시 시작 없이)
     async def _start_paper(self, m: str) -> Engine:

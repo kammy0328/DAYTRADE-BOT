@@ -309,9 +309,8 @@ class TelegramControl:
         except Exception as e:  # noqa: BLE001
             log.warning("텔레그램 묻기 실패 %r", e)
 
-    async def _all(self, cmd: str) -> None:
-        for e in self.engines.values():
-            await e.command(cmd)
+    async def _all(self, cmd: str) -> list:
+        return [await e.command(cmd) for e in self.engines.values()]
 
     async def _dispatch(self, cmd: str) -> str:
         if cmd in ("/start", "/help"):
@@ -325,7 +324,10 @@ class TelegramControl:
             await self._all("halt")
             return "자동 매매를 정지했습니다. 국내·미국 신규 매수를 멈추고 미체결 매수를 취소했습니다. 다시 시작: /go"
         if cmd in ("/unkill", "/start_trading", "/go"):
-            await self._all("unhalt")
+            rs = await self._all("unhalt")
+            if any((r or {}).get("locked") for r in rs):
+                return ("자동 매매를 켰지만 실거래 잠금 중이라 실제로는 사지 않습니다. 가상 매매는 계속 돌고 있습니다. "
+                        "잠금은 PC 앱 설정에서만 풀 수 있습니다.")
             return "자동 매매를 다시 시작합니다."
         if cmd == "/close":
             n = sum(len(e.pf.positions) for e in self.engines.values())
@@ -346,7 +348,7 @@ class TelegramControl:
         lines = []
         for m, e in self.engines.items():
             r = e.risk
-            state = ("정지됨" if r.manual_pause else r.auto_hold or
+            state = ("실거래 잠금" if getattr(e, "live_locked", bool)() else "정지됨" if r.manual_pause else r.auto_hold or
                      ("일일 손실 한도 도달" if r.kill.active else "자동 매매 중"))
             lines.append(f"[{e.prof.label}] {e.phase.label} · {state}")
             lines.append(f"  오늘 손익 {fmt_money(m, e.pf.daily_pnl(), signed=True)} · 전략 {e.auto_label()}")

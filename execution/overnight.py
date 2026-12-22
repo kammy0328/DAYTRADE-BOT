@@ -23,6 +23,7 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
+from core.live_lock import REASON as LOCK_REASON, live_lock
 from execution.trend import _stats, _weekdays_between
 
 log = logging.getLogger("overnight")
@@ -290,6 +291,9 @@ class OvernightSleeve:
 
     async def _buy_live(self, main, tk: str, ref: float) -> None:
         x, lb = self.st, self.st["live"]
+        if live_lock().on:
+            x["note"] = "실거래 잠금 중이라 실제로는 사지 않음"
+            return
         if main.risk.manual_pause or not main.risk.armed:
             x["note"] = "자동 매매가 꺼져 있어 오늘 밤은 쉼"
             return
@@ -364,6 +368,8 @@ class OvernightSleeve:
                 why = v.get("why") or "검증 실패"
             elif not live_ok:
                 why = "메인 단타가 실거래가 아니라 가상 매매만 합니다"
+            elif live_lock().on:
+                why = "실거래 잠금 중이라 가상 매매만 합니다"
             elif days < PAPER_DAYS or trips < PAPER_TRIPS:
                 why = f"가상 매매 {days}/{PAPER_DAYS}거래일 · 왕복 {trips}/{PAPER_TRIPS}번 (채우면 실거래)"
             elif bud < MIN_LIVE:
@@ -383,6 +389,12 @@ class OvernightSleeve:
             return
         reason = ""
         sl = x["slip"]
+        if live_ok and live_lock().on:
+            # 성적 때문이 아니라서 10거래일 쉬기는 걸지 않는다. 들고 있는 것은 아래 규칙대로 다음 시가에 판다
+            x["mode"] = "paper"
+            x["why"] = f"{LOCK_REASON}: 가상 매매로 돌립니다" + (" (들고 있는 것은 다음 시가에 정리)" if x["live"]["qty"] else "")
+            log.warning("밤사이 보유 %s %s", self.name, x["why"])
+            return
         if not live_ok:
             reason = "메인 단타가 실거래가 아님"
         elif int(x["bad"]) >= 2:

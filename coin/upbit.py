@@ -18,6 +18,8 @@ from urllib.parse import unquote, urlencode
 
 import aiohttp
 
+from core.live_lock import MSG as LOCK_MSG, live_lock
+
 log = logging.getLogger("coin")
 BASE = "https://api.upbit.com/v1"
 MIN_KRW = 5000
@@ -71,6 +73,8 @@ class Upbit:
             headers["Authorization"] = "Bearer " + make_jwt(self.access, self.secret, params)
         url = BASE + path
         for i in range(3):
+            if method != "GET" and str((params or {}).get("side") or "").lower() == "bid" and live_lock().on:
+                raise UpbitError(LOCK_MSG)               # 실거래 잠금: 매수만 막는다 (매도·조회는 그대로)
             try:
                 if method == "GET":
                     async with s.get(url, params=params, headers=headers) as r:

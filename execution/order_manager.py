@@ -123,7 +123,7 @@ class OrderManager:
     async def submit_entry(self, sig: EntrySignal, qty: int, stop: float) -> Order | None:
         sym = sig.symbol
         async with self._locks[sym]:
-            if self.active_order(sym) or sym in self.pf.positions:
+            if self.active_order(sym) or sym in self.pf.positions or self.risk.locked():
                 return None
             last = self.last_price(sym) or sig.price
             price = add_ticks(last, self.s.strategy.entry_offset_ticks, self.sec_type(sym))
@@ -548,7 +548,9 @@ class OrderManager:
                                        "(정정·취소 규칙은 그대로 진행)")
             try:
                 if o.purpose == Purpose.ENTRY:
-                    if total_age >= self.ex.entry_cancel_after_s:
+                    if self.risk.locked():
+                        await self._cancel(o, "실거래 잠금")
+                    elif total_age >= self.ex.entry_cancel_after_s:
                         await self._cancel(o, "진입 미체결 시간 초과")
                     elif age >= self.ex.reprice_after_s and o.reprice_count < self.ex.max_reprices \
                             and o.order_type == OrderType.LIMIT:

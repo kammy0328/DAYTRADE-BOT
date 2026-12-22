@@ -233,7 +233,7 @@
     // 버튼은 이 탭 시장 것만: 다른 시장 상태·모드는 위쪽 탭에 이미 보인다
     $("#runLabel").textContent = "자동매매";
     $("#runSub").textContent = s.variant === "penny" ? (s.mode === "live" ? "동전주 실거래 · 항상 켜짐" : "동전주 가상 · 항상 켜짐")
-      : s.shadow ? "페이퍼 · 항상 켜짐" : halted ? `${mk} 꺼짐` : `${mk} 켜짐`;
+      : s.shadow ? "페이퍼 · 항상 켜짐" : s.risk.live_lock ? `${mk} ${halted ? "꺼짐" : "켜짐"} · 실거래 잠금` : halted ? `${mk} 꺼짐` : `${mk} 켜짐`;
     $("#runSub").hidden = !$("#runSub").textContent;
     hb.classList.toggle("always", !!s.shadow);
     hb.disabled = !!s.shadow;
@@ -1796,7 +1796,8 @@
   let tstArmTimer = null, tstRunning = false;
   function tstState() {
     const s = S.snap || {};
-    const why = s.mode !== "live" ? "실거래 모드에서만 할 수 있습니다. 페이퍼는 가상 체결이라 실제 주문 경로를 거치지 않습니다."
+    const why = S.lock !== false ? "실거래 잠금이 켜져 있어 할 수 없습니다."
+      : s.mode !== "live" ? "실거래 모드에서만 할 수 있습니다. 페이퍼는 가상 체결이라 실제 주문 경로를 거치지 않습니다."
       : !OPEN_PH.includes(s.phase) ? `정규장 시간에만 할 수 있습니다 (지금: ${s.phase_label || "-"}).` : "";
     return why;
   }
@@ -1812,7 +1813,7 @@
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
     if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); ipLoad(); $("#setDialog").showModal();
+    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; lkRefresh(); tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); ipLoad(); $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);
@@ -1837,6 +1838,48 @@
     $("#tstMsg").className = "tst-msg " + (r.ok ? "ok" : "bad");
     tstRefresh();
   });
+
+  // ------------------------------------------------------------ 실거래 잠금 (위쪽 표시 · 설정 스위치)
+  function lkSay(msg, bad) { $("#lkHint").textContent = msg || ""; $("#lkHint").className = "muted set-hint" + (bad ? " warn" : msg ? " good" : ""); }
+  function lkAsk(open) {
+    $("#lkOpen").classList.toggle("in", open); $("#lkOpen").inert = !open;
+    $("#lkWord").value = ""; $("#lkGo").disabled = true;
+    if (open) setTimeout(() => $("#lkWord").focus(), 60);
+  }
+  function lkRender() {
+    const on = S.lock !== false, known = S.lock !== undefined, c = $("#lkChip");
+    c.hidden = !known;
+    c.classList.toggle("off", !on);
+    $("#lkTxt").textContent = on ? "실거래 잠금" : "실거래 가능";
+    c.title = on ? "실거래 잠금 켜짐: 실제 매수는 나가지 않고 가상 매매만 합니다 (누르면 설정)"
+      : "실거래 잠금 꺼짐: 실제 매수가 나갈 수 있습니다 (누르면 설정에서 다시 잠글 수 있습니다)";
+    $("#lkBadge").textContent = !known ? "확인 중" : on ? "켜짐" : "꺼짐"; $("#lkBadge").className = "sv-badge" + (known && on ? " on" : "");
+    $("#lkBtn").setAttribute("aria-checked", String(on)); $("#lkBtn").classList.toggle("on", on);
+    $("#lkState").textContent = on ? "잠겨 있음" : "풀려 있음";
+    $("#lkSub").textContent = on ? "실제 매수 안 함" : "실제 매수가 나갈 수 있음";
+  }
+  function lkSet(v) { if (!v || typeof v.on !== "boolean" || S.lock === v.on) return; S.lock = v.on; lkRender(); if (S.snap) renderTop(S.snap); }
+  async function lkRefresh() {
+    lkSay(""); lkAsk(false); lkRender();
+    lkSet(await fetch(`/api/live_lock?t=${T}`).then((x) => x.json()).catch(() => null));
+  }
+  async function lkPost(body) {
+    const b = $("#lkBtn"); b.disabled = true; $("#lkGo").disabled = true;
+    const r = await fetch(`/api/live_lock?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((x) => x.json()).catch(() => ({ ok: false, msg: "연결 오류: 바뀌지 않았을 수 있습니다" }));
+    b.disabled = false;
+    lkSet(r); lkSay(r.msg, !r.ok);
+    if (r.ok) lkAsk(false); else $("#lkGo").disabled = $("#lkWord").value.trim() !== "해제";
+  }
+  $("#lkBtn").addEventListener("click", () => {
+    if (S.lock === false) return lkPost({ on: true });              // 잠그는 것은 바로
+    lkSay(""); lkAsk(!$("#lkOpen").classList.contains("in"));        // 푸는 것은 확인 문구까지
+  });
+  $("#lkWord").addEventListener("input", () => { $("#lkGo").disabled = $("#lkWord").value.trim() !== "해제"; });
+  $("#lkWord").addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });   // 엔터로 창이 닫히거나 풀리지 않게
+  $("#lkGo").addEventListener("click", () => lkPost({ on: false, confirm: $("#lkWord").value.trim() }));
+  $("#lkNo").addEventListener("click", () => lkAsk(false));
+  $("#lkChip").addEventListener("click", () => { $("#btnSettings").click(); $("#setDialog").scrollTop = 0; });
 
   // ------------------------------------------------------------ 설정 → 텔레그램 알림
   const tgPost = (body) => fetch(`/api/telegram?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -2347,7 +2390,7 @@
     S.pendingRunUntil = Date.now() + 2500;
     if (S.snap) renderTop(S.snap);
     renderTabs();
-    try { await api(start ? "unhalt" : "halt"); } finally {
+    try { const r = await api(start ? "unhalt" : "halt"); if (r && r.msg) toast(r.msg, !r.ok); } finally {
       setTimeout(() => { b.disabled = false; }, 800);
     }
   });
@@ -3688,6 +3731,7 @@
       const m = JSON.parse(ev.data);
       const shadow = isShadowKey(m.m), base = shadow ? m.m.slice(0, -2) : m.m;
       if (m.kind === "state") {
+        if (m.data) lkSet(m.data.live_lock);
         (!shadow ? S.states : m.m.endsWith("_C") ? S.cstates : S.pstates)[base] = m.data;
         S.halted = S.halted || {};
         if (m.data && m.data.risk && !(S.pendingRunUntil > Date.now())) S.halted[m.m] = m.data.risk.manual_pause;

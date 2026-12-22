@@ -9,6 +9,18 @@ sys.path.insert(0, str(ROOT))
 
 from config.settings import Settings  # noqa: E402
 from core.clock import KST, SimClock  # noqa: E402
+from core import live_lock  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _unlocked():
+    """앱의 기본은 '실거래 잠금 켜짐'이다. 실거래 동작을 보는 기존 테스트는 푼 상태에서 돌리고, 잠금은 test_live_lock.py 가 따로 켜서 본다.
+    PC 의 진짜 잠금 파일은 읽지도 쓰지도 않는다."""
+    lk = live_lock.LiveLock(None)
+    lk.on = False
+    live_lock.set_instance(lk)
+    yield lk
+    live_lock.set_instance(None)
 
 
 @pytest.fixture

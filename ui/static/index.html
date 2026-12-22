@@ -64,6 +64,9 @@
       <ul id="sqList" class="sq-list" role="listbox" hidden></ul>
     </div>
     <div class="bar-right drag-region">
+      <button class="lk-chip" id="lkChip" type="button" title="실거래 잠금 (누르면 설정)" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path class="lk-s" d="M5 7.2V5.1a3 3 0 0 1 6 0v2.1"/><rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.8"/></svg>
+        <span id="lkTxt">실거래 잠금</span></button>
       <time class="clock" id="clock">--:--:--</time>
       <span class="phase" id="phase">연결 중</span>
       <button class="ask-btn simple-btn" id="btnSimple" type="button" title="간단히 보기 / 자세히 보기 (단축키 V)" aria-pressed="false">자세히</button>
@@ -570,6 +573,17 @@
 <dialog class="modal settings-dlg" id="setDialog">
   <form method="dialog">
     <h3>설정</h3>
+    <section class="set-sec" id="lkSec">
+      <h4>실거래 잠금 <span class="sv-badge" id="lkBadge">확인 중</span></h4>
+      <p>켜 두면 단타·동전주·중기 추세·밤사이 보유·장기 모으기·코인 현물·주문 테스트 어디서도 실제 매수가 나가지 않습니다. 가상 매매는 그대로 돌며 기록을 쌓고, 실제로 갖고 있는 종목의 손절·익절과 직접 누른 매도는 계속됩니다. 다시 켜거나 업데이트해도 유지됩니다.</p>
+      <button type="button" class="lk-row" id="lkBtn" role="switch" aria-checked="true"><span class="ctl-txt"><b id="lkState">잠겨 있음</b><small id="lkSub">실제 매수 안 함</small></span><span class="sw" aria-hidden="true"><i></i></span></button>
+      <div class="lk-open" id="lkOpen"><div class="lk-open-in">
+        <p>풀면 실제 돈으로 살 수 있게 됩니다. 단타는 '자동매매'를 눌러야 시작하지만, <b>동전주와 코인 현물은 검증을 통과하면 누르지 않아도 바로 실거래로 올라갑니다.</b></p>
+        <label class="set-row"><span>확인 문구</span><input id="lkWord" autocomplete="off" spellcheck="false" placeholder="해제 라고 적기"></label>
+        <div class="sv-btns"><button type="button" class="btn danger wide" id="lkGo" disabled>잠금 풀기</button><button type="button" class="btn ghost" id="lkNo">취소</button></div>
+      </div></div>
+      <p class="muted set-hint" id="lkHint" role="status"></p>
+    </section>
     <section class="set-sec" id="tgSec">
       <h4>텔레그램 알림 <span class="sv-badge" id="tgBadge">확인 중</span></h4>
       <p>체결·정지·손실 한도·하루 요약(평일 16:10)·자금 배분 제안을 휴대폰으로 받습니다. 토큰은 Windows 암호화로 이 PC 에만 저장되고 화면에 다시 보이지 않습니다.</p>
