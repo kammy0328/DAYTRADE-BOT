@@ -2,6 +2,19 @@
   "use strict";
   const $ = (s, r = document) => r.querySelector(s);
   const T = window.UI_TOKEN;
+  // 화면 오류를 프로그램 기록(bot.log)에 남긴다 (12-23: 설정 버튼 오류가 기록에 안 남아 원인을 바로 못 찾았다)
+  const jsSeen = new Set();
+  function jsErr(e, where) {
+    try {
+      const msg = String((e && (e.stack || e.message)) || e).slice(0, 600), k = (where || "") + msg.slice(0, 120);
+      if (jsSeen.has(k) || jsSeen.size > 30) return;
+      jsSeen.add(k);
+      fetch(`/api/jserr?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ msg, where: where || "", view: (typeof S !== "undefined" && S) ? `${S.view || ""}/${S.market || ""}` : "" }) }).catch(() => {});
+    } catch (_) { /* 기록 실패는 무시 */ }
+  }
+  window.addEventListener("error", (ev) => jsErr(ev.error || ev.message, "error"));
+  window.addEventListener("unhandledrejection", (ev) => jsErr(ev.reason, "promise"));
   // 통화별 숫자 표기 (국내: 원 정수 / 미국: $ 소수 2자리)
   const isUSD = () => S.cur === "USD";
   // 미국 $1 미만(동전주)은 0.0001 단위 호가라 소수 4자리까지
@@ -1806,7 +1819,8 @@
     return why;
   }
   function tstRefresh() {
-    const m = S.market || "KR";
+    // 12-23: 동전주 탭(KR_N·US_N)에서 설정을 누르면 TEST_DEF[m] 이 없어 오류 → 설정 창이 안 열렸다. 기본 시장으로 본다
+    const m0 = String(S.market || "KR").replace(/_N$/, ""), m = TEST_DEF[m0] ? m0 : "KR";
     $("#tstMarket").textContent = (m === "US" ? "미국" : "국내") + "  (다른 시장은 위 탭을 바꾼 뒤)";
     if (!$("#tstSym").value || $("#tstSym").dataset.m !== m) { $("#tstSym").value = TEST_DEF[m][0]; $("#tstSym").dataset.m = m; }
     const why = tstState();
@@ -1816,8 +1830,12 @@
   }
   function tstDisarm() { clearTimeout(tstArmTimer); $("#tstBtn").classList.remove("armed"); $("#tstBtn").textContent = "1주 사고 바로 팔기"; }
   $("#btnSettings").addEventListener("click", () => {
-    if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; }
-    tstDisarm(); tstRefresh(); rstDisarm(); $("#rstMsg").textContent = ""; lkRefresh(); tgSay(""); tgRefresh(); aiSay(""); aiRefresh(); upRefresh(); mmRefresh(); pvRefresh(); ipLoad(); $("#setDialog").showModal();
+    // 한 칸이 오류가 나도 설정 창은 열리게 (12-23: 한 함수 오류로 창 전체가 안 열렸다)
+    const safe = (f) => { try { const r = f(); if (r && r.catch) r.catch((e) => jsErr(e, "settings")); } catch (e) { jsErr(e, "settings"); } };
+    safe(() => { if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; } });
+    [tstDisarm, tstRefresh, rstDisarm, () => { $("#rstMsg").textContent = ""; }, lkRefresh, () => tgSay(""), tgRefresh, () => aiSay(""),
+      aiRefresh, upRefresh, mmRefresh, pvRefresh, ipLoad].forEach(safe);
+    if (!$("#setDialog").open) $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
   $("#setDialog").addEventListener("close", tstDisarm);

@@ -213,6 +213,7 @@ class UIServer:
         self.app.router.add_post("/api/auth/setup", self.auth_setup)
         self.app.router.add_post("/api/auth/unlock", self.auth_unlock)
         self.app.router.add_get("/api/report", self.report)
+        self.app.router.add_post("/api/jserr", self.jserr)
         self.app.router.add_get("/api/window", self.window)
         self.app.router.add_post("/api/window", self.window)
         self.app.router.add_get("/api/update", self.update)
@@ -282,6 +283,21 @@ class UIServer:
             if not self.engines and p != "/api/markets":
                 return web.json_response({"starting": True}, status=503)
         return await handler(req)
+
+    async def jserr(self, req: web.Request) -> web.Response:
+        """화면(JS) 오류를 bot.log 에 남긴다. 화면이 보내는 만큼만 (한 화면에서 같은 오류는 한 번)."""
+        if not self._auth(req):
+            return web.Response(status=403)
+        try:
+            b = await req.json()
+        except Exception:  # noqa: BLE001
+            b = {}
+        n = getattr(self, "_jserr_n", 0)
+        if n < 200:
+            self._jserr_n = n + 1
+            log.warning("화면 오류 [%s %s] %s", str(b.get("where", ""))[:20], str(b.get("view", ""))[:30],
+                        str(b.get("msg", ""))[:600].replace("\n", " | "))
+        return web.json_response({"ok": True})
 
     async def report(self, req: web.Request) -> web.Response:
         """그날 매매 보고서 (HTML). 날짜를 안 주면 오늘."""

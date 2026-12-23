@@ -769,8 +769,13 @@ class Runner:
                         self._study_attach()
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
-                logging.getLogger("main").warning("적정가 전체 검증 실패", exc_info=True)
+            except Exception as ex:  # noqa: BLE001
+                from broker.base_client import BrokerError
+                if isinstance(ex, BrokerError) and ex.code in ("access_denied", "rate-limit-exceeded"):
+                    # 12-23: 허용 IP 차단 중 30분마다 같은 오류 전체를 남겼다 → 한 줄만, 다음 차례에 다시
+                    logging.getLogger("main").info("적정가 전체 검증: 토스가 막아(%s) 다음 차례에 다시 합니다", ex.code)
+                else:
+                    logging.getLogger("main").warning("적정가 전체 검증 실패", exc_info=True)
             await asyncio.sleep(1800)
 
     async def _ledger_loop(self) -> None:
