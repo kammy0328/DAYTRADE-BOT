@@ -2635,10 +2635,12 @@ class Engine:
                     it["px"] = px
         if not sv.due(day, now.time()):
             return
-        if self.live_locked():
-            sv.skip(day, "실거래 잠금 중이라 사지 않습니다", done=False)
+        # 12-23 사용자 '다시 사게 해': 실거래 잠금이 켜져 있어도 장기 모으기는 산다. 잠금 때문에 단타가 정지 상태인 건
+        # 이유가 아니므로 그때는 정지·실거래 시작 여부를 보지 않는다 (킬스위치는 그대로 따름)
+        if self.risk.kill.active:
+            sv.skip(day, "킬스위치가 켜져 있어 기다리는 중", done=False)
             return
-        if self.risk.manual_pause or (self.mode == "live" and not self.risk.armed):
+        if not self.live_locked() and (self.risk.manual_pause or (self.mode == "live" and not self.risk.armed)):
             sv.skip(day, "자동 매매가 꺼져 있어 기다리는 중", done=False)
             return
         busy = [i["name"] for i in sv.active() if i["symbol"] in self.pf.positions or self.om.active_order(i["symbol"]) is not None]

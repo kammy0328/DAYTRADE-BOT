@@ -198,16 +198,14 @@ async def test_order_test_saver_and_lane_buys(live, lock):
     assert not r["ok"] and "잠금" in r["msg"] and "stage" not in r
     assert await live.lane_trade("102110", "BUY", 1, 10_000.0) == (0, 0.0, 0.0, LL.REASON)
     assert live.saver is not None
-    live.saver.due = lambda *a: True
-    before = json.dumps(live.saver.st["basket"], sort_keys=True, default=str)
-    await live._saver_tick()
-    assert "잠금" in json.dumps(live.saver.view(), ensure_ascii=False, default=str)
-    assert json.dumps(live.saver.st["basket"], sort_keys=True, default=str) == before     # 못 산 돈을 산 것처럼 적지 않음
-    assert (await live._saver_buy("069500", 1, 10_000.0))[0] == 0                         # 바로 불러도 맨 아래에서 막힘
-    assert _buys(live.ses) == []
+    # 12-23 사용자 '다시 사게 해': 장기 모으기는 잠금 예외 (단타가 정지 상태여도 산다)
+    assert (await live._saver_buy("069500", 1, 10_000.0))[0] == 1
+    assert [b["clientOrderId"][:4] for b in _buys(live.ses)] == ["sav-"]
+    with pytest.raises(Exception):                                                        # 다른 매수는 맨 아래에서 계속 막힘
+        await live.trading.place_order("dtb-x", "005930", Side.BUY, 1, OrderType.MARKET, None)
+    assert len(_buys(live.ses)) == 1
     lock.on = False
     assert (await live.lane_trade("102110", "BUY", 1, 10_000.0))[0] == 1
-    assert (await live._saver_buy("069500", 1, 10_000.0))[0] == 1
     assert (await live.command("test_order"))["ok"]
     assert len(_buys(live.ses)) == 3
 
@@ -537,3 +535,12 @@ def test_no_unguarded_order_request_in_the_code():
         if re.search(r"POST[^\n]*/(conditional-)?orders\"", p.read_text(encoding="utf-8")):
             hits.add(rel)
     assert hits == {"broker/toss_client.py", "coin/upbit.py"}
+
+
+async def test_saver_tick_buys_while_locked_and_day_trade_paused(live, lock):
+    """12-23: 잠금 때문에 단타가 정지 상태여도 장기 모으기 차례는 그대로 확인한다."""
+    live.risk.manual_pause = True
+    live.saver.due = lambda *a: True
+    await live._saver_tick()
+    v = json.dumps(live.saver.view(), ensure_ascii=False, default=str)
+    assert "자동 매매가 꺼져" not in v and "실거래 잠금 중이라" not in v

@@ -30,7 +30,7 @@ from broker.base_client import (BrokerError, ConnState, Holding, MarketDataClien
 from broker.rate_limiter import RateLimiter
 from core.alert_gate import AlertGate
 from core.clock import kst_now
-from core.live_lock import CODE as LOCK_CODE, MSG as LOCK_MSG, live_lock
+from core.live_lock import CODE as LOCK_CODE, MSG as LOCK_MSG, SAVER_PREFIX, live_lock
 from core.market import MARKETS, market_of, sec_of
 from core.models import BrokerOrderUpdate, OrderType, Side, Tick
 from core.ticks import fmt_price
@@ -560,6 +560,8 @@ class TossClient(MarketDataClient, TradingClient):
         """실거래 잠금: 실제 매수가 되는 요청은 여기서 막는다 (어느 기능이 냈든). 매도·취소·조회·매도 조건주문은 그대로."""
         if method in ("GET", "DELETE") or not live_lock().on:
             return
+        if path == "/api/v1/orders" and str((body or {}).get("clientOrderId") or "").startswith(SAVER_PREFIX):
+            return                                       # 장기 모으기는 잠금 예외 (12-23 사용자 요청)
         parts = [body or {}] + [v for v in (body or {}).values() if isinstance(v, dict)]
         buy = any(str(p.get(k) or "").upper() == "BUY" for p in parts for k in ("side", "orderSide"))
         if path.endswith("/modify"):
