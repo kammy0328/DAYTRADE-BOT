@@ -1603,7 +1603,11 @@
     $("#wMin").addEventListener("click", () => win("minimize"));
     $("#wTray").addEventListener("click", async () => { const r = await win("tray"); if (r.ok === false) toast(r.msg, true); });
     $("#wMax").addEventListener("click", async () => setMax((await win("toggle")).max));
-    $("#wClose").addEventListener("click", async () => { const r = await win("close"); if (r.ask && window.__askClose) window.__askClose(); });
+    $("#wClose").addEventListener("click", async () => {
+      const r = await win("close");
+      if (r.ask && window.__askClose) window.__askClose();
+      else if (r.tray && r.ok === false) toast(r.msg, true);
+    });
     // 위쪽 막대 끌기 = Windows 기본 창 이동 (스냅·최대화 해제 포함). 버튼·입력칸 위에서는 끌지 않는다
     const NOT = "button, input, a, select, textarea, .row, .seg, .chip, .ver, .gear, .mode, .lane-tag";
     let down = null;

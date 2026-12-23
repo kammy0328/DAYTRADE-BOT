@@ -1959,9 +1959,22 @@ class Runner:
         engines = (getattr(self, "engines", {}) or {}).values()
         return any(e.pf.positions or not e.risk.manual_pause for e in engines)
 
+    def _tray_ok(self) -> bool:
+        try:
+            from core.tray import Tray
+            return Tray.available() and getattr(self, "_win", None) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
     def _on_closing(self):
-        """창 닫기(✕, Alt+F4, 작업 표시줄) → 자동 매매 중이거나 보유 종목이 있으면 확인창을 띄우고 닫기를 취소."""
-        if getattr(self, "_allow_close", False) or not self._busy_for_close():
+        """창 닫기(✕, Alt+F4, 작업 표시줄) → 트레이(숨겨진 아이콘)로 숨긴다 (12-23: 닫으면 페이퍼까지 꺼지던 것).
+        완전히 끄기는 트레이 아이콘 메뉴의 '종료'. 트레이를 못 쓰는 실행이면 예전처럼 (매매 중이면 확인창)."""
+        if getattr(self, "_allow_close", False):
+            return True
+        if self._tray_ok():
+            threading.Thread(target=self.to_tray, daemon=True).start()
+            return False
+        if not self._busy_for_close():
             return True
         win = getattr(self, "_win", None)
         if win is not None:
@@ -2002,6 +2015,8 @@ class Runner:
             elif action == "toggle":
                 api.toggle_maximize()
             elif action == "close":
+                if not getattr(self, "_allow_close", False) and self._tray_ok():
+                    return {"windowed": True, "max": api.is_max, "tray": True, **self.to_tray()}
                 if not getattr(self, "_allow_close", False) and self._busy_for_close():
                     return {"windowed": True, "max": api.is_max, "ask": True}   # 매매 중이면 화면의 닫기 확인창으로
                 api.close()
@@ -2049,6 +2064,9 @@ class Runner:
             return {"ok": False, "msg": f"창을 숨기지 못했습니다 ({type(e).__name__})"}
         self._in_tray = True
         logging.getLogger("main").info("창을 트레이로 숨겼습니다 (매매는 계속)")
+        if not self.__dict__.get("_tray_told"):            # 처음 숨길 때 한 번: 꺼진 줄 알지 않게
+            self._tray_told = True
+            tr.notify("숨겨진 아이콘에서 계속 실행 중입니다. 다시 열려면 아이콘을 두 번, 완전히 끄려면 오른쪽 클릭 > 종료")
         return {"ok": True, "msg": "트레이로 숨겼습니다. 알림 영역의 단타봇 아이콘을 두 번 누르면 다시 열립니다"}
 
     def from_tray(self) -> None:
@@ -2083,6 +2101,7 @@ class Runner:
         if not getattr(self, "_allow_close", False) and self._busy_for_close():
             win.evaluate_js("window.__askClose && window.__askClose()")
         else:
+            self._allow_close = True                 # 트레이 '종료'는 정말 끈다 (닫기 이벤트가 다시 트레이로 보내지 않게)
             win.destroy()
 
     def _close_for_update(self) -> None:

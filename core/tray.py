@@ -78,6 +78,16 @@ class Tray:
             except Exception:  # noqa: BLE001
                 pass
 
+    def notify(self, msg: str, title: str = "") -> None:
+        """Windows 알림 (트레이로 숨겼다는 안내 등). 안 되면 조용히 넘어간다."""
+        ic = self.icon
+        if ic is None:
+            return
+        try:
+            ic.notify(msg, title or self.title)
+        except Exception:  # noqa: BLE001
+            pass
+
     def hide(self) -> None:
         """트레이 아이콘을 없앤다 (창을 다시 보였을 때·종료할 때)."""
         with self._lock:
