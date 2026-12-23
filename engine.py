@@ -11,8 +11,9 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 
 from broker.base_client import BrokerError
 from broker.demo_market import DemoMarket, demo_start_time
@@ -2418,6 +2419,7 @@ class Engine:
             if self.phase not in (Phase.CLOSED, Phase.AFTER):
                 await self._regime_step()
             if self.saver is not None:
+                await self._guard_async("장기 모으기 입금 확인", self._saver_cash_check)
                 await self._guard_async("장기 모으기", self._saver_tick)
             if self.intel is not None and self.intel.on and self.phase != Phase.CLOSED \
                     and (self._intel_task is None or self._intel_task.done()):
@@ -2620,6 +2622,85 @@ class Engine:
                 pass
         return self.last_price(sym) or (self.SAVER_DEMO_PX.get(sym) if self.mode == "demo" else None)
 
+    # ------------------------------------------------------------------ 장기 모으기 입금 안내 (12-23 사용자 요청)
+    # 사기 전에 (장이 열리기 전이라도) 오늘 살 몫에 계좌 돈이 모자라면 얼마를 넣어야 하는지 텔레그램·앱으로 알린다.
+    CASH_CHECK_FROM = dtime(7, 30)
+
+    @staticmethod
+    def _saver_start():
+        from execution.saver import START
+        return START
+
+    def _saver_reserve(self) -> float:
+        """장기 모으기가 남겨 둘 단타 운용 몫. 실거래 잠금이면 단타가 실제로 사지 않으니 남길 필요가 없다."""
+        if self.s.risk.capital_max or self.live_locked():
+            return 0.0
+        return max(0.0, self.risk.capital - sum(p.qty * p.avg_price for p in self.pf.positions.values()))
+
+    async def _saver_ask(self, sym: str) -> float | None:
+        px = await self._saver_price(sym)
+        if px:
+            return px
+        try:                                          # 장 밖이라 호가·체결가가 없으면 전 거래일 종가
+            rows = await self.md.get_daily_candles(sym, 2)
+            return float(rows[-1]["c"]) if rows else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _saver_cash_alert(self, day: str, need: float, bp: float, reserve: float, what: str) -> None:
+        short = need - (bp - reserve)
+        sv = self.saver
+        if short <= 0:
+            if (sv.st.get("cash") or {}).get("day") == day:
+                sv.st["cash"] = None
+                sv.save()
+            return
+        dep = math.ceil(short / 1000) * 1000                  # 천 원 단위로 올림
+        msg = (f"장기 모으기: 오늘 10시에 {what} 사려면 증권 계좌에 {fmt_money(self.market, dep)} 입금해 주세요 "
+               f"(필요 {fmt_money(self.market, need)} · 주문가능 {fmt_money(self.market, bp)}"
+               + (f" · 단타 운용 몫 {fmt_money(self.market, reserve)} 남김" if reserve > 0 else "") + ")")
+        old = sv.st.get("cash") or {}
+        sv.st["cash"] = {"day": day, "deposit": dep, "need": need, "bp": bp, "msg": msg}
+        sv.save()
+        if old.get("day") != day or old.get("deposit") != dep:      # 같은 날 같은 금액은 한 번만 알림
+            self.log("warn", msg, "save")
+            self.notifier.fire("SAVE", msg, 0)
+
+    async def _saver_cash_check(self) -> None:
+        sv = self.saver
+        if sv is None or not sv.st.get("on") or self.mode != "live" or self.shadow or not isinstance(self.trading, TossClient):
+            return
+        now = self.clock.now()
+        day = now.date().isoformat()
+        if self.schedule.holiday or now.weekday() >= 5 or now.time() < self.CASH_CHECK_FROM or now.time() >= self._saver_start():
+            return
+        if sv.st.get("done_day") == day or sv.busy:
+            return
+        if (sv.st.get("cash") or {}).get("day") not in (None, day):          # 지난 날 안내는 지운다
+            sv.st["cash"] = None
+            sv.save()
+        if self.clock.monotonic() < self.__dict__.get("_sv_cash_at", 0.0):
+            return
+        self.__dict__["_sv_cash_at"] = self.clock.monotonic() + 900       # 10시 전까지 15분마다 (입금하면 안내가 사라짐)
+        asks = {}
+        for it in list(sv.active()):
+            px = await self._saver_ask(it["symbol"])
+            if px:
+                asks[it["symbol"]] = px
+        want = sv.preview(day, asks)
+        need = sum(q * asks[s] * 1.01 for s, q in want.items() if q > 0)
+        if need <= 0:
+            if (sv.st.get("cash") or {}).get("day") == day:
+                sv.st["cash"] = None
+                sv.save()
+            return
+        try:
+            bp = await self.trading.get_buying_power(market=self.market)
+        except BrokerError:
+            return
+        what = " · ".join(f"{(sv.item(s) or {}).get('name', s)} {q}주" for s, q in want.items() if q > 0)
+        self._saver_cash_alert(day, need, bp, self._saver_reserve(), what)
+
     async def _saver_tick(self) -> None:
         sv = self.saver
         if sv is None or self.phase not in (Phase.TRADING, Phase.NO_NEW_ENTRY):
@@ -2649,6 +2730,7 @@ class Engine:
             return
         sv.busy = True
         notes: list[str] = []
+        sv.st["cash"] = None                     # 사기 전 입금 안내는 지금 차례로 대신 (여기서 모자라면 다시 남김)
         try:
             sv.fund(day)
             bp = None
@@ -2680,9 +2762,11 @@ class Engine:
                     self.journal.write(now, "save_buy", s=sym, qty=qty, px=ask, paper=True)
                     continue
                 # 단타 운용 금액 몫(아직 사지 않은 부분)은 남겨 두고 그 위의 돈으로만 산다. 못 산 몫은 다음에 이월
-                reserve = 0.0 if self.s.risk.capital_max else max(
-                    0.0, self.risk.capital - sum(p.qty * p.avg_price for p in self.pf.positions.values()))
+                reserve = self._saver_reserve()
+                full = qty
                 qty = min(qty, int(max(0.0, bp - reserve) // (ask * 1.01)))
+                if qty < full:                                            # 돈이 모자라면 입금 안내 (같은 날 같은 금액은 한 번)
+                    self._saver_cash_alert(day, full * ask * 1.01, bp, reserve, f"{it['name']} {full}주")
                 if qty <= 0:
                     notes.append(f"{it['name']} 단타 운용 금액을 남겨 두려고 기다림 (주문가능 {fmt_money(self.market, bp)})")
                     continue

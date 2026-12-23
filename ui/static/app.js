@@ -2127,8 +2127,9 @@
     $("#svBadge").className = "sv-badge" + (v.on ? " on" : "");
     $("#svKind").textContent = live ? "실거래" : "가상";
     renderHold(v);
-    $("#svHint").textContent = v.on ? (v.note || "다음 거래일 10시 이후에 삽니다") : "";      // 멈춤 안내는 위 '지금 계획'에 한 번만
-    $("#svHint").className = "muted set-hint";
+    const cash = v.on && v.cash ? v.cash.msg : "";                     // 12-23: 사기 전 계좌 돈이 모자라면 입금 안내
+    $("#svHint").textContent = v.on ? (cash || v.note || "다음 거래일 10시 이후에 삽니다") : "";      // 멈춤 안내는 위 '지금 계획'에 한 번만
+    $("#svHint").className = "muted set-hint" + (cash ? " warn" : "");
     if (!svArm) { $("#svBtn").textContent = v.on ? "멈추기" : "다시 시작"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
   }
   function svDisarm() { clearTimeout(svArm); svArm = null; }
@@ -2158,7 +2159,7 @@
     $("#hvAvg").textContent = has && !multi ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩${v.auto ? " (자동)" : ""}`;
     const todayBuys = (v.buys || []).filter((b) => b[0] === v.done_day);
     $("#hvToday").textContent = !v.on ? "꺼져 있음" : todayBuys.length ? `${todayBuys.reduce((a, b) => a + b[1], 0)}주 매수` : v.done_day ? `오늘은 모으기만 (모은 돈 ${won0(v.carry)})` : "매수 대기";
-    $("#hvCarry").textContent = v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "다시 시작하면 다음 거래일부터 삽니다";
+    $("#hvCarry").textContent = v.on && v.cash ? `입금 필요 ${won0(v.cash.deposit)} (오늘 10시 매수분)` : v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "다시 시작하면 다음 거래일부터 삽니다";
     const buys = v.buys || [];
     $("#hvCount").textContent = buys.length ? `${v.n}회` : "";
     $("#hvNoBuys").hidden = buys.length > 0;

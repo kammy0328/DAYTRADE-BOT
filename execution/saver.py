@@ -146,6 +146,19 @@ class Saver:
                 it["carry"] = float(it["carry"]) + float(self.st["amount"]) * it["weight"]
             self.save()
 
+    def preview(self, day: str, asks: dict[str, float]) -> dict[str, int]:
+        """오늘 차례에 살 것 미리 보기 (아직 적립 안 했으면 적립한 셈 치고). 상태는 바꾸지 않는다."""
+        import copy
+        saved = self.st
+        self.st = copy.deepcopy(saved)
+        try:
+            if self.st["funded_day"] != day:
+                for it in self.active():
+                    it["carry"] = float(it["carry"]) + float(self.st["amount"]) * it["weight"]
+            return self.pooled_plan(asks)
+        finally:
+            self.st = saved
+
     def plan(self, sym: str, ask: float) -> int:
         it = self.item(sym)
         return int(it["carry"] // (ask * 1.003)) if it and ask and ask > 0 else 0
@@ -240,4 +253,5 @@ class Saver:
                 "avg": invested / shares if shares else 0.0, "note": st["note"], "done_day": st["done_day"],
                 "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "buys": st["buys"][-250:],
                 "series": self.series(), "presets": [[c, n] for c, n in PRESETS.items()], "min": MIN_AMOUNT, "max": MAX_AMOUNT,
-                "plan_from": st.get("plan_from", ""), "auto": bool(st.get("auto"))}
+                "plan_from": st.get("plan_from", ""), "auto": bool(st.get("auto")),
+                "cash": st.get("cash") or None}
