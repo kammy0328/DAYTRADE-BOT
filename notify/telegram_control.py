@@ -57,7 +57,13 @@ def parse_sell(text: str) -> tuple[str, float | None, int | None]:
     name = re.sub(r"\s(다|반)\s", " ", " " + name + " ")
     return " ".join(name.split()), frac, qty
 
+MENU_KB = {"inline_keyboard": [
+    [{"text": "📊 상태", "callback_data": "menu:status"}, {"text": "💼 내 주식", "callback_data": "menu:my"}],
+    [{"text": "🌱 장기 모으기", "callback_data": "menu:save"}, {"text": "🧪 가상매매 성적", "callback_data": "menu:paper"}],
+    [{"text": "🔔 알림 설정", "callback_data": "menu:alerts"}]]}
+
 HELP = ("단타봇 원격 조작\n"
+        "/menu 버튼 메뉴 (상태·내 주식·장기 모으기·가상매매 성적·알림 설정)\n"
         "/status 오늘 손익·보유 종목·상태\n"
         "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
         "/go 자동 매매 시작\n"
@@ -76,6 +82,7 @@ class TelegramControl:
         self.on_ask = None            # async (q, clear) -> dict: 명령이 아닌 글은 '봇에게 묻기'로 (Runner 가 설정)
         self.on_sell = None           # async (text) -> str | None: '제주항공 절반 매도' 같은 글 → 확인 버튼 (Runner 가 설정)
         self.on_hide = None           # async (name, hide) -> str: /hide 종목 · /unhide 종목
+        self.on_paper = None          # () -> str: 가상매매 성적 (메뉴)
         self.base = api_base or f"https://api.telegram.org/bot{token}"
         self._sf = session_factory or (lambda: aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)))
         self._session: aiohttp.ClientSession | None = None
@@ -112,10 +119,11 @@ class TelegramControl:
                 raise RuntimeError(f"telegram {method}: {body.get('description')}")
             return body.get("result")
 
-    async def reply(self, text: str) -> None:
+    async def reply(self, text: str, markup: dict | None = None) -> None:
         for i in range(2):                    # 일시적인 네트워크 지연(12-09 TimeoutError)이면 한 번 더
             try:
-                await self._api("sendMessage", chat_id=self.chat_id, text=text, disable_web_page_preview=True)
+                await self._api("sendMessage", chat_id=self.chat_id, text=text, disable_web_page_preview=True,
+                                **({"reply_markup": markup} if markup else {}))
                 return
             except Exception as e:  # noqa: BLE001
                 if i:
@@ -209,6 +217,20 @@ class TelegramControl:
         if chat != self.chat_id:
             return None
         kind, _, pid = str(cq.get("data") or "").partition(":")
+        if kind == "menu":                               # /menu 버튼 (12-23)
+            await self._answer(cq, "")
+            out = await self.menu_text(pid)
+            await self.reply(out, self.alerts_kb() if pid == "alerts" else MENU_KB)
+            return out
+        if kind == "tog":                                # 알림 설정 목록에서 한 줄 켜고 끄기
+            from notify.mute import MUTABLE, muted, set_muted
+            if pid not in MUTABLE:
+                return None
+            set_muted(pid, not muted(pid))
+            await self._set_kb(cq, self.alerts_kb())
+            st = "끔" if muted(pid) else "켬"
+            await self._answer(cq, f"{MUTABLE[pid]}: {st}")
+            return f"{pid} {st}"
         if kind in ("mute", "unmute"):                   # 알림 종류별 그만 받기·다시 받기 (notify/mute.py)
             from notify.mute import MUTABLE, keyboard, set_muted
             if not set_muted(pid, kind == "mute"):
@@ -323,8 +345,56 @@ class TelegramControl:
     async def _all(self, cmd: str) -> list:
         return [await e.command(cmd) for e in self.engines.values()]
 
+    @staticmethod
+    def alerts_kb() -> dict:
+        from notify.mute import MUTABLE, muted
+        rows = [[{"text": ("🔕 " if muted(k) else "🔔 ") + v, "callback_data": f"tog:{k}"}] for k, v in MUTABLE.items()]
+        return {"inline_keyboard": rows + [[{"text": "← 메뉴", "callback_data": "menu:home"}]]}
+
+    async def menu_text(self, what: str) -> str:
+        if what == "status":
+            return self.status_text()
+        if what == "my":
+            out = [e.my.text() for e in self.engines.values() if getattr(e, "my", None) is not None]
+            return "\n\n".join(out) or "실거래 모드에서만 볼 수 있습니다."
+        if what == "save":
+            return self.saver_text()
+        if what == "paper":
+            return self.on_paper() if self.on_paper is not None else "가상매매 성적을 아직 계산하지 않았습니다."
+        if what == "alerts":
+            return "받을 알림 (누르면 켜고 끕니다. 장애·안전 경고는 항상 옵니다)"
+        return "무엇을 볼까요?"
+
+    def saver_text(self) -> str:
+        from core.market import fmt_money
+        for m, e in self.engines.items():
+            sv = getattr(e, "saver", None)
+            if sv is None:
+                continue
+            v = sv.view()
+            if not v.get("on"):
+                return "장기 모으기는 꺼져 있습니다."
+            lines = [f"장기 모으기 · 매 거래일 {fmt_money(m, v['amount'])}" + (" (자동)" if v.get("auto") else ""),
+                     f"모은 자산 {v['shares']}주 · 평가 {fmt_money(m, v['value'])} · 넣은 돈 {fmt_money(m, v['invested'])}"
+                     + (f" ({fmt_money(m, v['gain'], signed=True)})" if v["shares"] else ""),
+                     f"아직 안 쓴 돈 {fmt_money(m, v['carry'])}"]
+            if v.get("note"):
+                lines.append(f"최근: {v['note']}")
+            if v.get("cash"):
+                lines.append(f"💳 {v['cash']['msg']}")
+            mp = v.get("month")
+            if mp:
+                lines.append(f"이번 달 남은 거래일 약 {mp['days']}일 · 필요 {fmt_money(m, mp['need'])} · 주문가능 "
+                             f"{fmt_money(m, mp['available'])}" + (f" → {fmt_money(m, mp['deposit'])} 더 넣으면 끊김 없음"
+                                                                    if mp["deposit"] > 0 else " → 충분합니다"))
+            return "\n".join(lines)
+        return "장기 모으기를 쓸 수 없는 실행입니다."
+
     async def _dispatch(self, cmd: str) -> str:
-        if cmd in ("/start", "/help"):
+        if cmd in ("/start", "/menu", "/메뉴"):
+            await self.reply("무엇을 볼까요? (명령어 목록: /help)", MENU_KB)
+            return ""
+        if cmd == "/help":
             return HELP
         if cmd == "/status":
             return self.status_text()

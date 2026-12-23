@@ -13,6 +13,7 @@ log = logging.getLogger("telegram.mute")
 
 MUTABLE = {
     "FILL": "체결 알림 (봇 매수·매도)",
+    "PAPER": "가상매매 수익 단계",
     "SAVE": "장기 모으기 매수",
     "SAVE_CASH": "장기 모으기 입금 안내",
     "MY": "내 주식 손절·익절·급등 확인",

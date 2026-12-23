@@ -2143,6 +2143,14 @@
     const cash = v.on && v.cash ? v.cash.msg : "";                     // 12-23: 사기 전 계좌 돈이 모자라면 입금 안내
     $("#svHint").textContent = v.on ? (cash || v.note || "다음 거래일 10시 이후에 삽니다") : "";      // 멈춤 안내는 위 '지금 계획'에 한 번만
     $("#svHint").className = "muted set-hint" + (cash ? " warn" : "");
+    const mp = v.on && v.month ? v.month : null;                        // 이번 달 입금 계획 (12-23)
+    const won0 = (x) => Math.round(x || 0).toLocaleString("ko-KR") + "원";
+    $("#svMonth").hidden = !mp;
+    if (mp) {
+      $("#svMonth").textContent = `이번 달 남은 거래일 약 ${mp.days}일 · 필요 ${won0(mp.need)} · 주문가능 ${won0(mp.available)}`
+        + (mp.deposit > 0 ? ` → ${won0(mp.deposit)} 더 넣으면 이번 달 끊김 없이 삽니다` : " → 이번 달은 충분합니다");
+      $("#svMonth").className = "muted set-hint" + (mp.deposit > 0 ? " warn" : "");
+    }
     if (!svArm) { $("#svBtn").textContent = v.on ? "멈추기" : "다시 시작"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
   }
   function svDisarm() { clearTimeout(svArm); svArm = null; }

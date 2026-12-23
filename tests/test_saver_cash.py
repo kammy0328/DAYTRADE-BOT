@@ -33,8 +33,9 @@ def _eng(now, bp, locked=True, capital=300_000.0):
                               live_locked=lambda: locked, log=lambda lv, m, cat=None: logs.append(m),
                               notifier=types.SimpleNamespace(fire=lambda k, m, t=0: sent.append((k, m))))
     e._saver_price = price
-    for n in ("_saver_ask", "_saver_cash_alert", "_saver_reserve", "_saver_start"):
-        setattr(e, n, getattr(Engine, n).__get__(e) if n != "_saver_start" else Engine._saver_start)
+    for n in ("_saver_ask", "_saver_cash_alert", "_saver_reserve", "_saver_month", "_saver_month_check"):
+        setattr(e, n, getattr(Engine, n).__get__(e))
+    e._saver_start, e._weekdays_left = Engine._saver_start, Engine._weekdays_left
     return e, sv, sent
 
 
@@ -65,3 +66,19 @@ async def test_unlocked_keeps_day_trade_reserve_in_the_math():
     e, sv, sent = _eng(datetime(2026, 12, 23, 9, 0), bp=100_000.0, locked=False, capital=300_000.0)
     await Engine._saver_cash_check(e)
     assert sent and "단타 운용 몫" in sent[0][1] and "224,000원 입금" in sent[0][1]
+
+
+async def test_month_plan_and_first_trading_day_message():
+    e, sv, sent = _eng(datetime(2026, 12, 23, 12, 0), bp=50_000.0)
+    await Engine._saver_cash_check(e)                      # 10시 뒤라 하루 안내는 없고, 이번 달 계획만 계산
+    mp = sv.view()["month"]
+    # 12-23(오늘 적립함) 뒤 남은 평일: 24, 25, 28, 29, 30, 31 → 6일 × 5,000 + 모은 돈 23,027
+    assert mp["days"] == 6 and mp["need"] == 53027 and mp["deposit"] == 4000 and sent == []
+    e, sv, sent = _eng(datetime(2027, 1, 1, 8, 0), bp=0.0)   # 1월 첫 평일 아침 → 텔레그램 한 번
+    sv.st["funded_day"] = "2026-12-31"
+    await Engine._saver_cash_check(e)
+    assert any("1월 입금 계획" in m for _, m in sent)
+    n = len(sent)
+    e.__dict__["_sv_month_at"] = 0
+    await Engine._saver_cash_check(e)
+    assert len([m for _, m in sent if "입금 계획" in m]) == 1 and len(sent) >= n

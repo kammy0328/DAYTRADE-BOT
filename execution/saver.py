@@ -254,4 +254,4 @@ class Saver:
                 "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "buys": st["buys"][-250:],
                 "series": self.series(), "presets": [[c, n] for c, n in PRESETS.items()], "min": MIN_AMOUNT, "max": MAX_AMOUNT,
                 "plan_from": st.get("plan_from", ""), "auto": bool(st.get("auto")),
-                "cash": st.get("cash") or None}
+                "cash": st.get("cash") or None, "month": st.get("month") or None}

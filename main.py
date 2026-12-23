@@ -612,6 +612,7 @@ class Runner:
         ledger_task = asyncio.create_task(self._ledger_loop())
         study_task = asyncio.create_task(self._price_study_loop())
         trend_task = asyncio.create_task(self._trend_loop())
+        watch_task = asyncio.create_task(self._watch_loop())
         while True:
             switched = await self._session(mode, secrets)
             if not switched:
@@ -623,6 +624,7 @@ class Runner:
         ledger_task.cancel()
         study_task.cancel()
         trend_task.cancel()
+        watch_task.cancel()
         if self._sum_notifier is not None:
             await self._sum_notifier.close()
         await self.coin.stop()
@@ -1697,6 +1699,83 @@ class Runner:
         body["recs"] = [r for r in keep if r["day"] in days]
         path.write_text(_json.dumps(body, ensure_ascii=False), encoding="utf-8")
 
+    # ------------------------------------------------------------------ 12-23: 가상매매 단계 알림 · 허용 IP 아침 알림
+    def _paper_stage_all(self) -> dict:
+        """시장별 가상매매 단계 (실거래 옆 페이퍼, 전체가 페이퍼면 그 엔진)."""
+        from engine import PAPER_CAPITAL
+        from execution.paper_stage import DEFAULT_SINCE, market_stage
+        out = {}
+        for m, e in (getattr(self, "engines", {}) or {}).items():
+            pe = (getattr(self, "paper_engines", {}) or {}).get(m) or (e if e.mode == "paper" else None)
+            if pe is None:
+                continue
+            try:
+                out[m] = {"label": e.prof.label, **market_stage(pe.db, PAPER_CAPITAL.get(m, 0.0), DEFAULT_SINCE)}
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").debug("가상매매 단계 계산 실패 %s", m, exc_info=True)
+        self.paper_stage = out
+        return out
+
+    def _paper_text(self) -> str:
+        from execution.paper_stage import text
+        st = self._paper_stage_all()
+        if not st:
+            return "가상매매가 아직 켜지지 않았습니다."
+        return "가상매매 성적 (실거래 전환 기준: 수익 전환 → 안정)\n" + "\n".join(text(v["label"], v) for v in st.values())
+
+    async def _paper_stage_check(self) -> None:
+        from execution.paper_stage import change_text
+        st = self._paper_stage_all()
+        told = None
+        for m, r in st.items():
+            e = self.engines[m]
+            pe = (getattr(self, "paper_engines", {}) or {}).get(m) or e
+            told = pe.db.kv_get("paper_stage_told", None, shared=True)
+            msg = change_text(r["label"], told, r)
+            pe.db.kv_set("paper_stage_told", r["stage"], shared=True)
+            if msg:
+                logging.getLogger("main").warning(msg.replace("\n", " · "))
+                await self._tg_send("PAPER", [msg])
+
+    async def _ip_morning(self, now) -> None:
+        """허용 IP 차단이 이어지면 매일 아침 8시에 지금 공인 IP 와 바꾸는 방법을 텔레그램으로 (IP 는 기록에 남기지 않음)."""
+        sh = getattr(self, "_shared", None)
+        if sh is None or not getattr(sh, "ip_blocked", False):
+            return
+        day = now.date().isoformat()
+        if not (8 <= now.hour < 11) or getattr(self, "_ip_morning_day", "") == day:
+            return
+        self._ip_morning_day = day
+        sec = self.settings.secrets
+        if not (self.settings.notify.telegram_enabled and sec.telegram_bot_token and sec.telegram_chat_id):
+            return                                    # 텔레그램이 없으면 보내지 않는다 (IP 를 기록에 남기지 않게)
+        ip = await public_ip()
+        logging.getLogger("main").warning("허용 IP 차단이 이어지고 있습니다. 토스 WTS 에서 허용 IP 를 바꿔 주세요 (텔레그램으로 지금 공인 IP 를 보냈습니다)")
+        await self._tg_send("IP_BLOCKED", [
+            "토스 허용 IP 차단이 계속되고 있습니다\n"
+            + (f"지금 이 PC 의 공인 IP: {ip}\n" if ip else "")
+            + "토스증권 WTS > 설정 > Open API > 허용 IP 에 위 주소를 넣고, 앱 설정 > 토스 허용 IP 에도 같은 주소를 넣어 주세요.\n"
+              "그 전까지 시세 조회·가상 매매·장기 모으기가 모두 멈춰 있습니다."])
+
+    async def _watch_loop(self) -> None:
+        """5분마다: 허용 IP 아침 알림, 30분마다: 가상매매 단계."""
+        from datetime import datetime
+        from execution.toss_ledger import KST
+        await asyncio.sleep(120)
+        n = 0
+        while True:
+            try:
+                now = datetime.now(KST)
+                await self._ip_morning(now)
+                if n % 6 == 0:
+                    await self._paper_stage_check()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("감시 작업 실패", exc_info=True)
+            n += 1
+            await asyncio.sleep(300)
+
     async def _tg_send(self, kind: str, msgs: list[str]) -> None:
         """텔레그램 한 번 보내기 (연결돼 있을 때만)."""
         if not msgs or not self.settings.secrets.telegram_bot_token or self.settings.mode not in ("paper", "live"):
@@ -1768,6 +1847,7 @@ class Runner:
         tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
         tg.on_sell = self._tg_sell
         tg.on_hide = self._tg_hide
+        tg.on_paper = self._paper_text
         for _e in self.engines.values():          # 내 주식 손절 확인: 그때그때 지금 텔레그램으로
             if getattr(_e, "my", None) is not None:
                 _e.my.propose = self._my_propose
@@ -2327,7 +2407,7 @@ class Runner:
             await self._tg.stop()
             from notify.telegram_control import TelegramControl
             self._tg = TelegramControl(token, chat, self.engines)
-            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve; self._tg.on_sell = self._tg_sell; self._tg.on_hide = self._tg_hide
+            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve; self._tg.on_sell = self._tg_sell; self._tg.on_hide = self._tg_hide; self._tg.on_paper = self._paper_text
             if self.settings.mode in ("paper", "live"):
                 self._tg.start()
         logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))

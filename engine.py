@@ -2666,12 +2666,59 @@ class Engine:
             self.log("warn", msg, "save")
             self.notifier.fire("SAVE_CASH", msg, 0)
 
+    @staticmethod
+    def _weekdays_left(now, include_today: bool) -> int:
+        """이번 달 남은 평일 수 (공휴일은 모름 → '약')."""
+        import calendar
+        last = calendar.monthrange(now.year, now.month)[1]
+        start = now.day if include_today else now.day + 1
+        return sum(1 for d in range(start, last + 1) if date(now.year, now.month, d).weekday() < 5)
+
+    def _saver_month(self, now, bp: float) -> dict:
+        """이번 달 끝까지 끊김 없이 사려면 계좌에 있어야 할 돈 (12-23 사용자 요청: 월간 입금 계획).
+        아직 안 쓴 모은 돈 + 남은 거래일 × 하루 금액 (오늘 적립했으면 오늘은 빼고) − 주문가능(단타 몫 제외)."""
+        sv = self.saver
+        day = now.date().isoformat()
+        today_open = sv.st.get("funded_day") != day and now.weekday() < 5 and not self.schedule.holiday
+        days = self._weekdays_left(now, today_open)
+        pool = max(0.0, sum(float(i["carry"]) for i in sv.active()))
+        need = pool + days * float(sv.st.get("amount") or 0.0)
+        avail = max(0.0, bp - self._saver_reserve())
+        dep = max(0.0, math.ceil((need - avail) / 1000) * 1000) if need > avail else 0.0
+        return {"month": now.strftime("%Y-%m"), "days": days, "need": round(need), "available": round(avail), "deposit": dep,
+                "at": now.isoformat(timespec="minutes")}
+
+    async def _saver_month_check(self, now) -> None:
+        """30분마다 이번 달 계획을 다시 계산 (장기 투자 탭·텔레그램 메뉴). 그 달 첫 거래일 아침에 한 번 텔레그램."""
+        sv = self.saver
+        if self.clock.monotonic() < self.__dict__.get("_sv_month_at", 0.0):
+            return
+        self.__dict__["_sv_month_at"] = self.clock.monotonic() + 1800
+        try:
+            bp = await self.trading.get_buying_power(market=self.market)
+        except BrokerError:
+            return
+        mp = self._saver_month(now, bp)
+        sv.st["month"] = mp
+        sv.save()
+        first_wd = next(d for d in range(1, 8) if date(now.year, now.month, d).weekday() < 5)
+        if now.day == first_wd and now.time() >= self.CASH_CHECK_FROM and sv.st.get("month_told") != mp["month"]:
+            sv.st["month_told"] = mp["month"]
+            sv.save()
+            msg = (f"장기 모으기 {now.month}월 입금 계획: 남은 거래일 약 {mp['days']}일 × 하루 {fmt_money(self.market, sv.st.get('amount') or 0)}"
+                   f" + 모은 돈 → 필요 {fmt_money(self.market, mp['need'])} · 주문가능 {fmt_money(self.market, mp['available'])}"
+                   + (f"\n이번 달 끊김 없이 사려면 {fmt_money(self.market, mp['deposit'])} 입금해 주세요" if mp["deposit"] > 0
+                      else "\n이번 달은 지금 돈으로 충분합니다"))
+            self.log("info", msg.replace("\n", " · "), "save")
+            self.notifier.fire("SAVE_CASH", msg, 0)
+
     async def _saver_cash_check(self) -> None:
         sv = self.saver
         if sv is None or not sv.st.get("on") or self.mode != "live" or self.shadow or not isinstance(self.trading, TossClient):
             return
         now = self.clock.now()
         day = now.date().isoformat()
+        await self._saver_month_check(now)
         if self.schedule.holiday or now.weekday() >= 5 or now.time() < self.CASH_CHECK_FROM or now.time() >= self._saver_start():
             return
         if sv.st.get("done_day") == day or sv.busy:
