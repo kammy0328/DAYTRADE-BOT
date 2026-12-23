@@ -93,6 +93,26 @@ def setup_logging(settings) -> None:
         h.addFilter(red)
         root.addHandler(h)
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+    # 12-23: 트레이를 여러 번 켰다 껐다 하다 기록 없이 꺼짐 → 원인을 남기도록
+    #  - 파이썬 밖(창·트레이) 충돌: data/crash.log 에 마지막 스택 (faulthandler)
+    #  - 처리 안 된 오류 (메인·다른 스레드): bot.log 에
+    try:
+        import faulthandler
+        global _CRASH_FH
+        _CRASH_FH = open(DATA_DIR / "crash.log", "a", encoding="utf-8")
+        from datetime import datetime as _dt
+        _CRASH_FH.write(f"\n--- 시작 {_dt.now().isoformat(timespec='seconds')} ---\n")
+        _CRASH_FH.flush()
+        faulthandler.enable(file=_CRASH_FH, all_threads=True)
+    except Exception:  # noqa: BLE001
+        pass
+    lg = logging.getLogger("crash")
+    sys.excepthook = lambda t, v, tb: lg.critical("처리 안 된 오류로 꺼짐", exc_info=(t, v, tb))
+    threading.excepthook = lambda a: lg.error("스레드 %s 오류", getattr(a.thread, "name", "?"),
+                                              exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+
+
+_CRASH_FH = None
 
 
 def webview2_available() -> bool:
@@ -2127,7 +2147,11 @@ class Runner:
         return f"{mode} {'자동 매매 중' if run else '정지됨'} · 보유 {n}종목"
 
     def to_tray(self) -> dict:
-        """창을 숨기고 트레이 아이콘만 남긴다 (매매는 계속)."""
+        """창을 숨기고 트레이 아이콘만 남긴다 (매매는 계속). 숨기기·열기가 겹치지 않게 한 번에 하나씩."""
+        with self.__dict__.setdefault("_tray_lock", threading.RLock()):
+            return self._to_tray()
+
+    def _to_tray(self) -> dict:
         from core.tray import Tray
         win = getattr(self, "_win", None)
         if win is None:
@@ -2139,6 +2163,8 @@ class Runner:
             from ui.server import static_dir
             tr = self._tray = Tray(getattr(self, "_win_title", "") or "단타봇", static_dir() / "icon.png", self.from_tray, self._tray_quit,
                                    status=self._tray_status)
+        if getattr(self, "_in_tray", False):             # 이미 숨겨져 있음 (닫기를 여러 번 눌러도 한 번만)
+            return {"ok": True, "msg": "이미 트레이에 있습니다"}
         if not tr.show():
             return {"ok": False, "msg": tr.error}
         try:
@@ -2158,6 +2184,10 @@ class Runner:
         return {"ok": True, "msg": "트레이로 숨겼습니다. 알림 영역의 단타봇 아이콘을 두 번 누르면 다시 열립니다"}
 
     def from_tray(self) -> None:
+        with self.__dict__.setdefault("_tray_lock", threading.RLock()):
+            self._from_tray()
+
+    def _from_tray(self) -> None:
         win = getattr(self, "_win", None)
         self._in_tray = False
         if win is not None:
@@ -2190,10 +2220,20 @@ class Runner:
             win.evaluate_js("window.__askClose && window.__askClose()")
         else:
             self._allow_close = True                 # 트레이 '종료'는 정말 끈다 (닫기 이벤트가 다시 트레이로 보내지 않게)
+            self._tray_stop()
             win.destroy()
+
+    def _tray_stop(self) -> None:
+        tr = self.__dict__.get("_tray")
+        if tr is not None:
+            try:
+                tr.stop()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _close_for_update(self) -> None:
         self._allow_close = True
+        self._tray_stop()
         self._stop_evt.set()
         win = getattr(self, "_win", None)
         if win is not None:
@@ -2809,9 +2849,7 @@ class Runner:
             self._win = win
             self._win_title = title
             webview.start(private_mode=False)
-            tr = self.__dict__.get("_tray")
-            if tr is not None:
-                tr.hide()
+            self._tray_stop()
             self.request_stop()
         self.stopped.wait(15)
 

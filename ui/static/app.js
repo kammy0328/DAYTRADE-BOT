@@ -7,6 +7,7 @@
   function jsErr(e, where) {
     try {
       const msg = String((e && (e.stack || e.message)) || e).slice(0, 600), k = (where || "") + msg.slice(0, 120);
+      if (/ResizeObserver loop/.test(msg)) return;                 // 브라우저가 내는 무해한 경고
       if (jsSeen.has(k) || jsSeen.size > 30) return;
       jsSeen.add(k);
       fetch(`/api/jserr?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" },
