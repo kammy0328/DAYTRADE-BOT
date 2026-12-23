@@ -905,6 +905,9 @@ class Runner:
         tg = getattr(self, "_tg", None)
         if tg is None or not tg.enabled:
             return False
+        from notify.mute import muted
+        if muted("MY"):                                  # 내 주식 확인 알림을 끈 경우 (앱 화면에서는 그대로 보임)
+            return False
         if getattr(tg, "resolver", None) is None:
             tg.resolver = self._tg_resolve
         return bool(await tg.propose(text, accept, decline, decline_label, key=key, accept_label=accept_label,
@@ -2257,7 +2260,7 @@ class Runner:
             return {"ok": True, "enabled": bool(sec.telegram_bot_token and sec.telegram_chat_id),
                     "token": ts.mask(sec.telegram_bot_token), "chat": ts.mask(sec.telegram_chat_id),
                     "daily": bool(self.settings.notify.daily_report), "mode": self.settings.mode,
-                    "detail": bool(self.settings.notify.detail),
+                    "detail": bool(self.settings.notify.detail), "kinds": __import__("notify.mute").mute.view(),
                     "pw": bool(getattr(getattr(self, "_gate", None), "needs_password", False))}
         if act == "find":
             token = str(body.get("token") or "").strip() or sec.telegram_bot_token
@@ -2266,6 +2269,11 @@ class Runner:
             if not (sec.telegram_bot_token and sec.telegram_chat_id):
                 return {"ok": False, "msg": "먼저 토큰과 chat id 를 저장하세요"}
             return await ts.send_test(sec.telegram_bot_token, sec.telegram_chat_id, "[단타봇] 시험 메시지: 연결이 정상입니다")
+        if act == "mute":                            # 알림 종류별 받기/안 받기 (텔레그램 버튼과 같은 설정)
+            from notify.mute import set_muted, view
+            if not set_muted(str(body.get("kind") or ""), not bool(body.get("on"))):
+                return {"ok": False, "msg": "이 알림은 끌 수 없습니다"}
+            return {"ok": True, "kinds": view()}
         if act == "detail":                          # 자세한 알림 켜기/끄기 (설정 파일에 저장, 바로 적용)
             on = bool(body.get("on"))
             try:

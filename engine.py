@@ -2664,7 +2664,7 @@ class Engine:
         sv.save()
         if old.get("day") != day or old.get("deposit") != dep:      # 같은 날 같은 금액은 한 번만 알림
             self.log("warn", msg, "save")
-            self.notifier.fire("SAVE", msg, 0)
+            self.notifier.fire("SAVE_CASH", msg, 0)
 
     async def _saver_cash_check(self) -> None:
         sv = self.saver

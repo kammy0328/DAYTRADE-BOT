@@ -1915,6 +1915,7 @@
     $("#tgChat").placeholder = r.chat ? `저장됨 ${r.chat}` : "";
     $("#tgTest").hidden = !r.enabled;
     $("#tgDetail").checked = !!r.detail;
+    tgKinds(r.kinds || []);
     $("#tgPw").closest(".set-row").hidden = !r.pw;               // 시작 암호는 Windows 암호화를 못 쓰는 PC 에서만
     if (!$("#tgHint").textContent) tgSay(r.enabled ? (r.mode === "demo" ? "데모 모드에서는 알림을 보내지 않습니다 (페이퍼·실거래에서 발송)" : "") : "");
   }
@@ -1932,6 +1933,18 @@
     b.disabled = false; $("#tgPw").value = "";
     if (r.ok) { $("#tgToken").value = ""; $("#tgChat").value = ""; }
     tgSay(r.msg, !r.ok); tgRefresh();
+  });
+  function tgKinds(list) {                          // 알림 종류별 받기/안 받기 (12-23)
+    const box = $("#tgKinds");
+    box.innerHTML = list.map((k) => `<label class="set-row tg-switch"><span>${escapeHtml(k.label)}</span>`
+      + `<input type="checkbox" data-kind="${escapeHtml(k.kind)}" ${k.on ? "checked" : ""}></label>`).join("");
+  }
+  $("#tgKinds").addEventListener("change", async (ev) => {
+    const el = ev.target.closest("input[data-kind]");
+    if (!el) return;
+    const r = await tgPost({ action: "mute", kind: el.dataset.kind, on: el.checked });
+    if (r.ok) { tgKinds(r.kinds || []); tgSay(el.checked ? "이 알림을 다시 받습니다" : "이 알림은 텔레그램으로 보내지 않습니다 (앱 기록에는 남음)"); }
+    else { el.checked = !el.checked; tgSay(r.msg, true); }
   });
   $("#tgDetail").addEventListener("change", async (ev) => {
     const r = await tgPost({ action: "detail", on: ev.target.checked });

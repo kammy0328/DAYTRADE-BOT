@@ -41,7 +41,7 @@ def _eng(now, bp, locked=True, capital=300_000.0):
 async def test_morning_before_open_short_cash_tells_deposit_once():
     e, sv, sent = _eng(datetime(2026, 12, 23, 8, 0), bp=5_000.0)
     await Engine._saver_cash_check(e)
-    assert len(sent) == 1 and sent[0][0] == "SAVE"
+    assert len(sent) == 1 and sent[0][0] == "SAVE_CASH"
     msg = sent[0][1]
     assert "TIGER 미국S&P500 1주" in msg and "19,000원 입금" in msg            # 23,280×1.01 − 5,000 → 천 원 올림
     assert sv.view()["cash"]["deposit"] == 19000

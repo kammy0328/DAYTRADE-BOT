@@ -209,6 +209,17 @@ class TelegramControl:
         if chat != self.chat_id:
             return None
         kind, _, pid = str(cq.get("data") or "").partition(":")
+        if kind in ("mute", "unmute"):                   # 알림 종류별 그만 받기·다시 받기 (notify/mute.py)
+            from notify.mute import MUTABLE, keyboard, set_muted
+            if not set_muted(pid, kind == "mute"):
+                await self._answer(cq, "이 알림은 끌 수 없습니다")
+                return None
+            await self._set_kb(cq, keyboard(pid, kind == "mute"))
+            lab = MUTABLE[pid]
+            msg = (f"'{lab}' 알림을 받지 않습니다. 다시 받으려면 이 버튼이나 앱 설정 > 텔레그램 알림에서 켜세요"
+                   if kind == "mute" else f"'{lab}' 알림을 다시 받습니다")
+            await self._answer(cq, msg[:190])
+            return msg
         p = self._props.get(pid)
         now = time.monotonic()
         if p is None and pid.startswith("k") and self.resolver is not None:

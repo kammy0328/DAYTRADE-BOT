@@ -20,7 +20,7 @@ log = logging.getLogger("telegram")
 ICON = {
     "SUMMARY": "📊", "WEEKLY": "🗓", "BRIEF": "🔔", "REPORT": "📋", "COMPARE": "🔍",
     "ALLOC": "💰", "ASSET": "📉", "SAVE": "🌱", "ARM": "▶️", "HALT": "⏸",
-    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏳", "FILL_GAP": "⚖️", "FILL": "💱", "LANE": "🚀", "GUARD": "🚦",
+    "KILL_SWITCH": "🛑", "FLAT": "🧹", "TEST": "🧪", "MISSED": "⏳", "FILL_GAP": "⚖️", "FILL": "💱", "SAVE_CASH": "💳", "LANE": "🚀", "GUARD": "🚦",
     # 경고: 종류마다 다른 그림 (예전엔 모두 ⚠️ 라 휴대폰 알림 목록에서 구분이 안 됨)
     "IP_BLOCKED": "🚫", "IP_OK": "✅", "TOKEN": "🔑", "WS_DOWN": "📡", "CLOCK": "⏰", "SAFE_MODE": "🛡", "REJECT_PAUSE": "⛔",
     "SELFCHECK": "🧰", "WAKE": "💤", "ODD_FILL": "❓", "STALL": "🐢", "EXPLORE": "🔬",
@@ -108,6 +108,10 @@ class Notifier:
         if kind in DETAIL_ONLY and not self.detail:
             log.debug("(자세한 알림 꺼짐) %s %s", kind, text[:80])
             return False
+        from notify.mute import keyboard, muted
+        if muted(kind):                                  # 사용자가 '그만 받기'를 누른 종류 (앱 설정에서 다시 켬)
+            log.debug("(받지 않는 알림) %s %s", kind, text[:80])
+            return False
         now = time.monotonic()
         if throttle_s and now - self._last.get(kind, -1e9) < throttle_s:
             return False
@@ -126,6 +130,9 @@ class Notifier:
         try:
             url = f"https://api.telegram.org/bot{self.token}/sendMessage"
             body = {"chat_id": self.chat_id, "text": rich, "parse_mode": "HTML", "disable_web_page_preview": True}
+            kb = keyboard(kind)
+            if kb:
+                body["reply_markup"] = kb
             async with self._session.post(url, json=body) as r:
                 if r.status == 200:
                     return True
@@ -134,7 +141,8 @@ class Notifier:
                     return False
             # 서식 오류(400)면 서식 없이 한 번 더
             async with self._session.post(url, json={"chat_id": self.chat_id, "text": msg,
-                                                     "disable_web_page_preview": True}) as r:
+                                                     "disable_web_page_preview": True,
+                                                     **({"reply_markup": kb} if kb else {})}) as r:
                 if r.status != 200:
                     log.warning("텔레그램 전송 실패 %s", r.status)
                     return False

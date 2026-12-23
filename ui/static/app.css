@@ -1725,3 +1725,7 @@ body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 #lkHint { margin-top: 10px !important; }
 @media (max-width: 1240px) { .lk-chip span { display: none; } .lk-chip { padding: 0 6px; } .ask-btn { white-space: nowrap; flex: none; } .gsearch { min-width: 0; } }
 @media (prefers-reduced-motion: reduce) { .lk-chip .lk-s, .lk-row .sw i, .lk-open { transition: none; } }
+/* 설정 > 텔레그램: 받을 알림 종류 (12-23) */
+.tg-kinds-h { margin: 14px 0 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+#setDialog .tg-kinds .set-row { grid-template-columns: 1fr auto; margin: 0 0 4px; }
+.tg-kinds input[type="checkbox"] { height: 16px; width: 16px; accent-color: var(--ink); }
