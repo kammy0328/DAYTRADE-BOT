@@ -55,6 +55,8 @@ class RegimeFilter:
         self._last_candle_sync: datetime | None = None
         self._last_display: datetime | None = None
         self._warn = RepeatWarn(log)       # 12-23: 허용 IP 차단 중 같은 실패가 몇 초마다 찍혔다
+        # 12-24: 화면 카드용 '지수 표시값 조회 실패'(INFO)는 위에서 빠져 차단 5시간 동안 960줄. 화면용이라 30분에 한 번만
+        self._disp_warn = RepeatWarn(log, every_s=1800.0, level=logging.INFO)
 
     @property
     def locked(self) -> bool:
@@ -236,8 +238,9 @@ class RegimeFilter:
                     if t.date() == day:
                         agg[t] = b["c"]
                 st.d_spark = [round(c, 4) for _, c in sorted(agg.items())][-200:]
+                self._disp_warn.ok(sym)
             except BrokerError as e:
-                log.info("지수 표시값 조회 실패 %s: %s", sym, e)
+                self._disp_warn.warn(sym, "지수 표시값 조회 실패 %s: %s", sym, e)
             except Exception as e:                 # 화면용이라 매매에는 영향 없게
                 log.debug("지수 표시값 오류 %s: %r", sym, e)
 
