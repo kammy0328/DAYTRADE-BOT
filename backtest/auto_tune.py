@@ -967,7 +967,7 @@ class AutoTuner:
                 sc, nd = self.self_confidence(mat, pick, keys)
                 if sc < CONF_MIN or nd < CONF_MIN_DAYS:
                     why = (f"{why} · 그런데 {label(pick)} 자체의 이익도 우연일 수 있어 (신뢰도 {sc * 100:.0f}%, 거래한 날 {nd}일) "
-                           f"→ 관망 (가상 매매·후보는 계속, 나아지면 자동으로 다시 매매)")
+                           f"→ 관망 (가상 매매는 기본 전략으로 계속, 나아지면 자동으로 다시 매매)")
                     pick = None
         if dry:                                          # 비교 기간 재연용: 파일·상태는 건드리지 않음
             return {"pick": pick, "why": why}

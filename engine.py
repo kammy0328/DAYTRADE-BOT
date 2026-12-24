@@ -453,8 +453,16 @@ class Engine:
             self._doctor = d
         return d or None
 
+    def _paper_ignores_hold(self) -> bool:
+        """12-24 사용자 요청: 자동 판단이 관망이어도 가상 매매(페이퍼·후보·동전주 탭)는 기본 전략으로 계속 산다.
+        예전엔 페이퍼도 실거래를 따라 관망해 가상매매 수익 기록이 0건으로 남았다. 실제 계좌로 매매하는 엔진은 그대로 관망."""
+        return bool(getattr(self, "shadow", False)) and not getattr(self, "lane_live", False)
+
     def _apply_auto_hold(self) -> None:
-        if not self.s.wf_trade:
+        if not self.s.wf_trade and Engine._paper_ignores_hold(self):
+            if self.risk.auto_hold.startswith("자동 판단"):
+                self.risk.auto_hold = ""
+        elif not self.s.wf_trade:
             self.risk.auto_hold = "자동 판단: 최근 성적이 모든 전략에서 기준 미달이라 오늘은 관망"
         elif self.risk.auto_hold.startswith("자동 판단"):
             self.risk.auto_hold = ""
@@ -469,6 +477,9 @@ class Engine:
 
     def auto_label(self) -> str:
         from backtest.auto_tune import label
+        if not self.s.wf_trade and not self.s.wf_pick and Engine._paper_ignores_hold(self):
+            base = label(self._default_pick()) if getattr(self.s, "lane", "") else "모멘텀 돌파 (기본)"
+            return f"{base} · 관망일 때도 가상 매매"
         if self.s.wf_pick or not self.s.wf_trade:
             return label(self.s.wf_pick)
         return label(self._default_pick()) if getattr(self.s, "lane", "") else "모멘텀 돌파 (기본)"
@@ -677,7 +688,9 @@ class Engine:
 
     async def start(self) -> None:
         self.log("info", f"엔진 시작 · 모드 {self.mode} · 자동 판단 전략: {self.auto_label()}")
-        if not self.s.wf_trade:
+        if not self.s.wf_trade and Engine._paper_ignores_hold(self):
+            self.log("info", "자동 판단은 관망이지만 가상 매매는 기본 전략으로 계속합니다")
+        elif not self.s.wf_trade:
             self.log("warn", "자동 판단: 최근 성적이 기준 미달이라 오늘은 관망합니다")
         if not self.interactive:
             pass
@@ -1327,7 +1340,7 @@ class Engine:
         elif idx["locked"]:
             head, tone = f"시장 급락으로 신규 매수 잠금 ({idx['reason']})", "warn"
             todo = (f"잠금이 길어지면 {', '.join(inv['names'])} 매수 (하락장 대응)" if inv and inv.get("names") else "지수가 회복하면 자동으로 풀립니다")
-        elif not self.s.wf_trade:
+        elif not self.s.wf_trade and not Engine._paper_ignores_hold(self):
             head, tone = "오늘은 관망 · 최근 성적이 좋은 전략이 없음 (자동 판단)", "warn"
             todo = "전략 비교는 장 마감 뒤 다시 합니다"
         elif ph in (Phase.NO_NEW_ENTRY, Phase.LIQUIDATION) or self._past_entry_window():
