@@ -312,8 +312,10 @@ class KimpMonitor:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001
-                    self.status, self.error = "시세 연결 끊김", str(e)[:120]
-                    log.warning("코인 시세: %s", e)
+                    # TimeoutError() 처럼 내용이 빈 예외는 '코인 시세: ' 로만 찍혀 원인을 알 수 없었다 → 종류 이름을 남긴다
+                    msg = str(e) or type(e).__name__
+                    self.status, self.error = "시세 연결 끊김", msg[:120]
+                    log.warning("코인 시세: %s", msg)
                     await asyncio.sleep(10)
                 await asyncio.sleep(5)
         finally:
