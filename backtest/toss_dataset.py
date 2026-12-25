@@ -421,6 +421,9 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         miss, n_skip = await asyncio.to_thread(_missing_days, store, need, tried)
         n_todo = sum(len(v) for v in miss.values())
         n_same = [0]
+        # 12-26 PC(1.1.186): 국내 묶음은 두 번 연달아 '모자란 날 703개를 받음 (그중 0개는 다시 받아도 그대로)' 였다 (미국은 2,780개 중 2,625개).
+        # 적히지 않은 날이 왜 그런지(받아도 봉 0개 · 봉이 늘어남 · 받다 오류 · 마감 30분 전) 기록만으로는 알 수 없어서 까닭별로 센다.
+        why = {"zero": 0, "grew": 0, "err": 0, "early": 0}
 
         async def fm(s):
             todo = miss.get(s)
@@ -445,9 +448,18 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                             break
                         before = chunk[0]["t"] - timedelta(minutes=1)
                 db.cache_candles(s, "1m", [(c["t"].isoformat(), c["o"], c["h"], c["l"], c["c"], c["v"]) for c in got])
-                if ok and _time.time() >= end.timestamp() + _SETTLE_MIN * 60:
+                if not ok:
+                    why["err"] += 1
+                elif _time.time() >= end.timestamp() + _SETTLE_MIN * 60:
                     clean.append(d)
+                else:
+                    why["early"] += 1
             now_n = await asyncio.to_thread(_recount, store, s, todo)
+            for d in clean:
+                if now_n[d] == 0:
+                    why["zero"] += 1
+                elif now_n[d] != had[d]:
+                    why["grew"] += 1
             # 다시 받아 봤는데 늘어난 봉이 없는 날(그리고 봉이 하나라도 있는 날)만 '그대로'로 적는다 → THIN_RETRY_S 동안 건너뜀.
             # 처음 받은 날·봉이 늘어난 날은 적지 않는다: 다음에 한 번 더 받아 보고 그대로일 때 적는다 (두 번 본 뒤에만 믿음)
             same = [(s, d.isoformat(), _time.time(), now_n[d]) for d in clean if now_n[d] == had[d] and now_n[d] > 0]
@@ -464,8 +476,10 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         if n_todo >= 200 or (n_skip >= 200 and not quiet):
             if n_todo < 200:
                 _THIN_LOGGED[(market, lkey)] = _time.monotonic()
-            log.info("%s 분봉: 모자란 날 %s개를 받음 (그중 %s개는 다시 받아도 그대로 → %d시간 동안 건너뜀) · 이번에 건너뛴 날 %s개",
-                     market, f"{n_todo:,}", f"{n_same[0]:,}", THIN_RETRY_S // 3600, f"{n_skip:,}")
+            log.info("%s 분봉: 모자란 날 %s개를 받음 (그중 %s개는 다시 받아도 그대로 → %d시간 동안 건너뜀) · 이번에 건너뛴 날 %s개"
+                     " · 적지 않은 까닭: 받아도 봉 0개 %s · 처음 받았거나 봉 늘어남 %s · 받다 오류 %s · 마감 30분 전 %s",
+                     market, f"{n_todo:,}", f"{n_same[0]:,}", THIN_RETRY_S // 3600, f"{n_skip:,}",
+                     f"{why['zero']:,}", f"{why['grew']:,}", f"{why['err']:,}", f"{why['early']:,}")
         # (캐시 DB 는 문장마다 바로 반영되는 WAL 방식이라, 새로 받은 분봉은 BarStore 의 다른 연결에서도 곧바로 보인다)
         ib, ipc = {}, {}
         if market == "KR":
