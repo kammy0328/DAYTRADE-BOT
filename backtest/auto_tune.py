@@ -1132,10 +1132,60 @@ def _low_priority() -> None:
         pass
 
 
+_WORKER_FAILS = [0]        # 작업 프로세스를 못 띄운 횟수 (이 프로그램이 켜져 있는 동안). 3번이면 더 시도하지 않는다
+WORKER_MAX_FAILS = 3
+
+
+def _worker_for(ds):
+    """이 시세 묶음에 붙은 작업 프로세스 (없으면 띄운다). 쓸 수 없으면 None → 예전처럼 같은 프로세스에서 계산."""
+    from backtest import replay_worker as rw
+    if getattr(ds, "store", None) is None or not rw.enabled() or _WORKER_FAILS[0] >= WORKER_MAX_FAILS:
+        return None
+    w = ds.__dict__.get("_worker")
+    if w is not None and w.alive():
+        return w
+    from core.repeat_log import first_warn
+    try:
+        if w is not None:
+            w.close()
+        w = rw.ReplayWorker().start()
+        w.init(ds)
+        ds.__dict__["_worker"] = w
+        return w
+    except rw.WorkerError as e:
+        _WORKER_FAILS[0] += 1
+        ds.__dict__.pop("_worker", None)
+        first_warn(log, "리플레이 작업 프로세스를 쓰지 못해 같은 프로세스에서 계산합니다 (%s)", e, key="replay-worker-start")
+        return None
+
+
+def _replay_in_worker(w, market: str, ov: dict, days: list[date], busy, on_wait, lane: str) -> dict:
+    """작업 프로세스에 하루씩 시킨다. 하루 끝날 때마다 busy 를 확인하는 자리는 예전과 같다."""
+    out: dict = {}
+    for d in days:
+        r = w.day(market, ov, lane, d)
+        out[r["day"]] = {"ret": r["ret"], "trades": r.get("trades"), "slip": r.get("slip")}
+        _hold(busy, on_wait)
+    return out
+
+
 def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_wait=None, lane: str = "") -> dict[str, float]:
-    """별도 스레드의 별도 이벤트 루프에서 리플레이 (실시간 엔진·화면이 멈추지 않게). 하루 끝날 때마다 busy 를 확인."""
+    """리플레이 (실시간 엔진·화면이 멈추지 않게 본 루프 밖에서). 하루 끝날 때마다 busy 를 확인.
+    12-26: 시세 묶음이 캐시 DB 에서 읽는 방식(store)이면 별도 프로세스에서 돌린다 (backtest/replay_worker.py).
+    못 쓰면 예전처럼 이 스레드의 별도 이벤트 루프에서 돌린다 (결과는 같다)."""
     import threading
     from backtest.market_replay import run_replay
+    w = _worker_for(ds)
+    if w is not None:
+        from backtest.replay_worker import WorkerError
+        try:
+            return _replay_in_worker(w, market, ov, days, busy, on_wait, lane)
+        except WorkerError as e:
+            # 작업 프로세스가 죽었거나 그 안에서 계산이 실패함 → 여기서 다시 계산한다 (계산 자체의 오류면 같은 오류가 여기서 그대로 난다)
+            from core.repeat_log import first_warn
+            first_warn(log, "리플레이 작업 프로세스 실패 → 같은 프로세스에서 다시 계산 (%s)", e, key="replay-worker-run", every_s=3600)
+            if not w.alive():
+                ds.__dict__.pop("_worker", None)
     _low_priority()
     th = threading.current_thread()
     old_name, th.name = th.name, f"replay-{market}"       # 로그 필터가 이 스레드의 가상 매매 기록을 거른다

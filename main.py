@@ -3513,6 +3513,9 @@ def _mark_start_failed(e: BaseException) -> None:
 
 
 def main() -> None:
+    if "--replay-worker" in sys.argv[1:]:            # 리플레이 작업 프로세스 (backtest/replay_worker.py): 창·엔진을 띄우지 않는다
+        from backtest.replay_worker import serve
+        raise SystemExit(serve())
     ap = argparse.ArgumentParser(description="토스증권 단타 자동매매")
     ap.add_argument("--mode", choices=["demo", "paper", "live"], default=None)
     ap.add_argument("--market", choices=["kr", "us", "both"], default="both", help="국내 / 미국 / 둘 다 (기본)")

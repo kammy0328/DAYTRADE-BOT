@@ -177,6 +177,13 @@ class BarStore:
             self._chunks.clear()
             self._n_bars = 0
 
+    def __del__(self):                      # 닫는 것을 잊어도 연결(파일 손잡이)을 남기지 않는다
+        try:
+            if self.__dict__.get("_conn") is not None:
+                self._conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
     def span(self, day: date) -> tuple[str, str]:
         """그날 정규장 구간 (toss_dataset._day_span 과 같은 글자)."""
         start = datetime.combine(day, datetime.min.time(), tzinfo=self._tz).replace(hour=self._oh, minute=self._om)

@@ -200,18 +200,67 @@ def judge_again(alive: bool, code: int | None, took: float, bot_log: str, tray: 
     return out
 
 
+def worker_check(exe: Path, base: Path) -> list[str]:
+    """리플레이 작업 프로세스(exe --replay-worker)를 실제로 띄워 가짜 시세 하루를 계산시켜 본다 (12-26).
+    설치본에서 이 길이 막히면 프로그램은 예전 방식으로 조용히 되돌아가므로, 여기서 잡지 않으면 모른다."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from datetime import date, datetime, timedelta
+
+        from backtest import replay_worker as rw
+        from backtest.barstore import BarStore
+        from backtest.market_replay import ReplayDataset
+        from core.market import KR
+        from storage.logger_db import LoggerDB
+        days = [date(2026, 12, 14) + timedelta(days=i) for i in range(4)]            # 월~목
+        path = base / "smoke_cache.sqlite3"
+        db = LoggerDB(str(path), "cache")
+        syms = ["111110", "222220"]
+        for k, sym in enumerate(syms):
+            for d in days:
+                t0 = datetime.combine(d, datetime.min.time(), tzinfo=KR.tz).replace(hour=9)
+                px = 10_000.0 * (k + 1)
+                db.cache_candles(sym, "1m", [((t0 + timedelta(minutes=i)).isoformat(), px, px + 20, px - 20, px + (i % 3) * 5, 50_000.0)
+                                             for i in range(390)])
+        db.close()
+        ds = ReplayDataset({}, {(sym, d): 9_700.0 * (k + 1) for k, sym in enumerate(syms) for d in days},
+                           {sym: sym for sym in syms}, {d: syms for d in days[1:]},
+                           store=BarStore(str(path), KR.tz.key, KR.open_hm, days))
+        env_keep = dict(os.environ)
+        os.environ["LOCALAPPDATA"] = str(base)                      # 작업 프로세스도 임시 기록 폴더를 쓰게
+        w = rw.ReplayWorker([str(exe), rw.FLAG], start_timeout=120)
+        try:
+            t0 = time.time()
+            pid = w.start().ping()
+            w.init(ds)
+            res = w.day("KR", {"scanner.min_trading_amount": 0, "scanner.min_rvol": 0}, "", days[-1])
+            print(f"[smoke] 리플레이 작업 프로세스: pid {pid}, 하루 계산 {res} ({time.time() - t0:.1f}초)")
+            if res.get("day") != days[-1].isoformat():
+                return [f"작업 프로세스가 다른 날을 돌려줌: {res}"]
+        finally:
+            w.close()
+            ds.close()
+            os.environ.clear()
+            os.environ.update(env_keep)
+        return []
+    except Exception as e:  # noqa: BLE001
+        return [f"리플레이 작업 프로세스 실패: {type(e).__name__}: {e}"]
+
+
 def headless(exe: Path, run_s: float) -> int:
     r = Run(exe, PORT, ["--headless"])
+    wk: list[str] = []
     try:
         up = r.wait_up()
         t1 = time.time()
         while up and time.time() - t1 < run_s and r.alive():
             time.sleep(1)
         alive = r.alive()
+        wk = worker_check(r.exe, r.base)             # 본 프로그램이 켜져 있는 동안 작업 프로세스를 띄운다 (실제 상황과 같게)
     finally:
         r.stop()
     bot_log, crash_log = r.logs()
-    issues = judge(alive, up, bot_log, crash_log, r.engines, jobs=run_s >= 30)
+    issues = judge(alive, up, bot_log, crash_log, r.engines, jobs=run_s >= 30) + wk
     r.tail()
     for ln in bot_log.splitlines():
         if VITALS in ln or "찌꺼기" in ln or "하루에 한 번만 경고" in ln:

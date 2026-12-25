@@ -194,6 +194,8 @@ ui/                       로컬 대시보드 (127.0.0.1 전용, 세션 토큰)
 engine.py                 전체 조립·스케줄
 backtest/runner.py        같은 엔진으로 과거 1분봉 재생 + 파라미터 그리드
 backtest/market_replay.py 시장 전체 리플레이 (엔진 그대로 + 과거 1분봉)
+backtest/barstore.py      리플레이용 분봉: 열 단위로 가볍게, 캐시 DB 에서 그날 계산에 필요한 날만 읽음
+backtest/replay_worker.py 리플레이를 별도 프로세스에서 (끝나면 메모리 반환, 못 띄우면 같은 프로세스에서 계산)
 strategy/orb.py           시초 구간 돌파(ORB) 전략 (설정에서 선택)
 strategy/pullback.py      눌림 재돌파 (보강지시서), 단계별 청산은 risk_manager
 backtest/walkforward.py   워크포워드 자동 재선택 → data/active_params_*.json
