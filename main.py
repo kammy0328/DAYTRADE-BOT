@@ -47,6 +47,14 @@ from core.tasks import spawn  # noqa: E402
 from engine import Engine, resume_mark  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
 
+def _live_locked() -> bool | None:
+    """실거래 잠금이 걸려 있나. 알 수 없으면 None."""
+    try:
+        return bool(live_lock().on)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # 텔레그램 매도 글에서 종목 이름으로 보지 않는 흔한 말 ('내 주식 다 팔아'가 이름에 '주식'이 든 종목 하나로 읽히지 않게)
 _SELL_GENERIC = frozenset({"주식", "종목", "보유", "계좌", "포지션", "전체", "내꺼", "내거"})
 
@@ -1869,21 +1877,29 @@ class Runner:
         st = self._paper_stage_all()
         if not st:
             return "가상매매가 아직 켜지지 않았습니다."
-        return "가상매매 성적 (실거래 전환 기준: 수익 전환 → 안정)\n" + "\n".join(text(v["label"], v) for v in st.values())
+        from execution.paper_stage import RULE_READY
+        lock = "잠김" if _live_locked() else "풀림" if _live_locked() is False else ""
+        return (f"가상매매 성적 (실거래 전환 기준 = '안정': {RULE_READY})\n" + "\n".join(text(v["label"], v) for v in st.values())
+                + (f"\n실거래 잠금: {lock}" if lock else ""))
 
     async def _paper_stage_check(self) -> None:
-        from execution.paper_stage import change_text
+        from execution.paper_stage import change_text, is_ready_change
         st = self._paper_stage_all()
         told = None
         for m, r in st.items():
             e = self.engines[m]
             pe = (getattr(self, "paper_engines", {}) or {}).get(m) or e
             told = pe.db.kv_get("paper_stage_told", None, shared=True)
-            msg = change_text(r["label"], told, r)
+            try:
+                judge = e.auto_label() if getattr(e, "mode", "") == "live" else ""
+            except Exception:  # noqa: BLE001
+                judge = ""
+            msg = change_text(r["label"], told, r, locked=_live_locked(), judge=judge)
             pe.db.kv_set("paper_stage_told", r["stage"], shared=True)
             if msg:
                 logging.getLogger("main").warning(msg.replace("\n", " · "))
-                await self._tg_send("PAPER", [msg])
+                # '안정'에 오르내리는 알림은 끌 수 없는 종류로 (12-26: 실거래를 켤지·계속할지와 이어지는 알림이라 놓치면 안 됨)
+                await self._tg_send("PAPER_READY" if is_ready_change(told, r["stage"]) else "PAPER", [msg])
 
     async def _ip_morning(self, now) -> None:
         """허용 IP 차단이 이어지면 매일 아침 8시에 지금 공인 IP 와 바꾸는 방법을 텔레그램으로 (IP 는 기록에 남기지 않음)."""

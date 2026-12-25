@@ -5,6 +5,10 @@
   수익 전환 : 거래일 5일 이상, 10건 이상, 누적 플러스
   안정      : 거래일 20일 이상, 30건 이상, 앞·뒤 절반(거래일 기준) 모두 플러스, 최대 낙폭 3% 이하
 앱이 30분마다 보고 단계가 오르거나 내려가면 텔레그램(PAPER)·앱 기록으로 알린다.
+
+12-26 사용자: '페이퍼 성과가 괜찮다 싶으면 이제 실거래 모드 해도 된다고 텔레그램으로 알려 달라'.
+→ '안정'에 오르면 "실거래 전환 기준을 채웠습니다" 라고 따로 알린다 (끌 수 없는 종류 PAPER_READY, 켜는 방법·지금 자동 판단 포함).
+  '안정'에서 내려가면 그것도 같은 종류로 알린다 (실거래를 켜 둔 상태일 수 있으므로). 잠금은 프로그램이 풀지 않는다.
 """
 from __future__ import annotations
 
@@ -55,24 +59,70 @@ def market_stage(db, capital_default: float, since: str = DEFAULT_SINCE) -> dict
     return out
 
 
-def change_text(label: str, old: str | None, r: dict) -> str | None:
-    """단계가 바뀌었을 때 알림 문구. 처음 보는 '준비'는 알리지 않는다."""
+READY = STAGES[2]                         # 이 단계가 '실거래 전환 기준'
+RULE_READY = "거래일 20일·30건·앞뒤 절반 모두 플러스·최대 낙폭 3% 이하"
+
+
+def is_ready_change(old: str | None, new: str) -> bool:
+    """'안정'에 오르거나 '안정'에서 내려가는 변화인가 (실거래를 켤지·계속할지와 이어지는 알림 → 끌 수 없는 종류로 보낸다)."""
+    return old != new and READY in (old, new)
+
+
+def change_text(label: str, old: str | None, r: dict, locked: bool | None = None, judge: str = "") -> str | None:
+    """단계가 바뀌었을 때 알림 문구. 처음 보는 '준비'는 알리지 않는다.
+    locked: 실거래 잠금 상태 (None 이면 모름). judge: 지금 실거래 쪽 자동 판단 이름 ('안정' 알림에 같이 적는다)."""
     new = r["stage"]
     if old == new or (old is None and new == STAGES[0]):
         return None
     up = old is None or STAGES.index(new) > STAGES.index(old)
-    head = (f"[{label}] 가상매매 '{new}' 단계" + (" 도달" if up else "로 내려감"))
     body = (f"{r['since']} 부터 거래일 {r['days']}일 · {r['trades']}건 · 수익률 {r['return_pct']:+.2f}% "
             f"(앞 {r['first_half_pct']:+.2f}% / 뒤 {r['second_half_pct']:+.2f}%) · 최대 낙폭 {r['mdd_pct']:.2f}%")
-    tail = {"수익 전환": "실거래는 아직 잠겨 있습니다. '안정' 단계(거래일 20일·30건·앞뒤 모두 플러스·낙폭 3% 이하)를 기다립니다.",
-            "안정": "실거래 잠금을 풀지는 직접 정하세요 (앱 설정 > 실거래 잠금).",
-            "준비": "수익 전환 조건(거래일 5일·10건·누적 플러스)을 다시 채우면 알려 드립니다."}[new]
+    if new == READY:
+        head = f"[{label}] 가상매매가 실거래 전환 기준을 채웠습니다 ('안정' 단계)"
+        lines = [f"미리 정한 기준({RULE_READY})을 모두 채워, 실거래를 켜도 되는 조건이 됐습니다."]
+        if locked is False:
+            lines.append("실거래 잠금은 이미 풀려 있습니다.")
+        else:
+            lines.append("켜려면 앱 설정 > 실거래 잠금에서 직접 푸세요. 프로그램이 대신 풀지 않습니다.")
+        if judge:
+            lines.append(f"지금 실거래 쪽 자동 판단: {judge}" + (" (관망이면 잠금을 풀어도 그날은 사지 않습니다)" if "관망" in judge else ""))
+        lines.append("가상매매 성적이 실거래 성적을 보장하지는 않습니다 (체결가·수량이 다를 수 있음). 기준에서 벗어나면 다시 알립니다.")
+        return "\n".join([head, body, *lines])
+    head = f"[{label}] 가상매매 '{new}' 단계" + (" 도달" if up else "로 내려감")
+    if not up and old == READY:
+        tail = ("실거래 전환 기준에서 벗어났습니다. "
+                + ("실거래 잠금이 풀려 있습니다. 계속할지 직접 정하세요 (앱 설정 > 실거래 잠금)." if locked is False
+                   else "실거래는 잠겨 있습니다. 기준을 다시 채우면 알려 드립니다."))
+    else:
+        tail = {"수익 전환": f"실거래는 아직 잠겨 있습니다. '안정' 단계({RULE_READY})를 채우면 실거래 전환 기준 충족으로 알려 드립니다."
+                             if locked is not False else f"'안정' 단계({RULE_READY})를 채우면 알려 드립니다.",
+                "준비": "수익 전환 조건(거래일 5일·10건·누적 플러스)을 다시 채우면 알려 드립니다."}[new]
     return f"{head}\n{body}\n{tail}"
 
 
+def progress(r: dict) -> str:
+    """실거래 전환 기준('안정')까지 무엇이 남았나. 다 채웠으면 ''."""
+    if r["stage"] == READY:
+        return ""
+    left = []
+    if r["days"] < 20:
+        left.append(f"거래일 {r['days']}/20")
+    if r["trades"] < 30:
+        left.append(f"거래 {r['trades']}/30")
+    if not (r["first_half_pct"] > 0 and r["second_half_pct"] > 0):
+        left.append(f"앞뒤 절반 모두 플러스 (지금 앞 {r['first_half_pct']:+.2f}% / 뒤 {r['second_half_pct']:+.2f}%)")
+    if r["mdd_pct"] > 3:
+        left.append(f"최대 낙폭 3% 이하 (지금 {r['mdd_pct']:.2f}%)")
+    return "남은 조건: " + " · ".join(left) if left else ""
+
+
 def text(label: str, r: dict) -> str:
-    return (f"[{label}] {r['stage']} · 거래일 {r['days']}일 · {r['trades']}건 · 수익률 {r['return_pct']:+.2f}% · "
+    head = (f"[{label}] {r['stage']} · 거래일 {r['days']}일 · {r['trades']}건 · 수익률 {r['return_pct']:+.2f}% · "
             f"낙폭 {r['mdd_pct']:.2f}% ({r['since']}~)")
+    if r["stage"] == READY:
+        return head + "\n  실거래 전환 기준 충족"
+    p = progress(r)
+    return head + (f"\n  {p}" if p else "")
 
 
 def dumps(x) -> str:

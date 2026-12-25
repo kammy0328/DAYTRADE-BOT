@@ -100,3 +100,68 @@ async def test_menu_buttons(tmp_path):
     await t.handle_button(_cq("tog:FILL"))
     assert not mute.muted("FILL")
     mute.reset_for_test(None)
+
+
+# ------------------------------------------------------------------ 12-26: '안정' = 실거래 전환 기준 충족 알림
+_R = {"stage": "안정", "since": "2026-12-23", "days": 21, "trades": 34, "return_pct": 2.1, "first_half_pct": 0.9,
+      "second_half_pct": 1.2, "mdd_pct": 1.4}
+
+
+def test_ready_text_says_criteria_met_and_how_to_turn_on():
+    t = ps.change_text("국내", "수익 전환", _R, locked=True, judge="모멘텀 돌파 (기본)")
+    assert "실거래 전환 기준을 채웠습니다" in t and "거래일 21일 · 34건" in t and "실거래를 켜도 되는 조건" in t
+    assert "앱 설정 > 실거래 잠금에서 직접 푸세요" in t and "대신 풀지 않습니다" in t        # 프로그램이 잠금을 풀지 않는다
+    assert "지금 실거래 쪽 자동 판단: 모멘텀 돌파 (기본)" in t and "보장하지는 않습니다" in t
+    t2 = ps.change_text("국내", "수익 전환", _R, locked=True, judge="관망")
+    assert "관망이면 잠금을 풀어도 그날은 사지 않습니다" in t2
+    t3 = ps.change_text("국내", "수익 전환", _R, locked=False)
+    assert "이미 풀려 있습니다" in t3 and "직접 푸세요" not in t3
+    assert ps.change_text("국내", "안정", _R, locked=True) is None                       # 그대로면 다시 알리지 않는다
+
+
+def test_dropping_from_ready_says_so_and_depends_on_lock():
+    down = {**_R, "stage": "수익 전환", "second_half_pct": -0.2}
+    a = ps.change_text("국내", "안정", down, locked=False)
+    assert "내려감" in a and "기준에서 벗어났습니다" in a and "잠금이 풀려 있습니다" in a and "계속할지 직접" in a
+    b = ps.change_text("국내", "안정", down, locked=True)
+    assert "실거래는 잠겨 있습니다" in b
+    assert ps.is_ready_change("수익 전환", "안정") and ps.is_ready_change("안정", "준비")
+    assert not ps.is_ready_change("준비", "수익 전환") and not ps.is_ready_change("안정", "안정")
+
+
+def test_progress_shows_what_is_left():
+    r = {"stage": "수익 전환", "since": "2026-12-23", "days": 6, "trades": 12, "return_pct": 0.4, "first_half_pct": 0.5,
+         "second_half_pct": -0.1, "mdd_pct": 3.4}
+    p = ps.progress(r)
+    assert "거래일 6/20" in p and "거래 12/30" in p and "앞뒤 절반 모두 플러스" in p and "최대 낙폭 3% 이하 (지금 3.40%)" in p
+    assert ps.progress(_R) == "" and "실거래 전환 기준 충족" in ps.text("국내", _R)
+    assert "남은 조건: 거래일 6/20" in ps.text("국내", r)
+
+
+async def test_ready_alert_uses_kind_that_cannot_be_muted(tmp_path, monkeypatch):
+    from storage.logger_db import LoggerDB
+    assert "PAPER" in mute.MUTABLE and "PAPER_READY" not in mute.MUTABLE
+    db = LoggerDB(tmp_path / "d.sqlite3", "paper")
+    t = "INSERT INTO trades (day, mode, symbol, name, entry_time, exit_time, qty, entry_price, exit_price, gross, costs, net, reason) " \
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    n = 0
+    for d in range(22):                                   # 거래일 22일 × 2건, 모두 플러스 → '안정'
+        day = (datetime(2026, 12, 23) + __import__("datetime").timedelta(days=d)).date().isoformat()
+        for _ in range(2):
+            n += 1
+            db._exec(t, (day, "paper", "005930", "삼성", "a", f"b{n:03d}", 1, 1, 1, 0, 0, 5000.0, "TP"))
+    sent = []
+    eng = types.SimpleNamespace(mode="paper", prof=types.SimpleNamespace(label="국내"), db=db)
+    r = types.SimpleNamespace(engines={"KR": eng}, paper_engines={})
+
+    async def tg(kind, msgs):
+        sent.append((kind, msgs[0]))
+    r._tg_send = tg
+    r._paper_stage_all = types.MethodType(main.Runner._paper_stage_all, r)
+    monkeypatch.setattr(main, "_live_locked", lambda: True)
+    await main.Runner._paper_stage_check(r)
+    assert sent and sent[0][0] == "PAPER_READY" and "실거래 전환 기준을 채웠습니다" in sent[0][1]
+    await main.Runner._paper_stage_check(r)
+    assert len(sent) == 1                                 # 같은 단계면 한 번만
+    txt = main.Runner._paper_text(r)
+    assert "실거래 전환 기준 충족" in txt and "실거래 잠금: 잠김" in txt
