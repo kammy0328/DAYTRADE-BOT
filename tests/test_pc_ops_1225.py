@@ -270,6 +270,9 @@ def test_parse_won():
     P = main.Runner._parse_won
     assert (P("5000"), P("5,000원"), P("1만"), P("1.5만"), P("5천"), P(" 20000 ")) == (5000, 5000, 10000, 15000, 5000, 20000)
     assert P("많이") is None and P("") is None
+    # 12-25: '1만5천원' 처럼 붙여 쓴 금액도 읽는다. 음수·지수 표기·글자 섞인 것은 읽지 않는다
+    assert (P("1만5천"), P("1만 5천원"), P("1만5000"), P("2만 5,000원")) == (15000, 15000, 15000, 25000)
+    assert all(P(t) is None for t in ("-5000", "1e9", "5k", "3000won", "만원", "천", "1만만", "99999999999999"))
 
 
 async def test_telegram_save_sets_manual_amount_after_confirm(settings, tmp_path, monkeypatch):

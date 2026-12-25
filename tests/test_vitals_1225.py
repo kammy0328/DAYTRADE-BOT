@@ -64,3 +64,19 @@ async def test_vitals_loop_logs_once_then_hourly(caplog, monkeypatch):
             pass
     lines = [x.getMessage() for x in caplog.records if x.getMessage().startswith("프로그램 상태:")]
     assert len(lines) == 1 and "메모리" in lines[0]
+
+
+def test_startup_delay_is_shortened_only_for_demo_smoke(monkeypatch):
+    """빌드 검사가 데모로 잠깐 켜 볼 때만 주기 작업의 첫 대기를 줄인다. 실제 사용(페이퍼·실거래)은 그대로."""
+    import types
+    import main as app
+    r = app.Runner.__new__(app.Runner)
+    monkeypatch.delenv("DAYTRADE_SMOKE", raising=False)
+    assert r._startup_delay(180) == 180.0                     # 설정이 아직 없어도 그대로
+    r.settings = types.SimpleNamespace(mode="demo")
+    assert r._startup_delay(180) == 180.0
+    monkeypatch.setenv("DAYTRADE_SMOKE", "1")
+    assert r._startup_delay(180) == 12.0 and r._startup_delay(5) == 5.0
+    for mode in ("paper", "live"):
+        r.settings = types.SimpleNamespace(mode=mode)
+        assert r._startup_delay(180) == 180.0 and r._startup_delay(600) == 600.0

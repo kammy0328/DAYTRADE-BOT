@@ -213,3 +213,14 @@ def test_smoke_judge_again():
     assert any("꺼졌습니다" in x for x in smoke.judge_again(False, 0, 1.0, ok_log))
     assert any("트레이로 숨었다는" in x for x in smoke.judge_again(True, 0, 1.0, ok_log, tray=True, trayed=False))
     assert any("가져오지 못함" in x for x in smoke.judge_again(True, 0, 1.0, ok_log + "WARNING main: 창을 앞으로 가져오지 못함 (같은 실패는…)\n"))
+
+
+def test_smoke_expects_periodic_jobs_when_run_long_enough():
+    ok = "INFO engine: 엔진 시작 · 모드 demo\nINFO main: 프로그램 상태: 메모리 98MB · 스레드 9개 · 작업 38개\n"
+    assert smoke.judge(True, True, ok, "", engines=True, jobs=True) == []
+    assert smoke.judge(True, True, "INFO engine: 엔진 시작 · 모드 demo\n", "", engines=True, jobs=True) == \
+        ["'프로그램 상태' 줄이 없습니다 (주기 작업이 돌지 않음)"]
+    assert smoke.judge(True, True, "INFO engine: 엔진 시작 · 모드 demo\n", "", engines=True, jobs=False) == []
+    bad = smoke.judge(True, True, ok + "WARNING main: 찌꺼기 정리 실패 (같은 실패는 하루에 한 번만 경고로 남김)\n", "", engines=True, jobs=True)
+    assert len(bad) == 1 and "찌꺼기 정리 실패" in bad[0]
+    assert smoke.judge(True, True, ok + "ERROR tasks: 뒤에서 돌던 작업이 오류로 끝났습니다 (Engine._exit)\n", "", engines=True, jobs=True)

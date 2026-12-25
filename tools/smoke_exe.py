@@ -76,10 +76,14 @@ def prepare_keys(data: Path) -> bool:
 
 ENGINE_UP = "엔진 시작"
 ENGINE_DEAD = ("엔진 오류로 종료", "시작 점검 실패")
+VITALS = "프로그램 상태:"
+# 켜진 뒤 주기 작업이 설치본에서 실패했다는 줄 (네트워크 탓이 아닌 것만)
+JOB_BAD = ("찌꺼기 정리 실패", "자동 실행 항목 확인 실패", "프로그램 상태 기록 실패", "매매 기록 백업 실패", "뒤에서 돌던 작업이 오류로 끝났습니다")
 
 
-def judge(alive: bool, up: bool, bot_log: str, crash_log: str, engines: bool = False) -> list[str]:
-    """문제 목록 (빈 목록이면 통과). engines: 데모 엔진까지 켜지는 것을 기대하는가."""
+def judge(alive: bool, up: bool, bot_log: str, crash_log: str, engines: bool = False, jobs: bool = False) -> list[str]:
+    """문제 목록 (빈 목록이면 통과). engines: 데모 엔진까지 켜지는 것을 기대하는가.
+    jobs: 켜진 뒤 주기 작업(정리·상태 기록)이 한 번 돌 만큼 오래 켜 뒀는가 (그러면 상태 줄이 있어야 한다)."""
     out = []
     if not up:
         out.append("화면 서버가 뜨지 않았습니다")
@@ -87,8 +91,10 @@ def judge(alive: bool, up: bool, bot_log: str, crash_log: str, engines: bool = F
         out.append("프로세스가 도중에 꺼졌습니다")
     if engines and up and ENGINE_UP not in bot_log:
         out.append("데모 엔진이 켜졌다는 기록이 없습니다")
+    if jobs and engines and up and alive and VITALS not in bot_log:
+        out.append("'프로그램 상태' 줄이 없습니다 (주기 작업이 돌지 않음)")
     bad = scan(bot_log) + scan(crash_log)
-    bad += [ln.strip()[:300] for ln in bot_log.splitlines() if any(w in ln for w in ENGINE_DEAD)]
+    bad += [ln.strip()[:300] for ln in bot_log.splitlines() if any(w in ln for w in ENGINE_DEAD + JOB_BAD)]
     if "Traceback" in crash_log:
         bad.append("crash.log 에 오류 기록(Traceback)")
     if bad:
@@ -123,7 +129,8 @@ class Run:
         self.base = Path(tempfile.mkdtemp(prefix="dtb_smoke_"))
         self.exe = stage_copy(Path(exe), self.base)
         self.port = port
-        self.env = dict(os.environ, LOCALAPPDATA=str(self.base))
+        # DAYTRADE_SMOKE: 데모 모드에서 정리·상태 기록 같은 주기 작업을 켜진 뒤 12초에 한 번 돌게 한다 (main._startup_delay)
+        self.env = dict(os.environ, LOCALAPPDATA=str(self.base), DAYTRADE_SMOKE="1")
         self.data = self.base / "DaytradeBot" / "data"
         self.engines = prepare_keys(self.data)
         self.args = ["--mode", "demo", "--port", str(port)] + list(extra or [])
@@ -204,8 +211,11 @@ def headless(exe: Path, run_s: float) -> int:
     finally:
         r.stop()
     bot_log, crash_log = r.logs()
-    issues = judge(alive, up, bot_log, crash_log, r.engines)
+    issues = judge(alive, up, bot_log, crash_log, r.engines, jobs=run_s >= 30)
     r.tail()
+    for ln in bot_log.splitlines():
+        if VITALS in ln or "찌꺼기" in ln or "하루에 한 번만 경고" in ln:
+            print("[smoke] 주기 작업 기록: " + ln.strip()[:220])
     for i in issues:
         print("[smoke] 실패: " + i)
     print("[smoke] 통과" if not issues else "[smoke] 실패")

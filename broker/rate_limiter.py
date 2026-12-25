@@ -14,10 +14,25 @@ import time
 from typing import Callable
 
 
+# 한꺼번에 나갈 수 있는 양(버킷 크기)은 1초 치의 20%. 12-25: 예전에는 1초 치를 통째로 모아 둘 수 있어서, 한동안 조용하다가
+# 요청이 몰리면 첫 1초에 '모아 둔 것 + 그 1초 동안 채워진 것' = 한도의 1.5배가 나갔다 (한도 10회에 15회, 20회에 31회로 재 봄).
+# 하루 50~190번씩 나던 '한도 초과(429)'가 이것이다. 안전 여유(80%)와 합쳐 어느 1초에도 한도의 96%를 넘지 않게 한다.
+BURST = 0.2
+# 주문·조건주문은 예전처럼 1초 치를 한꺼번에 낼 수 있게 둔다: 청산 여러 건이 동시에 나갈 때 뒤의 것이 밀리면 안 되고,
+# 주문은 몰아서 1초 넘게 이어지는 일이 없어 위의 문제가 생기지 않는다 (이 그룹에서 한도 초과가 난 기록도 없다)
+FULL_BURST = ("ORDER", "CONDITIONAL_ORDER")
+
+
+def _capacity(rate: float, group: str = "") -> float:
+    if group in FULL_BURST:
+        return max(1.0, rate)
+    return max(1.0, rate * BURST)
+
+
 class _Bucket:
-    def __init__(self, rate: float):
+    def __init__(self, rate: float, group: str = ""):
         self.rate = max(rate, 0.1)
-        self.capacity = max(1.0, rate)
+        self.capacity = _capacity(rate, group)
         self.tokens = self.capacity
         self.updated = time.monotonic()
         self.blocked_until = 0.0
@@ -67,10 +82,10 @@ class RateLimiter:
         b = self._buckets.get(group)
         rate = self._rate_for(group)
         if b is None:
-            b = self._buckets[group] = _Bucket(rate)
+            b = self._buckets[group] = _Bucket(rate, group)
         elif abs(b.rate - rate) > 1e-9:
             b.rate = rate
-            b.capacity = max(1.0, rate)
+            b.capacity = _capacity(rate, group)
             b.tokens = min(b.tokens, b.capacity)
         return b
 

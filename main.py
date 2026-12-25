@@ -1097,15 +1097,14 @@ class Runner:
 
     @staticmethod
     def _parse_won(text: str) -> int | None:
-        """'5000' · '5,000원' · '1만' · '5천' · '1.5만' → 원. 못 읽으면 None."""
+        """'5000' · '5,000원' · '1만' · '5천' · '1.5만' · '1만5천' · '1만 5000원' → 원. 못 읽으면 None (음수·글자 섞인 것 포함)."""
+        import re
         t = (text or "").strip().replace(",", "").replace(" ", "").replace("원", "")
-        mul = 1
-        if t.endswith("만"):
-            t, mul = t[:-1], 10_000
-        elif t.endswith("천"):
-            t, mul = t[:-1], 1_000
+        m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)만)?(?:(\d+(?:\.\d+)?)천)?(\d+(?:\.\d+)?)?", t)
+        if not m or not any(m.groups()):
+            return None
         try:
-            v = float(t) * mul
+            v = float(m.group(1) or 0) * 10_000 + float(m.group(2) or 0) * 1_000 + float(m.group(3) or 0)
         except ValueError:
             return None
         return int(round(v)) if v == v and abs(v) < 1e12 else None
@@ -2091,7 +2090,7 @@ class Runner:
         """찌꺼기 파일 정리 (core/cleanup.py): 켜진 뒤 3분, 그 뒤 하루 한 번. 업데이트 진행 중엔 건너뜀.
         12-25: 하루를 통째로 자던 것을 한 시간마다 깨어 '마지막 정리 뒤 23시간이 지났나'를 보게 바꿨다 (PC 에서 둘째 날 정리가
         돌았는지 기록으로 알 수 없었다. 정리가 실패하면 이제 경고로 남긴다)."""
-        await asyncio.sleep(180)
+        await asyncio.sleep(self._startup_delay(180))
         last = 0.0
         while True:
             if time.time() - last >= 23 * 3600:
@@ -2107,6 +2106,16 @@ class Runner:
                     logging.getLogger("main").warning("찌꺼기 정리 실패", exc_info=True)
             await asyncio.sleep(3600)
 
+    def _startup_delay(self, seconds: float) -> float:
+        """켜진 뒤 주기 작업(정리·백업·상태 기록)을 처음 돌리기까지 기다릴 시간.
+        빌드 검사(tools/smoke_exe.py)가 빌드한 exe 를 데모로 잠깐 켜 볼 때는 12초로 줄여, 그 짧은 시간 안에 이 작업들이
+        Windows 설치본에서 실제로 한 번씩 도는지 본다. 데모 모드이고 DAYTRADE_SMOKE 환경 변수가 있을 때만 줄인다."""
+        import os
+        st = getattr(self, "settings", None)
+        if getattr(st, "mode", "") == "demo" and os.environ.get("DAYTRADE_SMOKE"):
+            return min(float(seconds), 12.0)
+        return float(seconds)
+
     VITALS_FIRST_S = 600               # 켜진 뒤 10분에 한 번 (기준값), 그 뒤 한 시간마다
     VITALS_EVERY_S = 3600
 
@@ -2114,7 +2123,7 @@ class Runner:
         """프로그램 상태 한 줄을 한 시간마다 남긴다 (core/vitals.py): 메모리·핸들·스레드·작업 수·루프 지연.
         며칠씩 켜 두는 동안 새는 것이 있는지 기록으로 견줘 볼 수 있게."""
         from core import vitals
-        await asyncio.sleep(self.VITALS_FIRST_S)
+        await asyncio.sleep(self._startup_delay(self.VITALS_FIRST_S))
         while True:
             try:
                 logging.getLogger("main").info(vitals.line(vitals.snapshot(getattr(self, "loop_watch", None))))
@@ -2128,7 +2137,7 @@ class Runner:
     async def _backup_loop(self) -> None:
         """매매 기록·설정 백업 (core/backup.py): 하루 한 번 국내 장이 끝난 뒤. 기록 DB 안의 오래된 스캐너 분봉 캐시도 같이 정리."""
         lg = logging.getLogger("main")
-        await asyncio.sleep(240)
+        await asyncio.sleep(self._startup_delay(240))
         try:
             from core import autostart
             if await asyncio.to_thread(autostart.heal):
