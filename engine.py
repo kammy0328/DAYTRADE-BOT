@@ -24,6 +24,7 @@ from core.clock import Clock, MarketSchedule, Phase, SimClock
 from core.events import EventBus
 from core.live_lock import MSG as LOCK_MSG, REASON as LOCK_REASON, live_lock
 from core.market import fmt_money, fmt_px
+from core.repeat_log import first_warn
 from core.models import (BROKER_STATUS_MAP, Candle, EntrySignal, ExitReason, OrderState, OrderType, Position,
                          Purpose, Side, Tick, new_client_id)
 from core.ticks import round_to_tick
@@ -287,7 +288,7 @@ class Engine:
         try:
             self._apply_guard()                       # 재시작해도 안전장치 단계 유지
         except Exception:  # noqa: BLE001
-            log.debug("안전장치 읽기 실패", exc_info=True)
+            first_warn(log, "안전장치 읽기 실패")
 
         self.phase = Phase.CLOSED
         self.day: date = self.clock.now().date()
@@ -3211,7 +3212,7 @@ class Engine:
                     try:
                         cb()
                     except Exception:  # noqa: BLE001
-                        log.debug("모으기 자동 금액 계산 실패", exc_info=True)
+                        first_warn(log, "모으기 자동 금액 계산 실패")
             self.__dict__["_sv_month_at"] = 0.0         # 이번 달 계획·다음 매수 예상을 바로 다시 계산
             v = sv.view()
             mix = " · ".join(f"{i['name']} {i['weight'] * 100:.0f}%" for i in v["basket"] if i["weight"] > 0)

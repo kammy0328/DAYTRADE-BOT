@@ -20,6 +20,7 @@ from broker.base_client import BrokerError, TradingClient
 from core.models import (BROKER_STATUS_MAP, BrokerOrderUpdate, EntrySignal, ExitReason, Order, OrderState,
                          OrderType, Purpose, Side, new_client_id)
 from core.market import fmt_money, fmt_px, market_of
+from core.repeat_log import first_warn
 from core.ticks import add_ticks, tick_size
 from execution.portfolio import Portfolio
 from execution.risk_manager import RiskManager
@@ -446,7 +447,7 @@ class OrderManager:
             try:
                 self.on_order_done(o, t if o.purpose == Purpose.EXIT else None)
             except Exception:  # noqa: BLE001
-                log.debug("체결 알림 실패", exc_info=True)
+                first_warn(log, "체결 알림 실패")
         if o.state == OrderState.REJECTED:
             self.risk.on_reject()
         if o.purpose == Purpose.ENTRY and o.state == OrderState.CANCELED and o.filled_qty == 0:

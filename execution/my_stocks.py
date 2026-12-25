@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 import time
 
+from core.repeat_log import first_warn
+
 log = logging.getLogger("my_stocks")
 
 DEFAULT_STOP = 0.10
@@ -315,7 +317,7 @@ class MyStocks:
             await self.propose(text, accept, decline, decline_label, f"{prefix}{m}{sym}{self._day()}", accept_label,
                                *((half, f"절반 매도 ({n2}주)") if n2 >= 1 else ()))
         except Exception:  # noqa: BLE001
-            log.debug("텔레그램 확인 요청 실패", exc_info=True)
+            first_warn(log, "텔레그램 확인 요청 실패")
 
     async def _ask_stop(self, r: dict) -> None:
         from core.market import fmt_money, fmt_px

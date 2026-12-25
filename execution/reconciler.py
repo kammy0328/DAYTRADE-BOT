@@ -13,6 +13,7 @@ from datetime import datetime
 
 from broker.base_client import BrokerError, TradingClient
 from core.models import Position
+from core.repeat_log import first_warn
 from execution.order_manager import OrderManager
 from execution.portfolio import Portfolio
 from execution.risk_manager import RiskManager
@@ -77,7 +78,7 @@ class Reconciler:
             try:
                 self.db.insert_trade(t)
             except Exception:  # noqa: BLE001
-                log.debug("외부 매도 기록 실패", exc_info=True)
+                first_warn(log, "외부 매도 기록 실패")
         self._log("info", f"{self.name_of(sym)} {qty}주가 봇 주문 없이 줄었습니다 (토스에서 직접 매도 또는 비상 손절) "
                           f"→ 거래 기록에 남김 · 기준가 {px:,.0f}")
 

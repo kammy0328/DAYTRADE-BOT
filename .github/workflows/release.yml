@@ -46,10 +46,17 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
       - name: Build (folder, for installer)
         run: |
-          pyinstaller --noconfirm --clean --windowed --name DaytradeBot --icon assets\icon.ico `
+          # `python -m PyInstaller` 로 부른다: `pyinstaller` 명령은 저장소 폴더를 모듈 검색 경로에 넣지 않아 --collect-submodules 가
+          # 우리 패키지를 찾지 못하고 경고 없이 넘어간다 (12-25 확인: intel·backtest 수집이 그동안 아무 일도 하지 않았다).
+          # 우리 패키지는 모두 통째로 넣는다 (글자로 부르는 import 가 있어도 빠지지 않게. tools/bundle_check.py 가 결과를 확인)
+          python -m PyInstaller --noconfirm --clean --windowed --name DaytradeBot --icon assets\icon.ico `
             --add-data "ui\static;ui\static" --add-data ".env.example;." --add-data "build_info.json;." `
-            --collect-submodules webview --collect-submodules pystray --hidden-import PIL.Image --collect-submodules intel --collect-submodules backtest --collect-data tzdata `
+            --collect-submodules webview --collect-submodules pystray --hidden-import PIL.Image --collect-data tzdata `
+            --collect-submodules backtest --collect-submodules broker --collect-submodules coin --collect-submodules config `
+            --collect-submodules core --collect-submodules execution --collect-submodules intel --collect-submodules market_data `
+            --collect-submodules notify --collect-submodules storage --collect-submodules strategy --collect-submodules ui `
             --distpath dist --workpath build\out main.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
           Copy-Item README.md dist\DaytradeBot\README.md
           New-Item -ItemType Directory -Force dist\DaytradeBot\tools | Out-Null
           Copy-Item tools\*.bat dist\DaytradeBot\tools\
@@ -57,13 +64,29 @@ jobs:
           $root = (Resolve-Path dist\DaytradeBot).Path
           $files = Get-ChildItem dist\DaytradeBot\_internal -Recurse -File | ForEach-Object { @{ p = $_.FullName.Substring($root.Length + 1).Replace('\','/'); s = $_.Length } }
           @{ version = "${{ steps.ver.outputs.version }}"; files = @($files) } | ConvertTo-Json -Depth 4 -Compress | Set-Content -Encoding utf8 dist\DaytradeBot\install_manifest.json
+      - name: Check bundle (우리 코드·화면 파일이 빠짐없이 들어갔는지)
+        run: |
+          python tools/bundle_check.py dist\DaytradeBot\DaytradeBot.exe --static dist\DaytradeBot\_internal\ui\static
+          if ($LASTEXITCODE -ne 0) { throw "bundle is missing modules or UI files" }
+      - name: Smoke test (빌드한 exe 를 잠깐 켜 본다)
+        # 처음 넣은 단계라 실패해도 배포는 계속한다 (결과는 로그로 확인). 몇 번 통과를 본 뒤 막는 단계로 바꾼다
+        continue-on-error: true
+        run: |
+          python tools/smoke_exe.py dist\DaytradeBot\DaytradeBot.exe
+          if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }
       - name: Build (single exe)
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name DaytradeBot --icon assets\icon.ico `
+          python -m PyInstaller --noconfirm --onefile --windowed --name DaytradeBot --icon assets\icon.ico `
             --add-data "ui\static;ui\static" --add-data ".env.example;." --add-data "build_info.json;." `
-            --collect-submodules webview --collect-submodules pystray --hidden-import PIL.Image --collect-submodules intel --collect-submodules backtest --collect-data tzdata `
+            --collect-submodules webview --collect-submodules pystray --hidden-import PIL.Image --collect-data tzdata `
+            --collect-submodules backtest --collect-submodules broker --collect-submodules coin --collect-submodules config `
+            --collect-submodules core --collect-submodules execution --collect-submodules intel --collect-submodules market_data `
+            --collect-submodules notify --collect-submodules storage --collect-submodules strategy --collect-submodules ui `
             --distpath dist1 --workpath build\out1 main.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
           Copy-Item dist1\DaytradeBot.exe DaytradeBot.exe
+          python tools/bundle_check.py dist1\DaytradeBot.exe
+          if ($LASTEXITCODE -ne 0) { throw "single exe is missing modules" }
       - name: Installer
         env:
           APP_VERSION: ${{ steps.ver.outputs.version }}

@@ -41,6 +41,7 @@ from config.settings import APP_DIR, DATA_DIR, ENV_PATH, USER_DIR, load_settings
 from core.alert_gate import AlertGate  # noqa: E402
 from core.live_lock import CONFIRM as LOCK_CONFIRM, live_lock  # noqa: E402
 from core.models import Purpose  # noqa: E402
+from core.repeat_log import first_warn  # noqa: E402
 from core.vault import Vault  # noqa: E402
 from engine import Engine, resume_mark  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
@@ -308,6 +309,21 @@ class WindowApi:
         if self._win:
             self._win.show()
 
+    def front(self) -> None:
+        """다른 창 뒤에 있거나 작업 표시줄에 내려가 있을 때 앞으로 (한 번 더 실행했을 때)."""
+        u, h = self._u32()
+        if u is not None:
+            if u.IsIconic(h):
+                u.ShowWindowAsync(h, self.SW_RESTORE)    # 내려 두기 전 크기(최대화 여부) 그대로 돌아온다
+            try:
+                u.BringWindowToTop(h)
+                u.SetForegroundWindow(h)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if self._win:
+            self._win.restore()
+
     def close(self):
         if self._win:
             self._win.destroy()
@@ -425,7 +441,9 @@ def already_running(port: int) -> bool:
 
 
 def notify_already_running() -> None:
-    msg = "단타봇이 이미 실행 중입니다. 작업 표시줄에서 창을 찾아 주세요."
+    # 12-25: 창을 트레이에 숨겨 둔 때에도 "작업 표시줄에서 창을 찾아 주세요"라고만 해서 찾을 수 없었다
+    msg = ("단타봇이 이미 실행 중입니다.\n\n창이 보이지 않으면 작업 표시줄 오른쪽 끝의 ∧ (숨겨진 아이콘)을 눌러 "
+           "단타봇 아이콘을 누르세요.")
     if sys.platform == "win32":
         try:
             import ctypes
@@ -818,7 +836,7 @@ class Runner:
         try:
             self._ledger_attach()
         except Exception:  # noqa: BLE001
-            logging.getLogger("main").debug("토스 주문 내역 붙이기 실패", exc_info=True)
+            first_warn(logging.getLogger("main"), "토스 주문 내역 붙이기 실패")
         await asyncio.sleep(180)
         full = True
         while True:
@@ -876,7 +894,7 @@ class Runner:
                         from core.econ import refresh as _econ_refresh
                         await _econ_refresh()
                     except Exception:  # noqa: BLE001
-                        logging.getLogger("main").debug("econ refresh", exc_info=True)
+                        first_warn(logging.getLogger("main"), "경제 일정 갱신 실패 (예전 표 그대로 씀)")
                     try:
                         await self._db_maintenance()
                     except Exception:  # noqa: BLE001
@@ -1306,7 +1324,7 @@ class Runner:
                 out["compare"][m] = {"days": days, "sum": compare_summary(days),
                                      "week": compare_summary([d for d in days if d["day"] > week0])}
             except Exception:  # noqa: BLE001
-                logging.getLogger("main").debug("compare", exc_info=True)
+                first_warn(logging.getLogger("main"), "화면 카드 계산 실패: 실제 vs 리플레이 비교")
         out["cand"] = {}
         for m, b in (getattr(self, "cand_engines", {}) or {}).items():
             a = (getattr(self, "paper_engines", {}) or {}).get(m)
@@ -1323,7 +1341,7 @@ class Runner:
                                   "a_ret": sum(float(r["net"] or 0) for r in ra) / cap_a if cap_a else 0.0,
                                   "b_n": sum(int(r["n"]) for r in rb), "a_n": sum(int(r["n"]) for r in ra)}
             except Exception:  # noqa: BLE001
-                logging.getLogger("main").debug("cand compare", exc_info=True)
+                first_warn(logging.getLogger("main"), "화면 카드 계산 실패: 후보 전략 비교")
         import json as _json
         from execution.insights import missed_summary, stop_summary, time_table
         out["stops"], out["times"], out["autoblock"], out["missed"] = {}, {}, {}, {}
@@ -1336,7 +1354,7 @@ class Runner:
             try:
                 out.setdefault("today", {})[m] = self._today_card(m, e)
             except Exception:  # noqa: BLE001
-                logging.getLogger("main").debug("today card", exc_info=True)
+                first_warn(logging.getLogger("main"), "화면 카드 계산 실패: 오늘 카드")
             try:
                 recs = _json.loads((DATA_DIR / f"stop_followup_{m.lower()}.json").read_text(encoding="utf-8")).get("recs", [])
             except (OSError, ValueError):
@@ -1347,7 +1365,7 @@ class Runner:
             try:
                 out["times"][m] = time_table(e.db, m, 60)
             except Exception:  # noqa: BLE001
-                logging.getLogger("main").debug("time table", exc_info=True)
+                first_warn(logging.getLogger("main"), "화면 카드 계산 실패: 시간대별 성적")
             out["autoblock"][m] = getattr(e, "autoblock_view", [])
             out.setdefault("events", {})[m] = e._events_view()
             try:
@@ -1360,13 +1378,13 @@ class Runner:
         try:
             out["next"] = self._next_view()
         except Exception:  # noqa: BLE001
-            logging.getLogger("main").debug("next view", exc_info=True)
+            first_warn(logging.getLogger("main"), "화면 카드 계산 실패: 다음 할 일")
         try:
             from backtest import explore
             out["explore"] = {"on": bool(getattr(self.settings, "explore", True)),
                               "markets": {m: explore.view(m) for m in (getattr(self, "engines", {}) or {})}}
         except Exception:  # noqa: BLE001
-            logging.getLogger("main").debug("explore view", exc_info=True)
+            first_warn(logging.getLogger("main"), "화면 카드 계산 실패: 조합 탐색")
         out["slip"] = {}
         for m in (getattr(self, "engines", {}) or {}):
             try:
@@ -1383,7 +1401,7 @@ class Runner:
             try:
                 out["tax"] = us_tax(us.db, _dt.now(_tz(_td(hours=9))).year, us.fx_krw)
             except Exception:  # noqa: BLE001
-                logging.getLogger("main").debug("tax", exc_info=True)
+                first_warn(logging.getLogger("main"), "화면 카드 계산 실패: 미국 양도세")
         self._extras_cache = (now, out)
         return out
 
@@ -1827,7 +1845,7 @@ class Runner:
             try:
                 out[m] = {"label": e.prof.label, **market_stage(pe.db, PAPER_CAPITAL.get(m, 0.0), DEFAULT_SINCE)}
             except Exception:  # noqa: BLE001
-                logging.getLogger("main").debug("가상매매 단계 계산 실패 %s", m, exc_info=True)
+                first_warn(logging.getLogger("main"), "가상매매 단계 계산 실패 %s", m)
         self.paper_stage = out
         return out
 
@@ -2027,7 +2045,7 @@ class Runner:
             try:
                 await self._tg_send("UPDATE", [u.notice])
             except Exception:  # noqa: BLE001
-                lg.debug("업데이트 되돌림 알림 실패", exc_info=True)
+                first_warn(lg, "업데이트 되돌림 알림 실패")
             return
         if not to or to != u.build:
             return
@@ -2065,7 +2083,7 @@ class Runner:
                                                "다시 켜져서 시작 점검을 통과했습니다. 매매 기록과 보유는 그대로 이어집니다."
                                                + (f"\n바뀐 점: {notes}" if notes else "")])
             except Exception:  # noqa: BLE001
-                lg.debug("업데이트 결과 알림 실패", exc_info=True)
+                first_warn(lg, "업데이트 결과 알림 실패")
 
     async def _cleanup_loop(self) -> None:
         """찌꺼기 파일 정리 (core/cleanup.py): 켜진 뒤 3분, 그 뒤 하루 한 번. 업데이트 진행 중엔 건너뜀.
@@ -2077,9 +2095,11 @@ class Runner:
             if time.time() - last >= 23 * 3600:
                 last = time.time()
                 try:
+                    # 12-25: 예전엔 __import__("core.cleanup") 로 불러서 exe 를 만들 때 이 파일이 들어가지 않았다
+                    # (빌드 도구는 글자로 적은 모듈 이름을 못 본다) → 설치본에서는 12-11 부터 정리가 한 번도 돌지 않았다
+                    from core import cleanup
                     u = self.updater
-                    st = await asyncio.to_thread(__import__("core.cleanup", fromlist=["run"]).run, u.build,
-                                                 str((u.latest or {}).get("version") or ""))
+                    st = await asyncio.to_thread(cleanup.run, u.build, str((u.latest or {}).get("version") or ""))
                     logging.getLogger("main").debug("찌꺼기 정리: %s", st)
                 except Exception:  # noqa: BLE001 — 정리 실패는 매매와 무관
                     logging.getLogger("main").warning("찌꺼기 정리 실패", exc_info=True)
@@ -2088,7 +2108,6 @@ class Runner:
     # ------------------------------------------------------------------ 매일 백업 · PC 운영 설정 (12-25)
     async def _backup_loop(self) -> None:
         """매매 기록·설정 백업 (core/backup.py): 하루 한 번 국내 장이 끝난 뒤. 기록 DB 안의 오래된 스캐너 분봉 캐시도 같이 정리."""
-        from core import backup
         lg = logging.getLogger("main")
         await asyncio.sleep(240)
         try:
@@ -2098,7 +2117,7 @@ class Runner:
             if self.settings.mode in ("paper", "live"):
                 await self._autostart_ask()
         except Exception:  # noqa: BLE001
-            lg.debug("자동 실행 항목 확인 실패", exc_info=True)
+            first_warn(lg, "자동 실행 항목 확인 실패")
         while True:
             try:
                 await self._backup_step()
@@ -2639,8 +2658,9 @@ class Runner:
         logging.getLogger("main").info("창을 트레이로 숨겼습니다 (매매는 계속)")
         if not self.__dict__.get("_tray_told"):            # 처음 숨길 때 한 번: 꺼진 줄 알지 않게
             self._tray_told = True
-            tr.notify("숨겨진 아이콘에서 계속 실행 중입니다. 다시 열려면 아이콘을 두 번, 완전히 끄려면 오른쪽 클릭 > 종료")
-        return {"ok": True, "msg": "트레이로 숨겼습니다. 알림 영역의 단타봇 아이콘을 두 번 누르면 다시 열립니다"}
+            tr.notify("숨겨진 아이콘에서 계속 실행 중입니다. 다시 열려면 아이콘을 누르거나 단타봇을 한 번 더 실행, "
+                      "완전히 끄려면 아이콘 오른쪽 클릭 > 종료")
+        return {"ok": True, "msg": "트레이로 숨겼습니다. 숨겨진 아이콘의 단타봇을 누르거나 단타봇을 한 번 더 실행하면 다시 열립니다"}
 
     def from_tray(self) -> None:
         with self.__dict__.setdefault("_tray_lock", threading.RLock()):
@@ -2667,6 +2687,30 @@ class Runner:
         tr = self.__dict__.get("_tray")
         if tr is not None:
             tr.hide()
+
+    def _closing_now(self) -> bool:
+        """업데이트·종료로 꺼지는 중인가 (이때는 '창을 보여 달라'는 요청을 받지 않는다: 두 번째 실행이 대신 켜지게)."""
+        try:
+            return bool(getattr(self, "_allow_close", False)) or self._stop_evt.is_set()
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _show_requested(self) -> None:
+        """이미 켜져 있는데 한 번 더 실행됐을 때: 트레이에 있으면 꺼내고, 내려가 있거나 다른 창 뒤에 있으면 앞으로."""
+        lg = logging.getLogger("main")
+        if getattr(self, "_in_tray", False):
+            self.from_tray()
+            lg.info("한 번 더 실행되어 트레이에서 창을 다시 열었습니다")
+            return
+        api = self.__dict__.get("_winapi") or self.__dict__.get("_api")
+        try:
+            if api is not None:
+                api.front()
+            elif getattr(self, "_win", None) is not None:
+                self._win.restore()
+            lg.info("한 번 더 실행되어 창을 앞으로 가져왔습니다")
+        except Exception:  # noqa: BLE001
+            first_warn(lg, "창을 앞으로 가져오지 못함")
 
     def _tray_quit(self) -> None:
         """트레이 '종료': 창을 보이고 평소 닫기처럼 (매매 중이면 확인창)."""
@@ -2742,7 +2786,7 @@ class Runner:
             elif getattr(self, "_win", None) is not None:
                 self._win.minimize()
         except Exception:  # noqa: BLE001
-            logging.getLogger("main").debug("창 최소화 실패", exc_info=True)
+            first_warn(logging.getLogger("main"), "창 최소화 실패")
 
     def _close_for_update(self) -> None:
         self._tray_flag_write()
@@ -2888,13 +2932,14 @@ class Runner:
     async def handle_telegram(self, body: dict) -> dict:
         """설정 > 텔레그램: status / find (chat id 찾기) / save (금고에 저장 + 시험 발송) / test."""
         from notify import telegram_setup as ts
+        from notify.mute import view as mute_view
         act = str(body.get("action", "status"))
         sec = self.settings.secrets
         if act == "status":
             return {"ok": True, "enabled": bool(sec.telegram_bot_token and sec.telegram_chat_id),
                     "token": ts.mask(sec.telegram_bot_token), "chat": ts.mask(sec.telegram_chat_id),
                     "daily": bool(self.settings.notify.daily_report), "mode": self.settings.mode,
-                    "detail": bool(self.settings.notify.detail), "kinds": __import__("notify.mute").mute.view(),
+                    "detail": bool(self.settings.notify.detail), "kinds": mute_view(),
                     "pw": bool(getattr(getattr(self, "_gate", None), "needs_password", False))}
         if act == "find":
             token = str(body.get("token") or "").strip() or sec.telegram_bot_token
@@ -3219,7 +3264,7 @@ class Runner:
             try:
                 await self._ensure_paper()
             except Exception:  # noqa: BLE001
-                logging.getLogger("main").debug("paper keeper", exc_info=True)
+                first_warn(logging.getLogger("main"), "가상 매매 엔진 확인 실패 (5분 뒤 다시)")
 
     def _coins(self) -> list:
         return [c for c in (getattr(self, "coin", None), getattr(self, "coin_fut", None),
@@ -3294,15 +3339,11 @@ class Runner:
 
     def run(self) -> None:
         if getattr(sys, "frozen", False):
-            # 업데이트 직후엔 이전 창이 완전히 닫힐 때까지 잠깐 기다렸다가 확인
-            import time as _t
-            for _ in range(10):
-                if not already_running(self.settings.ui_port):
-                    break
-                _t.sleep(1)
-            else:
-                if not getattr(self.args, "tray", False):   # 자동 실행(--tray)으로 겹쳐 켜진 것이면 창을 띄우지 않고 조용히 끝낸다
-                    notify_already_running()
+            # 이미 켜져 있으면: 켜져 있는 쪽 창을 앞으로 가져오고 끝낸다 (12-25, core/show_signal.py). 업데이트 직후엔 이전 창이
+            # 완전히 닫힐 때까지 잠깐 기다렸다가 확인. 자동 실행(--tray)으로 겹쳐 켜진 것이면 창을 건드리지 않고 조용히 끝낸다
+            from core import show_signal
+            if show_signal.second_launch(self.settings.ui_port, bool(getattr(self.args, "tray", False)),
+                                         already_running, notify_already_running):
                 return
         t = threading.Thread(target=self._thread, name="engine", daemon=True)
         t.start()
@@ -3360,13 +3401,23 @@ class Runner:
                 try:
                     self._restore_tray()
                 except Exception:  # noqa: BLE001
-                    logging.getLogger("main").debug("트레이 복원 실패", exc_info=True)
+                    first_warn(logging.getLogger("main"), "트레이 복원 실패")
             win.events.shown += _shown
             win.events.closing += self._on_closing      # 매매 중이면 바로 닫지 않고 확인창
             win.events.closed += self.request_stop
             self._win = win
             self._win_title = title
+            self._api = api
+            try:                                         # 한 번 더 실행되면 이 창을 앞으로 (트레이에 있으면 꺼낸다)
+                from core import show_signal
+                self._show_watch = show_signal.Watcher(self._show_requested, busy=self._closing_now)
+                self._show_watch.start()
+            except Exception:  # noqa: BLE001
+                first_warn(logging.getLogger("main"), "창 다시 띄우기 감시를 시작하지 못함")
             webview.start(private_mode=False)
+            sw = self.__dict__.get("_show_watch")
+            if sw is not None:
+                sw.stop()
             self._tray_stop()
             self.request_stop()
         self.stopped.wait(15)
