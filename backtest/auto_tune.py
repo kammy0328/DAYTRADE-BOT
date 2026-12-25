@@ -480,7 +480,8 @@ class AutoTuner:
             return 0
         # 12-09: 장 마감 뒤(AFTER)에만 받아 미국은 06:00~08:30 KST 뿐이었고 재시작에 끊겼다 → 장외면 언제든 최근 2거래일
         ds = await self._dataset(2, include_today=self.session_done())
-        n = len(ds.bars)
+        n = ds.n_symbols() if hasattr(ds, "n_symbols") else len(ds.bars)
+        release_dataset(ds)
         del ds
         return n
 
@@ -637,6 +638,7 @@ class AutoTuner:
             holder.update(key=self.key, what="자동 판단", since=time.time())
             self.status = f"최근 {n}거래일 시세 받는 중"
             ds = await self._dataset(n, include_today=done)
+            self._ds_open = ds                    # 끝나면(오류로 나가도) 캐시 연결·분봉 조각을 내려놓는다
             days: list[date] = ds.days()
             if len(have) >= MIN_DAYS and window:
                 # 12-09: 시세 묶음은 여유로 2일 더 받는데, 그 오래된 날까지 계산하면 비교 기간이 재시작마다 뒤로 2일씩 늘어
@@ -686,7 +688,9 @@ class AutoTuner:
                     self.save(mat, detail, pen, computing=True)
             self.save(mat, detail, pen)           # 다 끝남 (후보 페이퍼는 이 표시가 꺼진 뒤에만 고름)
             keep = ds if want_x and len(days) >= MIN_DAYS else None
-            del ds                                # 시세 묶음(수 GB)을 놓고 다음 계산에 자리 넘김 (탐색할 땐 판단 뒤에)
+            if keep is None:
+                release_dataset(self.__dict__.pop("_ds_open", None))
+            del ds                                # 시세 묶음을 놓고 다음 계산에 자리 넘김 (탐색할 땐 판단 뒤에)
             self.progress = {}
             if keep is None:
                 holder.update(key="", what="", since=0.0)
@@ -726,6 +730,7 @@ class AutoTuner:
                     self.status = st0
             return res
         finally:
+            release_dataset(self.__dict__.pop("_ds_open", None))
             if got:
                 (_HOLDER_L if self.lane else _HOLDER).update(key="", what="", since=0.0)
                 self.progress = {}
@@ -1056,6 +1061,25 @@ def _decide_lane(self, mat: dict[str, dict[str, float]]) -> dict:
 
 
 AutoTuner.decide_lane = _decide_lane
+
+
+def release_dataset(ds) -> None:
+    """시세 묶음을 다 쓴 뒤: 캐시 DB 연결·올려 둔 분봉 조각(과 리플레이 작업 프로세스)을 내려놓는다. 없거나 이미 닫았으면 아무 일도 안 함."""
+    if ds is None:
+        return
+    from core.repeat_log import first_warn
+    try:
+        w = ds.__dict__.pop("_worker", None)
+        if w is not None:
+            w.close()
+    except Exception:  # noqa: BLE001
+        first_warn(log, "리플레이 작업 프로세스를 닫지 못했습니다")
+    try:
+        close = getattr(ds, "close", None)
+        if close is not None:
+            close()
+    except Exception:  # noqa: BLE001
+        first_warn(log, "시세 묶음을 닫지 못했습니다")
 
 
 def _hold(busy, on_wait=None, step: float = 15.0) -> None:

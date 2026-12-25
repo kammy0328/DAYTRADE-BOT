@@ -238,22 +238,15 @@ def _bar(c: dict) -> dict:
     return {"t": datetime.fromisoformat(c["ts"]), "o": c["o"], "h": c["h"], "l": c["l"], "c": c["c"], "v": c["v"]}
 
 
-def _cached_bars(db, need: list, days: list, tz, oh: int, om: int) -> tuple[dict, dict]:
-    """캐시에 있는 분봉 읽기 (작업 스레드에서). → (종목 → 봉 목록(시각순), 종목 → 캐시에 없어 새로 받아야 할 날짜들).
-    종목 수백 개 × 수십 일 × 390봉이라 몇 분 걸릴 수 있어, 루프에서 하면 그동안 프로그램 전체가 멈춘다."""
-    spans = [(d, *(x.isoformat() for x in _day_span(d, tz, oh, om))) for d in days]
-    have: dict[str, list] = {}
+def _missing_days(store, need: list) -> dict:
+    """종목 → 분봉을 다 받지 못해 새로 받아야 할 날짜들 (작업 스레드에서). 12-26: 예전 _cached_bars 는 이것을 알아내려고
+    전 종목·전 기간 분봉을 dict 로 읽어 올렸다 (PC 에서 6GB). 이제 날짜별 줄 수만 센다 (색인만 읽는다)."""
     miss: dict[str, list] = {}
     for s in need:
-        out: list = []
-        for d, a, b in spans:
-            cached = db.cached_candles(s, "1m", a, b)
-            if len(cached) >= 300:
-                out += [_bar(c) for c in cached]
-            else:
-                miss.setdefault(s, []).append(d)
-        have[s] = out if s in miss else sorted(out, key=lambda x: x["t"])   # 새로 받을 날이 있으면 받은 뒤에 정렬
-    return have, miss
+        todo = store.missing(s)
+        if todo:
+            miss[s] = todo
+    return miss
 
 
 def _real_index_bars(db, ib: dict, days: list, tz, oh: int, om: int) -> dict[str, int]:
@@ -349,16 +342,19 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         need = sorted({s for v in universe.values() for s in v} | ({"SPY", "QQQ"} if market == "US" else set())
                       | set(extra))
         progress(f"{len(days)}거래일, 분봉 대상 {len(need)}종목")
-        bars: dict[str, list[dict]] = {}
         oh, om = (int(x) for x in settings.profile.open_hm.split(":"))
-        # 캐시에 있는 분봉은 작업 스레드에서 한꺼번에 읽고, 없는 날만 아래에서 새로 받는다 (화면·매매 루프를 붙잡지 않게)
-        have, miss = await asyncio.to_thread(_cached_bars, db, need, days, tz, oh, om)
+        # 12-26: 분봉은 메모리에 올리지 않는다. 캐시에 없는 날만 받아 캐시에 쌓고, 계산할 때 BarStore 가 필요한 날만 읽는다
+        from backtest.barstore import BarStore
+        cache_path = src.replace(".sqlite3", "_cache.sqlite3")
+        store = BarStore(cache_path, getattr(tz, "key", "") or str(tz), settings.profile.open_hm, days) \
+            if ":memory:" not in cache_path else None
+        if store is None:
+            raise RuntimeError("시세 묶음은 파일 DB 가 있어야 만들 수 있습니다 (메모리 DB 는 캐시를 다시 읽을 수 없음)")
+        miss = await asyncio.to_thread(_missing_days, store, need)
 
         async def fm(s):
-            out = have.pop(s, [])
             todo = miss.get(s)
             if not todo:
-                bars[s] = out                         # 이미 시각순 (스레드에서 정렬함)
                 return
             for d in todo:
                 start, end = _day_span(d, tz, oh, om)
@@ -376,9 +372,9 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                             break
                         before = chunk[0]["t"] - timedelta(minutes=1)
                 db.cache_candles(s, "1m", [(c["t"].isoformat(), c["o"], c["h"], c["l"], c["c"], c["v"]) for c in got])
-                out += got
-            bars[s] = sorted(out, key=lambda b: b["t"])
+            store.forget(s)                               # 새로 받은 종목은 줄 수·조각을 다시 읽게
         await _pool(need, fm, 8)
+        # (캐시 DB 는 문장마다 바로 반영되는 WAL 방식이라, 새로 받은 분봉은 BarStore 의 다른 연결에서도 곧바로 보인다)
         ib, ipc = {}, {}
         if market == "KR":
             for ix in ("KOSPI", "KOSDAQ"):
@@ -390,7 +386,9 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                     ipc[(ix, b["t"].date())] = a["c"]
             # 토스는 지수 분봉을 최근분만 준다 → 지수 ETF 분봉을 전일 종가 비율로 맞춰 지수 흐름을 만든다
             # (없으면 리플레이 시장 필터가 지수 가격 0 을 -100% 급락으로 읽어 하루 종일 잠겼다)
-            ib = await asyncio.to_thread(proxy_index_bars, bars, prev_close, ipc, days)
+            etf_bars = await asyncio.to_thread(lambda: {etf: store.rows(etf) for etf in INDEX_PROXY.values()})
+            ib = await asyncio.to_thread(proxy_index_bars, etf_bars, prev_close, ipc, days)
+            del etf_bars
             # 앱이 장중에 쌓아 둔 실제 지수 분봉이 있는 날은 그것을 쓴다 (engine._cache_index_bars)
             for ix, n_real in (await asyncio.to_thread(_real_index_bars, db, ib, days, tz, oh, om)).items():
                 progress(f"{ix}: 실제 지수 분봉 {n_real}일 · ETF 대용 {len(days) - n_real}일")
@@ -407,8 +405,12 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         except Exception:  # noqa: BLE001
             pass
         inv = await _investor(cli, [s for s in need if s not in set(extra)], days, progress) if market == "KR" else {}
-        return ReplayDataset(bars, prev_close, names, universe, ib, ipc, inv)
+        made = ReplayDataset({}, prev_close, names, universe, ib, ipc, inv, store=store)
+        store = None                                       # 묶음에 넘겼다 (아래에서 닫지 않게)
+        return made
     finally:
+        if locals().get("store") is not None:              # 만들다 실패·취소: 캐시 연결을 남기지 않는다
+            store.close()
         try:
             # 닫을 때 그동안 쓴 분봉을 파일에 합치는 일(WAL 정리)이 길 수 있어 이것도 루프 밖에서. 취소돼도 닫기는 끝까지 한다
             await asyncio.shield(asyncio.to_thread(db.close))

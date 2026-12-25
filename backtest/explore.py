@@ -959,6 +959,9 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
         body["status"] = f"조합 탐색: 이번에 {n}개 시험 (오늘 {done_today(market, body)}개 · 모두 {len(body['combos'])}개)"
         return body["status"]
     finally:
+        if ds_ready is None:                       # 이 탐색이 직접 만든 묶음이면 여기서 내려놓는다 (빌린 묶음은 빌려준 쪽이)
+            from backtest.auto_tune import release_dataset
+            release_dataset(ds)
         del ds
         if got:
             _HOLDER.update(key="", what="", since=0.0)

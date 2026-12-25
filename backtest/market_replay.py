@@ -21,12 +21,12 @@
 from __future__ import annotations
 
 import asyncio
-import bisect
 import tempfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from backtest.barstore import LazySeries, Series
 from broker.base_client import ConnState, MarketDataClient, RankingItem, StockInfo
 from broker.paper_broker import PaperBroker
 from config.settings import Settings
@@ -45,50 +45,41 @@ class ReplayDataset:
     index_bars: dict[str, list[dict]] = field(default_factory=dict)
     index_prev_close: dict[tuple, float] = field(default_factory=dict)
     investor: dict = field(default_factory=dict)   # {종목: {날짜 iso: {"inst": 기관 순매수 주, "frgn": ...}}} (국내, 있으면)
+    # 12-26: 있으면 종목 분봉은 여기서 필요한 날만 읽는다 (backtest/barstore.py). 그때 bars 는 비어 있다.
+    # 예전에는 전 종목·전 기간 분봉을 dict 로 올려 두어 PC 에서 6GB 를 넘었다. 테스트·도구는 지금도 bars 에 dict 목록을 넣어 쓴다.
+    store: object = None
 
     def days(self) -> list[date]:
         return sorted(self.universe)
+
+    def n_symbols(self) -> int:
+        return len(self.names) if self.store is not None else len(self.bars)
 
     def series_cache(self) -> tuple[dict, dict]:
         """종목별 시세 묶음(누적 거래대금·시각 색인)을 한 번만 만든다. 12-09: 리플레이 하루마다 전체 기간·전 종목을 다시
         만들었다 (40일 150종목이면 하루 계산마다 1~2초 낭비). 읽기만 하므로 같은 묶음의 모든 계산이 같이 쓴다."""
         c = self.__dict__.get("_series")
         if c is None:
-            c = ({s: _Series(b) for s, b in self.bars.items()}, {s: _Series(b) for s, b in self.index_bars.items()})
+            c = ({s: Series(b) for s, b in self.bars.items()}, self.index_series())
             self.__dict__["_series"] = c
         return c
 
+    def index_series(self) -> dict:
+        c = self.__dict__.get("_iseries")
+        if c is None:
+            c = self.__dict__["_iseries"] = {s: Series(b) for s, b in self.index_bars.items()}
+        return c
 
-class _Series:
-    """심볼 하나의 시간순 봉 + 누적 거래대금 (당일 기준) 인덱스."""
+    def close(self) -> None:
+        """다 쓴 뒤: 캐시 DB 연결과 올려 둔 분봉 조각을 내려놓는다 (없으면 아무 일도 안 함)."""
+        if self.store is not None:
+            self.store.close()
 
-    def __init__(self, bars: list[dict]):
-        self.bars = bars
-        self.ts = [b["t"] for b in bars]
-        self.cum_amt: list[float] = []
-        self.cum_vol: list[float] = []
-        acc, vol, cur_day = 0.0, 0.0, None
-        for b in bars:
-            if b["t"].date() != cur_day:
-                acc, vol, cur_day = 0.0, 0.0, b["t"].date()
-            acc += b["c"] * b["v"]
-            vol += b["v"]
-            self.cum_amt.append(acc)
-            self.cum_vol.append(vol)
-        self.by_time = {b["t"]: b for b in bars}
-        self.day_close: dict = {}
-        self.day_ohlc: dict = {}
-        for b in bars:
-            d = b["t"].date()
-            self.day_close[d] = b["c"]
-            x = self.day_ohlc.get(d)
-            if x is None:
-                self.day_ohlc[d] = [b["o"], b["h"], b["l"], b["c"]]
-            else:
-                x[1] = max(x[1], b["h"]); x[2] = min(x[2], b["l"]); x[3] = b["c"]
+    def __getstate__(self) -> dict:                 # 다른 프로세스로 넘길 때 만들어 둔 색인은 빼고 넘긴다
+        return {k: v for k, v in self.__dict__.items() if k not in ("_series", "_iseries")}
 
-    def last_idx_before(self, t: datetime) -> int:
-        return bisect.bisect_left(self.ts, t) - 1
+
+_Series = Series        # 예전 이름 (종목 하나의 시간순 봉 + 누적 거래대금 색인). 12-26 부터 열 단위로 든다: backtest/barstore.py
 
 
 class ReplayMarket(MarketDataClient):
@@ -101,10 +92,23 @@ class ReplayMarket(MarketDataClient):
         self.on_orderbook = None
         self.on_reconnected = None
         self.subs: list[str] = []
-        self.series, iser = ds.series_cache()
+        self._day: date | None = None
+        if getattr(ds, "store", None) is not None:     # 그날 계산이 읽는 날만 캐시 DB 에서 (종목을 처음 물을 때 만든다)
+            self.series = LazySeries(ds.store, set(ds.names))
+            self.iseries = ds.index_series()
+        else:
+            self.series, self.iseries = ds.series_cache()
         self.top = 0                                   # 0 = 그날 유니버스 전부 (replay_day 가 설정값으로 정함)
-        self.iseries = iser
-        self.day: date | None = None
+
+    @property
+    def day(self) -> date | None:
+        return self._day
+
+    @day.setter
+    def day(self, d: date | None) -> None:
+        self._day = d
+        if isinstance(self.series, LazySeries):
+            self.series.set_day(d)
 
     def _cut(self) -> datetime:
         return self.clock.now().replace(second=0, microsecond=0)   # 이 시각 이전에 시작한 봉 = 완성봉
@@ -130,7 +134,7 @@ class ReplayMarket(MarketDataClient):
             pc = self.ds.prev_close.get((sym, self.day))
             if not pc:
                 continue
-            last = ser.bars[i]["c"]
+            last = ser.c[i]
             out.append([sym, last, pc, ser.cum_amt[i], ser.cum_vol[i]])
         if kind == "TOP_GAINERS":
             out.sort(key=lambda x: x[1] / x[2], reverse=True)
@@ -160,16 +164,16 @@ class ReplayMarket(MarketDataClient):
         if before is not None:
             lim = min(lim, before + timedelta(seconds=1))
         i = ser.last_idx_before(lim)
-        return [dict(b) for b in ser.bars[max(0, i - count + 1):i + 1]]
+        return ser.rows(i - count + 1, i + 1)
 
     async def get_daily_candles(self, symbol, count=2):
         ser = self.series.get(symbol)
         if not ser:
             return []
-        days = sorted(d for d in ser.day_close if d <= self.day)[-count:]
         out = []
-        for d in days:
-            o, h, l, c = ser.day_ohlc[d] if d < self.day else (0, 0, 0, 0)
+        for d, o, h, l, c in ser.daily(self.day, count):
+            if d >= self.day:
+                o, h, l, c = 0, 0, 0, 0
             out.append({"t": datetime.combine(d, datetime.min.time(), tzinfo=self.tz), "o": o, "h": h, "l": l,
                         "c": c, "v": 0})
         return out
@@ -182,7 +186,7 @@ class ReplayMarket(MarketDataClient):
             if ser:
                 i = ser.last_idx_before(cut)
                 if i >= 0 and ser.ts[i].date() == self.day:
-                    out[s] = ser.bars[i]["c"]
+                    out[s] = ser.c[i]
         return out
 
     async def get_index_candles_1m(self, symbol, count=200):
@@ -190,7 +194,7 @@ class ReplayMarket(MarketDataClient):
         if not ser:
             return []
         i = ser.last_idx_before(self._cut())
-        return [dict(b) for b in ser.bars[max(0, i - count + 1):i + 1]]
+        return ser.rows(i - count + 1, i + 1)
 
     async def get_index_prev_close(self, symbol):
         return self.ds.index_prev_close.get((symbol, self.day))
@@ -223,6 +227,8 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
     start = open_dt - timedelta(minutes=2)
     clock = SimClock(start, manual=True)
     md = ReplayMarket(ds, clock)
+    if getattr(ds, "store", None) is not None:      # 상대 거래량 기준 날 수가 기본보다 크면 그만큼 앞의 날까지 읽는다
+        ds.store.prev_days = max(ds.store.prev_days, int(getattr(settings.scanner, "rvol_lookback_days", 0) or 0))
     md.day = day
     md.top = int(getattr(settings.scanner, "replay_top", 0) or 0)
     paper = PaperBroker(settings, clock, cash=settings.risk.capital, participation=0.3)
@@ -249,12 +255,13 @@ async def replay_day(settings: Settings, ds: ReplayDataset, day: date, db_path: 
             ts = m + timedelta(seconds=1 + 14 * k)
             clock.set(ts)
             for sym in list(md.subs):
-                b = md.series[sym].by_time.get(m) if sym in md.series else None
-                if b is None:
+                ser = md.series.get(sym)
+                i = ser.index_at(m) if ser is not None else -1
+                if i < 0:
                     continue
-                path = [b["o"], b["h"], b["l"], b["c"]] if PATH_MODE == "worst" or b["c"] < b["o"] else \
-                    [b["o"], b["l"], b["h"], b["c"]]
-                eng._on_tick(Tick(sym, path[k], b["v"] / 4, ts))
+                bo, bh, bl, bc = ser.o[i], ser.h[i], ser.l[i], ser.c[i]
+                path = [bo, bh, bl, bc] if PATH_MODE == "worst" or bc < bo else [bo, bl, bh, bc]
+                eng._on_tick(Tick(sym, path[k], ser.v[i] / 4, ts))
                 await _drain()
             await eng.om.manage()
             await _drain()

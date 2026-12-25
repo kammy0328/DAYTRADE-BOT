@@ -44,12 +44,13 @@ async def test_cached_load_keeps_loop_responsive(tmp_path, monkeypatch):
     s = load_settings("paper", market="KR")
     s.db_path = str(tmp_path / "daytrade.sqlite3")
     await TD.build_from_toss(s, "KR", 4, top_n=8, progress=lambda *_: None, cli=_cli(days, syms))   # 캐시 채우기
-    real = LoggerDB.cached_candles
+    from backtest.barstore import BarStore
+    real = BarStore.count
 
     def slow(self, *a, **k):                      # 큰 캐시(2GB)·바쁜 디스크 흉내: 읽을 때마다 조금씩 걸림
-        time.sleep(0.004)
+        time.sleep(0.004)                         # (12-26: 분봉을 통째로 읽지 않고 날짜별 줄 수만 센다. 그 세는 일이 느린 경우)
         return real(self, *a, **k)
-    monkeypatch.setattr(LoggerDB, "cached_candles", slow)
+    monkeypatch.setattr(BarStore, "count", slow)
     stamps: list[float] = []
     stop = asyncio.Event()
 
@@ -68,7 +69,9 @@ async def test_cached_load_keeps_loop_responsive(tmp_path, monkeypatch):
     assert len(stamps) >= 10, "시세 묶음을 만드는 동안 루프가 한 번도 돌지 못했다"
     assert took > 0.15                                   # 읽기가 실제로 오래 걸렸는데도
     assert max(gaps) < took * 0.5 and max(gaps) < 0.25   # 루프는 그동안 계속 돌았다 (예전엔 한 덩어리로 멈춤)
-    assert all(len(v) == 4 * 390 for k, v in ds.bars.items() if k in syms)
+    assert ds.bars == {} and ds.store is not None          # 12-26: 분봉은 올려 두지 않고, 필요한 날만 캐시에서 읽는다
+    assert all(sum(ds.store.count(k, d) for d in ds.days()) == 4 * 390 for k in syms)
+    ds.close()
     TD._DAILY.clear()
 
 
