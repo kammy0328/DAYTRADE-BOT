@@ -15,7 +15,7 @@ MIN_AMOUNT, MAX_AMOUNT = 1_000, 1_000_000
 ADVANCE_FRAC = 0.10            # 1주 값의 10% 까지 모자라면 미리 당겨 산다 (12-14)
 START = dtime(10, 0)          # 개장 직후 흔들림을 피해 10시 이후에 산다
 DEFAULT = {"on": False, "amount": 10_000, "basket": [], "funded_day": "", "done_day": "", "note": "", "buys": [], "plan_from": "",
-           "auto": False}
+           "auto": False, "manual": False}
 AUTO_TARGET = 0.10            # 하루 금액 자동: 자산 배분 판단이 없을 때 장기 모으기 목표 = 총자산의 10%
 AUTO_DAYS = 60                # 목표까지 모자란 돈을 약 3개월(60거래일)에 나눠 채운다
 
@@ -109,10 +109,16 @@ class Saver:
             self.st["basket"].append(_item(s, n or PRESETS.get(s, s), w))
         self.st["basket"] = [i for i in self.st["basket"] if i["weight"] > 0 or i["shares"] > 0 or i["carry"] > 0]
 
-    def configure(self, on=None, symbol=None, amount=None, name=None, basket=None, auto=None) -> dict:
+    def configure(self, on=None, symbol=None, amount=None, name=None, basket=None, auto=None, manual=None) -> dict:
+        """manual=True 와 amount: 하루 금액을 사용자가 직접 정한다 (12-25: 자동 금액이 하루 1,000원이라 몇 달 동안 살 차례가 없었다).
+        이 표시가 있으면 프로그램이 금액을 자동으로 되돌리지 않는다. 종목은 그대로 지수·금 세 종목. auto=True 로 풀린다."""
         st = self.st
+        if manual and amount is None:
+            return {"ok": False, "msg": "하루 금액을 입력하세요"}
         if auto is not None:
             st["auto"] = bool(auto)
+            if auto:
+                st["manual"] = False
         if amount is not None and auto is None:
             try:
                 if int(float(amount)) != int(st["amount"]):
@@ -127,6 +133,8 @@ class Saver:
             if not MIN_AMOUNT <= a <= MAX_AMOUNT:
                 return {"ok": False, "msg": f"하루 금액은 {MIN_AMOUNT:,}원 ~ {MAX_AMOUNT:,}원 사이로 정하세요"}
             st["amount"] = a
+            if manual:
+                st["manual"], st["auto"] = True, False
         if basket is not None:
             rows = []
             for b in basket:
@@ -324,6 +332,6 @@ class Saver:
                 "avg": invested / shares if shares else 0.0, "note": st["note"], "done_day": st["done_day"],
                 "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "buys": st["buys"][-250:],
                 "series": self.series(), "presets": [[c, n] for c, n in PRESETS.items()], "min": MIN_AMOUNT, "max": MAX_AMOUNT,
-                "plan_from": st.get("plan_from", ""), "auto": bool(st.get("auto")),
+                "plan_from": st.get("plan_from", ""), "auto": bool(st.get("auto")), "manual": bool(st.get("manual")),
                 "cash": st.get("cash") or None,
                 "month": st.get("month") if "text" in (st.get("month") or {}) else None}      # 예전 형식(12-23)은 다시 계산될 때까지 숨김

@@ -44,8 +44,9 @@ def _rm(p: Path, stats: dict) -> None:
             p.unlink()
         stats["n"] += 1
         stats["bytes"] += size
-    except OSError:
-        pass
+    except OSError as e:
+        # 12-25: 지우지 못해도 아무 기록이 없어, PC 에 지난 설치 파일(1.1.169~171)이 왜 남는지 알 수 없었다
+        stats.setdefault("fail", []).append(f"{p.name} ({type(e).__name__})")
 
 
 def update_dir(upd: Path, build: str, latest: str, stats: dict) -> None:
@@ -112,4 +113,6 @@ def run(build: str, latest: str = "", today: date | None = None, data_dir: Path 
         pass
     if stats["n"]:
         log.info("찌꺼기 파일 %d개 정리 (%.0f MB)", stats["n"], stats["bytes"] / 1e6)
+    if stats.get("fail"):
+        log.info("찌꺼기 파일 %d개는 지우지 못했습니다 (다음에 다시): %s", len(stats["fail"]), ", ".join(stats["fail"][:5]))
     return stats

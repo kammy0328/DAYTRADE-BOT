@@ -186,6 +186,12 @@ def _real_index_bars(db, ib: dict, days: list, tz, oh: int, om: int) -> dict[str
     return n_real
 
 
+# 분봉 캐시 보관 일수 (달력 기준). 자동 판단·조합 탐색은 최근 60거래일(+여유 2~3일)을 쓴다. 63거래일은 연휴가 낀 철에
+# 달력으로 97일까지 벌어지므로(2027년 추석 무렵, core/krx_days 로 계산) 90일로 줄이면 비교 기간의 앞머리가 잘린다 → 105일.
+# 12-25 까지는 130일이라 캐시가 그만큼 더 커지고 있었다 (국내 2.1GB · 미국 2.3GB).
+CACHE_KEEP_DAYS = 105
+
+
 async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print,
                           cli: TossClient | None = None, include_today: bool = False,
                           band: tuple | None = None, min_amount: float = 0.0) -> ReplayDataset:
@@ -287,7 +293,7 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
             # 만들 때마다(하루 수십 번) 화면·매매 루프 안에서 돌았다 → 사용자 PC 에서 하루 13번 '1~5분 멈춤'. 하루 한 번만,
             # 그것도 작업 스레드에서 한다 (영상 작업 중인 디스크도 덜 건드림)
             if db.kv_get("candles_pruned") != today.isoformat():
-                gone = await asyncio.to_thread(db.prune_candles, 130)
+                gone = await asyncio.to_thread(db.prune_candles, CACHE_KEEP_DAYS)
                 db.kv_set("candles_pruned", today.isoformat())
                 if gone:
                     progress(f"오래된 분봉 캐시 {gone:,}줄 정리")

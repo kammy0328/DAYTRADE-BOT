@@ -65,6 +65,7 @@ MENU_KB = {"inline_keyboard": [
 HELP = ("단타봇 원격 조작\n"
         "/menu 버튼 메뉴 (상태·내 주식·장기 모으기·가상매매 성적·알림 설정·업데이트 확인)\n"
         "/update 새 버전 확인 (있으면 '지금 업데이트' 버튼이 옵니다. PC 앞에 없어도 설치됩니다)\n"
+        "/save 5000 장기 모으기 하루 금액을 직접 정하기 (/save auto 는 다시 자동)\n"
         "/status 오늘 손익·보유 종목·상태\n"
         "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
         "/go 자동 매매 시작\n"
@@ -85,6 +86,7 @@ class TelegramControl:
         self.on_hide = None           # async (name, hide) -> str: /hide 종목 · /unhide 종목
         self.on_paper = None          # () -> str: 가상매매 성적 (메뉴)
         self.on_update = None         # async () -> str: /update · 메뉴 '업데이트 확인' (새 버전이면 버튼을 따로 보내고 '' 를 돌려줌)
+        self.on_save = None           # async (arg) -> str: /save 5000 · /save auto (장기 모으기 하루 금액, 확인 버튼을 따로 보내면 '')
         self.base = api_base or f"https://api.telegram.org/bot{token}"
         self._sf = session_factory or (lambda: aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)))
         self._session: aiohttp.ClientSession | None = None
@@ -318,6 +320,16 @@ class TelegramControl:
             out = await self.on_hide(arg, cmd0 == "/hide")
             await self.reply(out)
             return out
+        if cmd0 in ("/save", "/모으기") and self.on_save is not None:
+            arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            try:
+                out = await self.on_save(arg)
+            except Exception as e:  # noqa: BLE001
+                log.warning("텔레그램 모으기 금액 요청 실패 %r", e)
+                out = f"요청을 처리하지 못했습니다: {e!r}"[:200]
+            if out:
+                await self.reply(out)
+            return out or "(모으기 금액 제안)"
         if self.on_sell is not None and (cmd0 in ("/sell", "/매도") or (not cmd0 and is_sell_text(text))):
             try:
                 out = await self.on_sell(text.split(None, 1)[1] if cmd0 and len(text.split(None, 1)) > 1 else
@@ -398,7 +410,8 @@ class TelegramControl:
             v = sv.view()
             if not v.get("on"):
                 return "장기 모으기는 꺼져 있습니다."
-            lines = [f"장기 모으기 · 매 거래일 {fmt_money(m, v['amount'])}" + (" (자동)" if v.get("auto") else ""),
+            lines = [f"장기 모으기 · 매 거래일 {fmt_money(m, v['amount'])}"
+                     + (" (직접 정함)" if v.get("manual") else " (자동)" if v.get("auto") else ""),
                      f"모은 자산 {v['shares']}주 · 평가 {fmt_money(m, v['value'])} · 넣은 돈 {fmt_money(m, v['invested'])}"
                      + (f" ({fmt_money(m, v['gain'], signed=True)})" if v["shares"] else ""),
                      f"아직 안 쓴 돈 {fmt_money(m, v['carry'])}"]
@@ -409,6 +422,8 @@ class TelegramControl:
             mp = v.get("month")
             if mp and mp.get("text"):
                 lines.append(mp["text"])
+            if self.on_save is not None:
+                lines.append("하루 금액 바꾸기: /save 5000 (자동으로: /save auto)")
             return "\n".join(lines)
         return "장기 모으기를 쓸 수 없는 실행입니다."
 

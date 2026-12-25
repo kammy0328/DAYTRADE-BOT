@@ -3200,14 +3200,23 @@ class Engine:
                     if err:
                         return {"ok": False, "msg": err}
         res = sv.configure(on=arg.get("on"), symbol=sym, amount=arg.get("amount"), name=name, basket=basket,
-                           auto=arg.get("auto"))
+                           auto=arg.get("auto"), manual=bool(arg.get("manual")) or None)
         if res.get("ok"):
             if arg.get("plan"):
                 sv.st["plan_from"] = str(arg["plan"])[:80]
                 sv.save()
+            if arg.get("auto") is True:                 # '자동'으로 되돌리면 지금 바로 자동 금액으로 맞춘다 (main 이 연결)
+                cb = getattr(self, "saver_auto_cb", None)
+                if cb is not None:
+                    try:
+                        cb()
+                    except Exception:  # noqa: BLE001
+                        log.debug("모으기 자동 금액 계산 실패", exc_info=True)
+            self.__dict__["_sv_month_at"] = 0.0         # 이번 달 계획·다음 매수 예상을 바로 다시 계산
             v = sv.view()
             mix = " · ".join(f"{i['name']} {i['weight'] * 100:.0f}%" for i in v["basket"] if i["weight"] > 0)
-            self.log("info", f"모으기 설정: {'켜짐' if v['on'] else '꺼짐'} · {mix} · 하루 {fmt_money(self.market, v['amount'])}", "save")
+            how = " (직접 정함)" if v.get("manual") else " (자동)" if v.get("auto") else ""
+            self.log("info", f"모으기 설정: {'켜짐' if v['on'] else '꺼짐'} · {mix} · 하루 {fmt_money(self.market, v['amount'])}{how}", "save")
             res["save"] = v
         return res
 

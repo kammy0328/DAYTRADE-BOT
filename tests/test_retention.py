@@ -27,3 +27,25 @@ def test_journal_prunes_only_old_files_of_same_market_and_mode(tmp_path):
     left = sorted(f.name for f in tmp_path.iterdir())
     assert "kr_live_2026-01-01.jsonl" not in left
     assert {"kr_live_2026-11-30.jsonl", "us_live_2026-01-01.jsonl", "kr_paper_2026-01-01.jsonl", "kr_live_2026-12-09.jsonl"} <= set(left)
+
+
+def test_cache_keep_days_covers_the_replay_window_even_around_long_holidays():
+    """12-25: 분봉 캐시 보관을 130일 → 105일로 줄였다. 자동 판단이 쓰는 60거래일(+여유)이 연휴 철에도 그 안에 들어와야 한다."""
+    from datetime import date, timedelta
+    from backtest.auto_tune import KEEP_DAYS, LOOKBACK
+    from backtest.toss_dataset import CACHE_KEEP_DAYS
+    from core import krx_days as K
+    need = max(KEEP_DAYS, LOOKBACK + 2) + 1                       # 오늘 포함
+    worst, d = 0, date(2027, 1, 4)
+    while d <= date(2027, 12, 30):
+        if K.is_trading_day(d):
+            n, x = 0, d
+            while True:
+                if K.is_trading_day(x):
+                    n += 1
+                    if n == need:
+                        break
+                x -= timedelta(days=1)
+            worst = max(worst, (d - x).days)
+        d += timedelta(days=1)
+    assert worst == 97 and worst + 5 <= CACHE_KEEP_DAYS < 130      # 주말·임시공휴일 여유 5일은 남긴다

@@ -550,6 +550,7 @@ class Runner:
         self._engines_up = False
         asyncio.create_task(self._post_update_check())
         self.ui.on_telegram = self.handle_telegram
+        self.ui.on_pc = self.handle_pc
         self.ui.on_allowed_ip = self.handle_allowed_ip
         self.ui.on_intel = self.handle_intel
         self.ui.on_market_mode = self.set_market_mode
@@ -578,6 +579,7 @@ class Runner:
         self._alloc_wake = asyncio.Event()
         upd_task = asyncio.create_task(self._update_loop())
         self._clean_task = asyncio.create_task(self._cleanup_loop())
+        self._backup_task = asyncio.create_task(self._backup_loop())
         # 코인 (김프 감시 + 페이퍼): 공개 시세만 쓰므로 모드와 상관없이 항상 돈다
         from coin.kimp import KimpMonitor
 
@@ -1070,12 +1072,78 @@ class Runner:
         tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
         tg.on_sell, tg.on_hide, tg.on_paper = self._tg_sell, self._tg_hide, self._paper_text
         tg.on_update = self._tg_update_cmd
+        tg.on_save = self._tg_save
         return tg
+
+    @staticmethod
+    def _parse_won(text: str) -> int | None:
+        """'5000' · '5,000원' · '1만' · '5천' · '1.5만' → 원. 못 읽으면 None."""
+        t = (text or "").strip().replace(",", "").replace(" ", "").replace("원", "")
+        mul = 1
+        if t.endswith("만"):
+            t, mul = t[:-1], 10_000
+        elif t.endswith("천"):
+            t, mul = t[:-1], 1_000
+        try:
+            v = float(t) * mul
+        except ValueError:
+            return None
+        return int(round(v)) if v == v and abs(v) < 1e12 else None
+
+    async def _tg_save(self, arg: str) -> str:
+        """/save 5000 · /save auto: 장기 모으기 하루 금액. 버튼을 한 번 더 눌러야 바뀐다."""
+        from core.market import fmt_money
+        from execution.saver import MAX_AMOUNT, MIN_AMOUNT
+        kr = (getattr(self, "engines", {}) or {}).get("KR")
+        sv = getattr(kr, "saver", None) if kr is not None else None
+        tg = getattr(self, "_tg", None)
+        if sv is None or tg is None:
+            return "장기 모으기를 쓸 수 없는 실행입니다."
+        v = sv.view()
+        now = f"지금 하루 {fmt_money('KR', v['amount'])}" + (" (직접 정함)" if v.get("manual") else " (자동)" if v.get("auto") else "")
+        a = (arg or "").strip()
+        if not a:
+            return f"{now}\n바꾸려면 '/save 5000' 처럼 금액을, 프로그램에 맡기려면 '/save auto' 를 보내 주세요 ({MIN_AMOUNT:,}원 ~ {MAX_AMOUNT:,}원)."
+        auto = a.lower() in ("auto", "자동")
+        amt = None if auto else self._parse_won(a)
+        if not auto and amt is not None:
+            amt = int(round(amt / 1000.0)) * 1000
+        if not auto and (amt is None or not MIN_AMOUNT <= amt <= MAX_AMOUNT):
+            return f"금액을 읽지 못했습니다. '/save 5000' 처럼 {MIN_AMOUNT:,}원 ~ {MAX_AMOUNT:,}원 사이로 보내 주세요."
+        if (auto and v.get("auto") and not v.get("manual")) or (not auto and v.get("manual") and int(v["amount"]) == amt):
+            return f"이미 그렇게 돼 있습니다. {now}"
+
+        async def accept() -> str:
+            r = await kr.command("save_config", {"auto": True} if auto else {"amount": amt, "manual": True})
+            if not r.get("ok"):
+                return f"바꾸지 못했습니다: {r.get('msg', '')}"
+            plan = ""
+            try:                                          # 바뀐 금액으로 이번 달 계획·다음 매수 예상을 바로 다시 계산해 같이 알려 준다
+                await kr._saver_cash_check()
+                plan = ((sv.view().get("month") or {}).get("text")) or ""
+            except Exception:  # noqa: BLE001
+                plan = ""
+            v2 = sv.view()
+            head = (f"하루 금액을 다시 프로그램이 정합니다 (지금 {fmt_money('KR', v2['amount'])})" if auto
+                    else f"하루 {fmt_money('KR', v2['amount'])}으로 정했습니다")
+            return head + (f"\n{plan}" if plan else "")
+
+        async def decline() -> str:
+            return f"바꾸지 않았습니다. {now}"
+        if getattr(tg, "resolver", None) is None:
+            tg.resolver = self._tg_resolve
+        what = "프로그램이 정하게(자동)" if auto else f"{fmt_money('KR', amt)}으로"
+        ok = await tg.propose(f"🌱 장기 모으기 하루 금액을 {what} 바꿀까요?\n{now}"
+                              + ("" if auto else "\n직접 정하면 프로그램이 금액을 자동으로 되돌리지 않습니다 (종목은 그대로 지수·금 세 종목)."),
+                              accept, decline, "취소", ttl_s=3600, accept_label="바꾸기")
+        return "" if ok else "확인 버튼을 보내지 못했습니다. 잠시 뒤 다시 보내 주세요."
 
     def _tg_resolve(self, key: str):
         """다시 켠 뒤 눌린 텔레그램 버튼: 같은 제안이 아직 남아 있으면 그 제안의 수락·거절."""
         if key == "upd":                                 # 새 버전 안내의 '지금 업데이트' (누르는 순간의 최신 버전을 설치)
             return self._tg_update_accept, self._tg_update_later, "나중에", "지금 업데이트"
+        if key == "autostart":                           # Windows 를 켤 때 자동 실행 (한 번 물어봄)
+            return self._tg_autostart_on, self._tg_autostart_later, "나중에", "켜기"
         if key[:2] in ("my", "mu", "ms") and len(key) > 16:
             return self._my_resolve(key)
         it = next((i for i in getattr(getattr(self, "alloc", None), "items", []) or []
@@ -1149,6 +1217,7 @@ class Runner:
         pl = getattr(self, "penny", None)
         for e in [*eng.values(), *((getattr(pl, "engines", None) or {}).values() if pl is not None else [])]:
             e.auto_all_cb = self.auto_all
+            e.saver_auto_cb = lambda: self._saver_auto_amount(user=True)
         if not _env("AUTO_CAPITAL_ALL", False, bool) and not force and eng:
             r = self.auto_all()                     # 이 버전에서 한 번: 모두 자동으로 (사용자 요청)
             if r.get("ok"):
@@ -1156,8 +1225,10 @@ class Runner:
                 logging.getLogger("main").info("운용 금액을 모두 자동으로 맞췄습니다 (단타·동전주·코인·장기 모으기)")
             return
         sv = getattr(eng.get("KR"), "saver", None)
-        if sv is not None and not sv.st.get("auto"):
-            sv.st["auto"] = True                    # 12-09: '직접 정하기'를 없애 장기 모으기는 늘 자동 (예전 제안 수락이 자동을 꺼 둔 경우 포함)
+        if sv is not None and not sv.st.get("auto") and not sv.st.get("manual"):
+            # 12-09: 장기 모으기는 기본이 자동 (예전 제안 수락이 자동을 꺼 둔 경우 포함).
+            # 12-25: 사용자가 하루 금액을 직접 정했으면(manual) 그대로 둔다
+            sv.st["auto"] = True
             sv.save()
         if sv is not None and not _env("SAVER_AUTO_ON", False, bool):
             # 12-09: '직접 정하기'를 없애고 완전 자동으로. 12:23 에 잘못 뜬 '장기 모으기 끄기' 제안 때문에 꺼 둔 것을 한 번 다시 켬
@@ -1168,10 +1239,15 @@ class Runner:
                 logging.getLogger("main").info("장기 모으기를 자동 계획으로 다시 켰습니다 (지수·금 세 종목 똑같이)")
             sv.save()
             set_env_value(_ENV, "SAVER_AUTO_ON", "1")
+        self._saver_auto_amount()
+
+    def _saver_auto_amount(self, user: bool = False) -> None:
+        """장기 모으기 하루 금액 자동 계산. user=True: 사용자가 방금 '자동'으로 되돌렸을 때 (오늘 몫을 넣었어도, 차이가 작아도 바로 맞춤)."""
+        sv = getattr((getattr(self, "engines", {}) or {}).get("KR"), "saver", None)
         total = (getattr(getattr(self, "assets", None), "now_view", None) or {}).get("total")
         if sv is None or not sv.st.get("auto") or not total:
             return
-        from execution.saver import AUTO_TARGET, auto_change
+        from execution.saver import AUTO_TARGET, auto_amount, auto_change
         target = AUTO_TARGET
         adv = getattr(self, "advisor", None)
         last = (getattr(adv, "st", {}) or {}).get("last") or {}
@@ -1186,10 +1262,11 @@ class Runner:
         v = sv.view()
         old = int(sv.st["amount"])
         import datetime as _dt
-        if sv.st.get("funded_day") == _dt.date.today().isoformat():      # 오늘 몫을 넣었으면 내일까지 그대로 (12-11)
+        if not user and sv.st.get("funded_day") == _dt.date.today().isoformat():      # 오늘 몫을 넣었으면 내일까지 그대로 (12-11)
             return
-        amt = auto_change(old, total, target, v["value"] + v["carry"])
-        if amt is not None:
+        have = v["value"] + v["carry"]
+        amt = auto_amount(total, target, have) if user else auto_change(old, total, target, have)
+        if amt is not None and amt != old:
             sv.st["amount"] = amt
             sv.save()
             logging.getLogger("main").info("장기 모으기 하루 금액 자동: %s원 (목표 총자산 %s원의 %.0f%%)", f"{amt:,}",
@@ -1979,24 +2056,235 @@ class Runner:
         lg.info("업데이트 시작 점검 통과 (v%s)%s", to, f" · 오래된 설치 파일 {n}개 정리" if n else "")
         # 12-25: 텔레그램으로 설치했으면 PC 앞에 없으니 끝났는지 알 수 없다 → 다시 켜지고 점검을 통과하면 한 번 알림
         # (앱 화면에서 직접 누른 업데이트는 눈앞에서 다시 켜지므로 보내지 않는다)
-        if self._flag_take("tg.flag", 7 * 86400):
+        auto = self._flag_take("auto.flag", 7 * 86400)
+        if self._flag_take("tg.flag", 7 * 86400) or auto:
+            li = u.latest if isinstance(getattr(u, "latest", None), dict) else {}
+            notes = " ".join(str(li.get("notes") or "").split())[:300] if str(li.get("version") or "") == to else ""
             try:
-                await self._tg_send("UPDATE", [f"v{to} 로 업데이트했습니다 (이전 v{pend.get('from') or '?'})\n"
-                                               "다시 켜져서 시작 점검을 통과했습니다. 매매 기록과 보유는 그대로 이어집니다."])
+                await self._tg_send("UPDATE", [f"v{to} 로 {'자동 ' if auto else ''}업데이트했습니다 (이전 v{pend.get('from') or '?'})\n"
+                                               "다시 켜져서 시작 점검을 통과했습니다. 매매 기록과 보유는 그대로 이어집니다."
+                                               + (f"\n바뀐 점: {notes}" if notes else "")])
             except Exception:  # noqa: BLE001
                 lg.debug("업데이트 결과 알림 실패", exc_info=True)
 
     async def _cleanup_loop(self) -> None:
-        """찌꺼기 파일 정리 (core/cleanup.py): 켜진 뒤 3분, 그 뒤 하루 한 번. 업데이트 진행 중엔 건너뜀."""
+        """찌꺼기 파일 정리 (core/cleanup.py): 켜진 뒤 3분, 그 뒤 하루 한 번. 업데이트 진행 중엔 건너뜀.
+        12-25: 하루를 통째로 자던 것을 한 시간마다 깨어 '마지막 정리 뒤 23시간이 지났나'를 보게 바꿨다 (PC 에서 둘째 날 정리가
+        돌았는지 기록으로 알 수 없었다. 정리가 실패하면 이제 경고로 남긴다)."""
         await asyncio.sleep(180)
+        last = 0.0
+        while True:
+            if time.time() - last >= 23 * 3600:
+                last = time.time()
+                try:
+                    u = self.updater
+                    st = await asyncio.to_thread(__import__("core.cleanup", fromlist=["run"]).run, u.build,
+                                                 str((u.latest or {}).get("version") or ""))
+                    logging.getLogger("main").debug("찌꺼기 정리: %s", st)
+                except Exception:  # noqa: BLE001 — 정리 실패는 매매와 무관
+                    logging.getLogger("main").warning("찌꺼기 정리 실패", exc_info=True)
+            await asyncio.sleep(3600)
+
+    # ------------------------------------------------------------------ 매일 백업 · PC 운영 설정 (12-25)
+    async def _backup_loop(self) -> None:
+        """매매 기록·설정 백업 (core/backup.py): 하루 한 번 국내 장이 끝난 뒤. 기록 DB 안의 오래된 스캐너 분봉 캐시도 같이 정리."""
+        from core import backup
+        lg = logging.getLogger("main")
+        await asyncio.sleep(240)
+        try:
+            from core import autostart
+            if await asyncio.to_thread(autostart.heal):
+                lg.info("Windows 자동 실행 항목을 지금 설치 위치에 맞게 고쳤습니다")
+            if self.settings.mode in ("paper", "live"):
+                await self._autostart_ask()
+        except Exception:  # noqa: BLE001
+            lg.debug("자동 실행 항목 확인 실패", exc_info=True)
         while True:
             try:
-                u = self.updater
-                await asyncio.to_thread(__import__("core.cleanup", fromlist=["run"]).run, u.build,
-                                        str((u.latest or {}).get("version") or ""))
-            except Exception:  # noqa: BLE001 — 정리 실패는 매매와 무관
-                logging.getLogger("main").debug("찌꺼기 정리 실패", exc_info=True)
-            await asyncio.sleep(24 * 3600)
+                await self._backup_step()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — 백업 실패는 매매와 무관
+                lg.warning("매매 기록 백업 실패", exc_info=True)
+            await asyncio.sleep(1800)
+
+    async def _backup_step(self) -> None:
+        from core import backup
+        lg = logging.getLogger("main")
+        if self.settings.mode not in ("paper", "live"):
+            return
+        if backup.due(DATA_DIR):
+            info = await asyncio.to_thread(backup.run, DATA_DIR, self.updater.build)
+            lg.info("매매 기록 백업: %s (%.0fKB, 기록 DB %d개 · 상태 파일 %d개%s)", info["name"], info["size"] / 1024,
+                    len(info["db"]), len(info["state"]), f" · 못 담은 것 {len(info['skipped'])}개" if info["skipped"] else "")
+        # 기록 DB 안의 오래된 스캐너 분봉 정리: 하루 한 번, 모든 장이 닫혀 있을 때만 (엔진이 기록을 쓰는 시간과 겹치지 않게)
+        day = time.strftime("%Y-%m-%d")
+        if getattr(self, "_upkeep_day", "") != day and self._markets_closed():
+            self._upkeep_day = day
+            gone = await asyncio.to_thread(backup.upkeep, DATA_DIR)
+            if gone:
+                lg.info("기록 DB 의 오래된 스캐너 분봉 %s줄 정리 (45일 지난 것)", f"{gone:,}")
+
+    async def _tg_autostart_on(self) -> str:
+        from core import autostart
+        ok, msg = await asyncio.to_thread(autostart.enable)
+        if ok:
+            logging.getLogger("main").info("Windows 자동 실행 켬 (텔레그램에서 수락, 트레이에서 시작)")
+        return msg + (" (앱 설정 > PC 운영에서 끌 수 있습니다)" if ok else "")
+
+    async def _tg_autostart_later(self) -> str:
+        return "켜지 않았습니다. 앱 설정 > PC 운영에서 언제든 켤 수 있습니다."
+
+    async def _autostart_ask(self) -> bool:
+        """Windows 를 켤 때 자동 실행을 켤지 텔레그램으로 한 번만 묻는다 (시스템 설정이라 알아서 켜지 않는다)."""
+        from config.settings import _env
+        from core import autostart
+        tg = getattr(self, "_tg", None)
+        if tg is None or not tg.enabled or _env("AUTOSTART_ASKED", False, bool):
+            return False
+        st = await asyncio.to_thread(autostart.state)
+        if not st.get("supported"):
+            return False
+        if st.get("on"):                                  # 이미 켜져 있으면 물을 것이 없다
+            set_env_value(ENV_PATH, "AUTOSTART_ASKED", "1")
+            return False
+        if getattr(tg, "resolver", None) is None:
+            tg.resolver = self._tg_resolve
+        ok = bool(await tg.propose(
+            "🖥 Windows 를 켤 때 단타봇을 자동으로 실행할까요?\n"
+            "PC 를 다시 켠 뒤 앱을 켜지 않으면 그동안 가상 매매 기록이 비게 됩니다. 켜 두면 로그인할 때 창 없이 트레이에서 조용히 시작합니다.\n"
+            "앱 설정 > PC 운영에서 언제든 바꿀 수 있습니다.",
+            self._tg_autostart_on, self._tg_autostart_later, "나중에", ttl_s=7 * 86400, key="autostart", accept_label="켜기"))
+        if ok:
+            set_env_value(ENV_PATH, "AUTOSTART_ASKED", "1")
+        return ok
+
+    async def handle_pc(self, body: dict) -> dict:
+        """설정 > PC 운영: 자동 업데이트 · Windows 를 켤 때 자동 실행 · 백업."""
+        from core import autostart, backup
+        act = str((body or {}).get("action", "status"))
+        ok, msg = True, ""
+        lg = logging.getLogger("main")
+        if act == "auto_update":
+            on = bool(body.get("on"))
+            set_env_value(ENV_PATH, "AUTO_UPDATE", "1" if on else "0")
+            msg = ("새 버전이 나오면 실거래 잠금 중이고 장이 닫혀 있고 PC 를 안 쓰는 동안 알아서 설치합니다" if on
+                   else "새 버전은 알림만 하고, 설치는 직접 누를 때만 합니다")
+            lg.info("자동 업데이트 %s", "켬" if on else "끔")
+        elif act == "autostart":
+            on = bool(body.get("on"))
+            ok, msg = await asyncio.to_thread(autostart.enable if on else autostart.disable)
+            if ok:
+                lg.info("Windows 자동 실행 %s", "켬 (트레이에서 시작)" if on else "끔")
+        elif act == "backup":
+            try:
+                info = await asyncio.to_thread(backup.run, DATA_DIR, self.updater.build)
+                msg = f"백업했습니다: {info['name']} ({info['size'] / 1024:.0f}KB)"
+                lg.info("매매 기록 백업(직접): %s", info["name"])
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"백업하지 못했습니다 ({type(e).__name__})"
+                lg.warning("매매 기록 백업 실패", exc_info=True)
+        return {"ok": ok, "msg": msg, "auto_update": self._auto_update_on(), "auto_why": self.__dict__.get("_auto_why", ""),
+                "installable": bool(self.updater.installable), "autostart": autostart.state(), "backup": backup.status(DATA_DIR)}
+
+    # ------------------------------------------------------------------ 자동 업데이트 (12-25 사용자 승인)
+    # 조건을 모두 채울 때만 알아서 설치한다: 실거래 잠금 중 · 모든 장이 닫힘 · 설치 파일을 받아 둠 · PC 를 10분 넘게 안 씀.
+    # 화면만 바뀐 업데이트(다시 켜지 않음)는 매매와 무관하므로 PC 를 안 쓰는 동안이면 장중에도 적용한다.
+    AUTO_IDLE_S = 600
+    AUTO_RETRY_S = 6 * 3600           # 설치가 안 되면 6시간 뒤에 다시
+    AUTO_MAX_TRIES = 3                # 같은 버전을 세 번 시도해도 안 되면 그만둔다 (텔레그램 안내로 넘김)
+    AUTO_NOTICE_WAIT_S = 12 * 3600    # 자동 업데이트가 켜져 있으면 새 버전 텔레그램 안내는 12시간 미룬다 (그 안에 알아서 설치되므로)
+
+    @staticmethod
+    def _auto_update_on() -> bool:
+        from config.settings import _env
+        return bool(_env("AUTO_UPDATE", True, bool))
+
+    def _markets_closed(self) -> bool:
+        """모든 시장이 장 밖인가. 개장 준비(개장 20분 전)부터 종가 단일가까지는 장으로 본다."""
+        from core.clock import Phase
+        eng = list((getattr(self, "engines", {}) or {}).values())
+        if not eng:
+            return False
+        for e in eng:
+            try:
+                if e.schedule.phase(e.clock.now()) not in (Phase.CLOSED, Phase.AFTER):
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
+        return True
+
+    def _auto_update_why_not(self, idle: float | None = None, now: float | None = None) -> str:
+        """지금 알아서 설치하면 안 되는 이유. '' 이면 설치한다."""
+        u = self.updater
+        if not self._auto_update_on():
+            return "자동 업데이트 꺼짐"
+        if not (u.available and u.installable):
+            return "새 버전 없음"
+        if getattr(self, "_upd_installing", False) or getattr(self, "_upd_busy", False):
+            return "설치 중"
+        ver = str((u.latest or {}).get("version") or "")
+        if not u.ui_only:
+            if not live_lock().on:
+                return "실거래 잠금이 풀려 있어 직접 누를 때만 설치"
+            if not self._markets_closed():
+                return "장이 열려 있음"
+            if str(getattr(u, "prefetched", "")) != ver:
+                return "설치 파일을 받는 중"
+        if idle is None:
+            if not getattr(self, "_in_tray", False):
+                return "PC 를 쓰는 중인지 알 수 없음"
+        elif idle < self.AUTO_IDLE_S:
+            return "PC 사용 중"
+        # 시도 기록은 파일에 남긴다: 설치가 안 된 채 다시 켜지면(설치 프로그램이 안 돌았을 때) 켜질 때마다 또 시도하는 일을 막는다
+        told = self._upd_told()
+        if told.get("auto_ver") == ver:
+            if int(told.get("auto_n") or 0) >= self.AUTO_MAX_TRIES:
+                return "자동 설치를 여러 번 했지만 되지 않아 직접 설치를 기다림"
+            if (now or time.time()) - float(told.get("auto_at") or 0.0) < self.AUTO_RETRY_S:
+                return "조금 전에 시도함"
+        return ""
+
+    def _auto_tried_mark(self, ver: str) -> None:
+        d = self._upd_told()
+        n = int(d.get("auto_n") or 0) + 1 if d.get("auto_ver") == ver else 1
+        try:
+            p = self._upd_file("told.json")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({**d, "auto_ver": ver, "auto_at": time.time(), "auto_n": n}), encoding="utf-8")
+        except OSError:
+            pass
+
+    async def _auto_update_step(self) -> bool:
+        from core.idle import idle_seconds
+        idle = idle_seconds()
+        why = self._auto_update_why_not(idle)
+        self._auto_why = why
+        if why:
+            return False
+        u = self.updater
+        ver = str((u.latest or {}).get("version") or "")
+        self._auto_tried_mark(ver)
+        lg = logging.getLogger("main")
+        lg.warning("자동 업데이트: v%s 을 설치합니다 (%s · PC 미사용 %s)", ver,
+                   "화면만 바뀜" if u.ui_only else "실거래 잠금 중 · 장 닫힘", f"{int(idle // 60)}분" if idle is not None else "트레이")
+        ui_only = bool(u.ui_only)
+        if not ui_only:
+            self._flag_write("auto.flag")                 # 다시 켜진 뒤 '자동으로 업데이트했습니다'를 알린다
+            if not getattr(self, "_in_tray", False):
+                self._flag_write("min.flag")              # 창이 열려 있었으면 다시 켜진 뒤 작업 표시줄로 내려 둔다
+        r = await self.handle_update(True)
+        if not r.get("ok") or r.get("pending"):
+            self._flag_take("auto.flag", 0)
+            self._flag_take("min.flag", 0)
+            self._upd_pending = False
+            lg.warning("자동 업데이트를 하지 못했습니다: %s", r.get("msg") or "")
+            return False
+        if ui_only:
+            await self._tg_send("UPDATE", [f"v{ver} 화면 업데이트를 자동으로 적용했습니다 (다시 켜지 않음, 매매는 그대로)"
+                                           + (f"\n바뀐 점: {' '.join(str((u.latest or {}).get('notes') or '').split())[:300]}"
+                                              if (u.latest or {}).get("notes") else "")])
+        return True
 
     async def _update_loop(self) -> None:
         last = 0.0
@@ -2019,6 +2307,12 @@ class Runner:
                 self._upd_pending = False
                 logging.getLogger("main").info("예약한 업데이트를 설치합니다 (보유 없음 또는 장 마감)")
                 await self.handle_update(True, now=True)
+            try:
+                await self._auto_update_step()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("자동 업데이트 확인 실패", exc_info=True)
             await asyncio.sleep(30)
 
     # ------------------------------------------------------------------ 텔레그램으로 업데이트 (12-25)
@@ -2043,9 +2337,33 @@ class Runner:
         try:
             p = self._upd_file("told.json")
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps({"ver": ver, "at": at}), encoding="utf-8")
+            old = self._upd_told()
+            keep = {k: old[k] for k in ("seen_ver", "seen_at", "auto_ver", "auto_at", "auto_n") if k in old}
+            p.write_text(json.dumps({**keep, "ver": ver, "at": at}), encoding="utf-8")
         except OSError:
             pass
+
+    def _upd_first_seen(self, ver: str, now: float) -> float:
+        """이 버전을 처음 본 때 (없으면 지금으로 적어 둔다)."""
+        d = self._upd_told()
+        if d.get("seen_ver") == ver and d.get("seen_at"):
+            return float(d["seen_at"])
+        try:
+            p = self._upd_file("told.json")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({**d, "seen_ver": ver, "seen_at": now}), encoding="utf-8")
+        except OSError:
+            pass
+        return now
+
+    def _auto_will_handle(self, ver: str, now: float) -> bool:
+        """자동 업데이트가 곧 알아서 설치할 것으로 보여 텔레그램 안내를 미뤄도 되나 (처음 본 뒤 12시간까지)."""
+        if not self._auto_update_on() or not live_lock().on:
+            return False
+        told = self._upd_told()
+        if told.get("auto_ver") == ver and int(told.get("auto_n") or 0) >= self.AUTO_MAX_TRIES:
+            return False                                  # 자동 설치가 거듭 안 됐으면 바로 알린다
+        return now - self._upd_first_seen(ver, now) < self.AUTO_NOTICE_WAIT_S
 
     def _update_text(self) -> str:
         u = self.updater
@@ -2077,7 +2395,8 @@ class Runner:
         if not force:
             from datetime import datetime
             from execution.toss_ledger import KST
-            if muted("UPDATE") or getattr(self, "_upd_installing", False) or not self._update_due(ver, time.time(), datetime.now(KST).hour):
+            if muted("UPDATE") or getattr(self, "_upd_installing", False) or self._auto_will_handle(ver, time.time()) \
+                    or not self._update_due(ver, time.time(), datetime.now(KST).hour):
                 return False
         if getattr(tg, "resolver", None) is None:
             tg.resolver = self._tg_resolve
@@ -2131,7 +2450,8 @@ class Runner:
         if not apply:
             if refresh:
                 await u.check()
-            return {**u.status(), "pending": bool(getattr(self, "_upd_pending", False))}
+            return {**u.status(), "pending": bool(getattr(self, "_upd_pending", False)),
+                    "auto": self._auto_update_on(), "auto_why": self.__dict__.get("_auto_why", "")}
         if getattr(self, "_upd_installing", False) or getattr(self, "_upd_busy", False):
             # 12-10: 같은 설치가 1초 사이 두 번 눌려 두 번 시작됐다. 예전 표시는 버전 확인(네트워크)을 기다린 '뒤'에 켜져
             # 두 번째 누름도 통과했다 → 기다리기 전에 바로 표시 (두 번째 설치가 첫 설치를 지우다 멈춰 설치가 깨졌다)
@@ -2183,6 +2503,11 @@ class Runner:
         self._upd_installing = True
         try:
             setup = await u.download()
+            try:                                      # 12-25: 설치 직전의 매매 기록·설정을 따로 남겨 둔다 (작아서 금방 끝남, 실패해도 설치는 계속)
+                from core import backup
+                await asyncio.wait_for(asyncio.to_thread(backup.run, DATA_DIR, u.build), 20)
+            except Exception:  # noqa: BLE001
+                logging.getLogger("main").warning("업데이트 전 백업 실패 (설치는 계속)", exc_info=True)
             u.launch(setup)
         except Exception as e:  # noqa: BLE001
             self._upd_installing = False
@@ -2398,10 +2723,26 @@ class Runner:
         return self._flag_take("tray.flag", self.TRAY_FLAG_S)
 
     def _restore_tray(self) -> None:
-        """트레이에 숨겨 둔 채 업데이트했으면 다시 켜진 뒤에도 트레이로 (창이 앞으로 나와 하던 작업을 가리지 않게)."""
-        if self._tray_flag_take() and self._tray_ok():
+        """트레이에 숨겨 둔 채 업데이트했으면 다시 켜진 뒤에도 트레이로 (창이 앞으로 나와 하던 작업을 가리지 않게).
+        Windows 자동 실행(--tray)으로 켜졌을 때도 트레이에서 시작한다.
+        창이 열려 있던 채 자동 업데이트됐으면 작업 표시줄로 내려 둔다 (자리를 비운 사이 다른 창 앞으로 나오지 않게)."""
+        flagged = self._tray_flag_take()
+        to_min = self._flag_take("min.flag", self.TRAY_FLAG_S)
+        if (flagged or getattr(getattr(self, "args", None), "tray", False)) and self._tray_ok():
             self._tray_told = True                        # '숨겨진 아이콘에서 실행 중' 안내 풍선은 다시 띄우지 않음
             threading.Timer(1.5, self.to_tray).start()
+        elif to_min:
+            threading.Timer(1.5, self._minimize_quiet).start()
+
+    def _minimize_quiet(self) -> None:
+        api = getattr(self, "_winapi", None)
+        try:
+            if api is not None:
+                api.minimize()
+            elif getattr(self, "_win", None) is not None:
+                self._win.minimize()
+        except Exception:  # noqa: BLE001
+            logging.getLogger("main").debug("창 최소화 실패", exc_info=True)
 
     def _close_for_update(self) -> None:
         self._tray_flag_write()
@@ -2960,7 +3301,8 @@ class Runner:
                     break
                 _t.sleep(1)
             else:
-                notify_already_running()
+                if not getattr(self.args, "tray", False):   # 자동 실행(--tray)으로 겹쳐 켜진 것이면 창을 띄우지 않고 조용히 끝낸다
+                    notify_already_running()
                 return
         t = threading.Thread(target=self._thread, name="engine", daemon=True)
         t.start()
@@ -3069,6 +3411,7 @@ def main() -> None:
     ap.add_argument("--headless", action="store_true", help="UI 창 없이 실행")
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--speed", type=float, default=None, help="데모 시계 배속 (기본 6)")
+    ap.add_argument("--tray", action="store_true", help="창을 숨기고 트레이에서 시작 (Windows 자동 실행용)")
     try:
         Runner(ap.parse_args()).run()
     except BaseException as e:

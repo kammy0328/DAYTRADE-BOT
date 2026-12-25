@@ -101,3 +101,30 @@ def test_saver_amount_uses_the_same_total_as_the_allocation(monkeypatch):
     assert auto_change(2_000, 1_000_000, 0.09, 0) is None
     assert auto_change(1_000, 1_000_000, 0.12, 0) == 2_000         # 2,000원 → 바꿈
     assert auto_change(17_000, 7_000_000, 0.15, 0) is None and auto_change(17_000, 9_000_000, 0.15, 0) == 22_000
+
+
+def test_manual_amount_is_not_overridden_and_user_auto_applies_at_once(monkeypatch):
+    """12-25: 직접 정한 하루 금액은 프로그램이 되돌리지 않는다. 사용자가 '자동'을 누르면 오늘 몫을 넣었어도 바로 계산한다."""
+    import datetime as dt
+    from execution.saver import Saver
+    r = object.__new__(M.Runner)
+    kr = _eng()
+    kr.saver = Saver(KV())
+    kr.saver.configure(on=True, amount=5_000, manual=True)
+    r.engines = {"KR": kr}
+    r.penny = None
+    monkeypatch.setattr(M, "set_env_value", lambda *a, **k: None)
+    monkeypatch.setattr("config.settings._env", lambda k, d=None, t=str: True)
+    r.assets = SimpleNamespace(now_view={"total": 7_160_000})
+    r.advisor = SimpleNamespace(st={"last": {"targets": [{"bucket": "장기 모으기", "pct": 20}]}})
+    for _ in range(3):
+        r._auto_capital(force=True)
+    assert kr.saver.st["amount"] == 5_000 and kr.saver.st["manual"] and not kr.saver.st["auto"]
+    assert callable(kr.saver_auto_cb)
+    kr.saver.configure(auto=True)                                     # 사용자가 '자동'으로 되돌림
+    kr.saver.st["funded_day"] = dt.date.today().isoformat()            # 오늘 몫은 이미 넣었어도
+    kr.saver_auto_cb()
+    assert kr.saver.st["amount"] == 24_000 and not kr.saver.st["manual"]
+    kr.saver.st["amount"] = 23_000                                     # 평소 계산은 오늘 몫을 넣은 날엔 건드리지 않는다
+    r._auto_capital(force=True)
+    assert kr.saver.st["amount"] == 23_000

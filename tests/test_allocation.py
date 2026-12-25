@@ -281,3 +281,11 @@ def test_no_turn_off_suggestion_when_capital_auto(tmp_path):
     kr2 = Eng("KR", "live", 2_000_000, 5_949_777, saver=Saver(on=True, amount=12_000, basket=THREE))
     kr2.saver.st["auto"] = True                                  # 하루 금액 자동이면 계획 제안도 없음
     assert not any(i["key"] == "hold_plan" for i in Allocator(tmp_path).check({"KR": kr2}))
+
+
+def test_no_plan_suggestion_when_amount_is_set_by_hand(tmp_path):
+    """12-25: 하루 금액을 사용자가 직접 정했으면(manual) 프로그램이 금액·끄기를 다시 제안하지 않는다."""
+    kr = Eng("KR", "live", 2_000_000, 5_949_777, saver=Saver())
+    assert any(i["key"] == "hold_plan" for i in Allocator(tmp_path / "a").check({"KR": kr}))      # 대조: 표시가 없으면 제안이 나온다
+    kr.saver.st["manual"] = True
+    assert not any(i["key"] == "hold_plan" for i in Allocator(tmp_path / "b").check({"KR": kr}))

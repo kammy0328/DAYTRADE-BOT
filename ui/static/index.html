@@ -293,10 +293,17 @@
       </div>
       <div class="hp-now" id="hpNow"></div>
       <p class="muted hold-desc">무엇을 얼마나 살지 프로그램이 정합니다. 매 거래일 10시 이후 종목마다 1주가 될 만큼 모이면 사서 그대로 둡니다 (팔지 않음, 단타 손익과 따로).</p>
+      <div class="sv-amt" id="svAmt">
+        <span class="sv-amt-l">하루 금액</span>
+        <span class="seg-mini" id="svAmtSeg" role="group" aria-label="하루 금액 정하는 방식"><button type="button" data-a="auto">자동</button><button type="button" data-a="manual">직접</button></span>
+        <span class="sv-amt-in" id="svAmtBox" hidden><input type="number" id="svAmtIn" min="1000" max="1000000" step="1000" inputmode="numeric" aria-label="하루 금액 (원)"><span class="muted">원</span>
+          <button type="button" class="btn sm" id="svAmtGo">적용</button></span>
+      </div>
+      <p class="muted set-hint" id="svAmtHint" hidden></p>
       <p class="muted set-hint" id="svHint"></p>
       <p class="muted set-hint" id="svMonth" hidden></p>
       <div class="sv-btns"><button type="button" class="btn wide" id="svBtn">멈추기</button></div>
-      <p class="muted sv-ref">종목은 지수·금 세 종목(KODEX 200 · TIGER 미국S&amp;P500 · ACE KRX금현물)을 똑같이, 하루 금액은 자산 배분 판단의 장기 목표 비중을 약 3개월에 나눠 채우도록 프로그램이 정합니다. 산 만큼 단타 주문가능금액이 줄어들고, 모은 주식은 팔지 않습니다 (팔 때는 토스 앱에서 직접).</p>
+      <p class="muted sv-ref">종목은 지수·금 세 종목(KODEX 200 · TIGER 미국S&amp;P500 · ACE KRX금현물)을 똑같이, 하루 금액은 자산 배분 판단의 장기 목표 비중을 약 3개월에 나눠 채우도록 프로그램이 정합니다 (위에서 직접 정할 수도 있습니다). 산 만큼 단타 주문가능금액이 줄어들고, 모은 주식은 팔지 않습니다 (팔 때는 토스 앱에서 직접).</p>
     </section>
   </div>
   <div class="trend-row" id="trendRow">
@@ -643,6 +650,16 @@
       <label class="set-row"><span>허용 IP</span><input id="ipVal" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="예: 123.45.67.89"></label>
       <p class="muted set-hint" id="ipHint"></p>
       <div class="sv-btns"><button type="button" class="btn arm wide" id="ipSave">저장</button></div>
+    </section>
+    <section class="set-sec" id="pcSec">
+      <h4>PC 운영</h4>
+      <label class="set-row tg-switch"><span>자동 업데이트</span><input type="checkbox" id="pcAuto"></label>
+      <p class="muted set-hint" id="pcAutoHint">새 버전이 나오면 실거래 잠금 중이고, 장이 닫혀 있고, PC 를 10분 넘게 안 쓰는 동안에만 알아서 설치합니다. 끄면 알림만 하고 직접 누를 때 설치합니다.</p>
+      <label class="set-row tg-switch"><span>PC 켤 때 자동 실행</span><input type="checkbox" id="pcStart"></label>
+      <p class="muted set-hint" id="pcStartHint">로그인하면 창 없이 트레이(숨겨진 아이콘)에서 시작합니다. PC 를 다시 켠 뒤 앱을 켜지 않아 기록이 비는 일을 막습니다.</p>
+      <div class="set-row tg-switch"><span>매매 기록 백업</span><button type="button" class="btn ghost" id="pcBackup">지금 백업</button></div>
+      <p class="muted set-hint" id="pcBackupHint">하루 한 번 장이 끝난 뒤와 업데이트 직전에 거래·주문·설정·검증 결과를 묶어 둡니다 (최근 20개 보관, 키 파일은 넣지 않음).</p>
+      <p class="muted set-hint" id="pcMsg" role="status"></p>
     </section>
     <section class="set-sec" id="mmSec">
       <h4>시장별 모드</h4>

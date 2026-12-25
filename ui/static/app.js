@@ -1660,6 +1660,13 @@
     if (!u) return;
     UPD = u;
     if (updStarted) return;                         // 설치 중엔 버튼 글자를 되돌리지 않음
+    // 12-25: 화면만 바뀐 업데이트가 자동이나 텔레그램으로 적용되면 열려 있던 화면은 옛 파일 그대로였다 → 버전이 바뀌면 새로 불러옴
+    if (S.updLoaded == null) S.updLoaded = u.current;
+    else if (u.current && u.current !== S.updLoaded) {
+      S.updLoaded = u.current;
+      document.body.classList.add("leaving"); setTimeout(() => location.reload(), 260);
+      return;
+    }
     renderFix(u);
     const b = $("#btnUpdate");
     b.textContent = u.available ? `업데이트 v${u.latest}` : `v${u.current}`;
@@ -1685,7 +1692,10 @@
   }
   // 이번 업데이트가 어떻게 설치되는지 한 줄 (화면만 → 다시 켜지 않음 / 설치 파일 미리 받아 둠)
   function updHow(u) {
-    if (u.ui_only) return " · 화면만 바뀜: 다시 켜지 않고 바로 적용 (매매는 그대로)";
+    // 12-25 자동 업데이트: 켜져 있으면 왜 아직 설치하지 않았는지 (PC 사용 중 · 장이 열려 있음 등) 같이 보여 준다
+    const auto = u.auto && u.auto_why && !/없음|꺼짐|설치 중/.test(u.auto_why) ? ` · 자동 설치 대기: ${u.auto_why}` : "";
+    if (u.ui_only) return " · 화면만 바뀜: 다시 켜지 않고 바로 적용 (매매는 그대로)" + auto;
+    if (auto) return auto;
     if (u.prefetched) return " · 설치 파일을 미리 받아 둬서 바로 설치됩니다";
     return "";
   }
@@ -1835,7 +1845,7 @@
     const safe = (f) => { try { const r = f(); if (r && r.catch) r.catch((e) => jsErr(e, "settings")); } catch (e) { jsErr(e, "settings"); } };
     safe(() => { if (!tstRunning) { $("#tstSteps").innerHTML = ""; $("#tstMsg").textContent = ""; $("#tstMsg").className = "tst-msg"; } });
     [tstDisarm, tstRefresh, rstDisarm, () => { $("#rstMsg").textContent = ""; }, lkRefresh, () => tgSay(""), tgRefresh, () => aiSay(""),
-      aiRefresh, upRefresh, mmRefresh, pvRefresh, ipLoad].forEach(safe);
+      aiRefresh, upRefresh, mmRefresh, pvRefresh, ipLoad, () => pcSay(""), pcRefresh].forEach(safe);
     if (!$("#setDialog").open) $("#setDialog").showModal();
   });
   $("#tstSym").addEventListener("input", () => { tstDisarm(); tstRefresh(); });
@@ -1903,6 +1913,32 @@
   $("#lkGo").addEventListener("click", () => lkPost({ on: false, confirm: $("#lkWord").value.trim() }));
   $("#lkNo").addEventListener("click", () => lkAsk(false));
   $("#lkChip").addEventListener("click", () => { $("#btnSettings").click(); $("#setDialog").scrollTop = 0; });
+
+  // ------------------------------------------------------------ 설정 → PC 운영 (자동 업데이트 · 자동 실행 · 백업) 12-25
+  const pcPost = (body) => fetch(`/api/pc?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json()).catch(() => ({ ok: false, msg: "연결 오류" }));
+  function pcSay(msg, bad) { $("#pcMsg").textContent = msg || ""; $("#pcMsg").className = "muted set-hint" + (bad ? " warn" : msg ? " good" : ""); }
+  function pcApply(r) {
+    if (!r || r.auto_update === undefined) return;
+    $("#pcAuto").checked = !!r.auto_update;
+    $("#pcAuto").disabled = r.installable === false;
+    const as = r.autostart || {};
+    $("#pcStart").checked = !!as.on; $("#pcStart").disabled = !as.supported;
+    $("#pcStartHint").textContent = !as.supported ? "설치판(Windows)에서만 쓸 수 있습니다."
+      : as.on && !as.tray ? "켜져 있습니다 (설치할 때 고른 방식: 로그인하면 창이 열립니다). 껐다 켜면 창 없이 트레이에서 시작합니다."
+        : "로그인하면 창 없이 트레이(숨겨진 아이콘)에서 시작합니다. PC 를 다시 켠 뒤 앱을 켜지 않아 기록이 비는 일을 막습니다.";
+    const bk = r.backup || {}, kb = (x) => (x >= 1048576 ? (x / 1048576).toFixed(1) + "MB" : Math.max(1, Math.round(x / 1024)) + "KB");
+    $("#pcBackupHint").textContent = "하루 한 번 장이 끝난 뒤와 업데이트 직전에 거래·주문·설정·검증 결과를 묶어 둡니다 (최근 " + (bk.keep || 20) + "개 보관, 키 파일은 넣지 않음). "
+      + (bk.last ? `마지막 백업 ${bk.last.at} · ${kb(bk.last.size)} · 모두 ${bk.n}개` : "아직 백업이 없습니다.");
+  }
+  async function pcRefresh() { pcApply(await fetch(`/api/pc?t=${T}`).then((x) => x.json()).catch(() => null)); }
+  $("#pcAuto").addEventListener("change", async (ev) => { const r = await pcPost({ action: "auto_update", on: ev.target.checked }); pcApply(r); pcSay(r.msg, !r.ok); });
+  $("#pcStart").addEventListener("change", async (ev) => { const r = await pcPost({ action: "autostart", on: ev.target.checked }); pcApply(r); pcSay(r.msg, !r.ok); if (!r.ok) pcRefresh(); });
+  $("#pcBackup").addEventListener("click", async () => {
+    const b = $("#pcBackup"); b.disabled = true; pcSay("백업하는 중…");
+    const r = await pcPost({ action: "backup" });
+    b.disabled = false; pcApply(r); pcSay(r.msg, !r.ok);
+  });
 
   // ------------------------------------------------------------ 설정 → 텔레그램 알림
   const tgPost = (body) => fetch(`/api/telegram?t=${T}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -2151,7 +2187,47 @@
       $("#svMonth").className = "muted set-hint" + (mp.deposit > 0 ? " warn" : "");
     }
     if (!svArm) { $("#svBtn").textContent = v.on ? "멈추기" : "다시 시작"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
+    svAmtRender(v);
   }
+  // 하루 금액: 자동 / 직접 (12-25: 자동 금액이 작으면 몇 달 동안 살 차례가 없어 직접 정할 수 있게 되살림)
+  let svAmtEdit = false, svAmtArm = null;
+  function svAmtRender(v) {
+    const manual = !!v.manual, edit = manual || svAmtEdit;
+    $("#svAmtSeg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", (b.dataset.a === "manual") === edit));
+    $("#svAmtBox").hidden = !edit;
+    const inp = $("#svAmtIn");
+    if (edit && document.activeElement !== inp && !svAmtArm && (!inp.value || !svAmtEdit)) inp.value = Math.round(v.amount || 0);
+    if (!svAmtArm) $("#svAmtGo").textContent = "적용";
+    const h = $("#svAmtHint");
+    if (!h.dataset.keep) { h.hidden = !edit || manual; h.textContent = "금액을 넣고 적용을 누르면 그 금액으로 고정됩니다 (1,000원 ~ 1,000,000원, 천 원 단위). 자동을 누르면 프로그램이 다시 정합니다."; h.className = "muted set-hint"; }
+  }
+  function svAmtSay(msg, bad) { const h = $("#svAmtHint"); h.dataset.keep = "1"; h.hidden = !msg; h.textContent = msg || ""; h.className = "muted set-hint" + (bad ? " warn" : " good"); setTimeout(() => { delete h.dataset.keep; svRefresh(); }, 6000); }
+  $("#svAmtSeg").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button"), v = svState();
+    if (!b || !v) return;
+    clearTimeout(svAmtArm); svAmtArm = null; $("#svAmtGo").classList.remove("armed");
+    if (b.dataset.a === "manual") { svAmtEdit = true; $("#svAmtIn").value = Math.round(v.amount || 0); svAmtRender(v); $("#svAmtIn").focus(); $("#svAmtIn").select(); return; }
+    svAmtEdit = false; $("#svAmtIn").value = "";
+    if (v.manual) { if (await svSend({ auto: true })) svAmtSay("하루 금액을 다시 프로그램이 정합니다"); } else svAmtRender(v);
+  });
+  async function svAmtApply() {
+    const v = svState(), b = $("#svAmtGo");
+    if (!v) return;
+    const raw = Number($("#svAmtIn").value), amt = Math.round(raw / 1000) * 1000;
+    if (!Number.isFinite(raw) || amt < (v.min || 1000) || amt > (v.max || 1000000)) return svAmtSay("하루 금액은 1,000원 ~ 1,000,000원 사이로 넣어 주세요", true);
+    $("#svAmtIn").value = amt;
+    const live = S.states.KR && S.states.KR.mode === "live";
+    if (live && v.on && !svAmtArm) {                 // 실거래로 사는 중이면 한 번 더 눌러야 바뀜
+      b.textContent = `한 번 더: 하루 ${amt.toLocaleString("ko-KR")}원`; b.classList.add("armed");
+      svAmtArm = setTimeout(() => { svAmtArm = null; b.classList.remove("armed"); b.textContent = "적용"; }, 5000);
+      return;
+    }
+    clearTimeout(svAmtArm); svAmtArm = null; b.classList.remove("armed"); b.textContent = "적용";
+    if (await svSend({ amount: amt, manual: true })) { svAmtEdit = false; svAmtSay(`하루 ${amt.toLocaleString("ko-KR")}원으로 정했습니다. 다음 매수 예상은 잠시 뒤 아래에 다시 계산됩니다`); }
+  }
+  $("#svAmtGo").addEventListener("click", svAmtApply);
+  $("#svAmtIn").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); svAmtApply(); } });
+  $("#svAmtIn").addEventListener("input", () => { svAmtEdit = true; });      // 적다 만 값이 2초마다 새로 그릴 때 지워지지 않게
   function svDisarm() { clearTimeout(svArm); svArm = null; }
   const H = { chart: null, val: null, inv: null, key: "" };
   function initHoldChart() {
@@ -2176,16 +2252,16 @@
     const act = (v.basket || []).filter((i) => i.weight > 0), multi = (v.basket || []).length > 1;
     $("#hvName").textContent = act.map((i) => `${i.name} ${Math.round(i.weight * 100)}%`).join(" · ");
     $("#hvShares").textContent = has ? (multi ? `${(v.basket || []).filter((i) => i.shares).length}종목 · ${v.shares.toLocaleString("ko-KR")}주` : `${v.shares.toLocaleString("ko-KR")}주`) : "아직 없음";
-    $("#hvAvg").textContent = has && !multi ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩${v.auto ? " (자동)" : ""}`;
+    $("#hvAvg").textContent = has && !multi ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩${v.manual ? " (직접 정함)" : v.auto ? " (자동)" : ""}`;
     // 12-25: '오늘' 칸이 마지막으로 차례를 끝낸 날(지난 금요일 등)을 오늘처럼 보여 줬다 → 한국 날짜로 오늘인지 본다.
     // 살 차례가 멀면 '매수 대기' 대신 다음 매수 예상을 보여 준다 (하루 금액이 작으면 몇 주 동안 안 사는 게 정상)
     const todayK = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
     const todayBuys = (v.buys || []).filter((b) => b[0] === todayK);
     const nx = v.on && v.month && v.month.next ? v.month.next : null;
-    const nxTxt = nx ? (nx.in <= 0 ? `오늘 ${nx.what} 살 차례` : `다음 매수 약 ${nx.in}거래일 뒤`) : "";
+    const nxTxt = nx ? (nx.in <= 0 ? "오늘 살 차례" : `다음 매수 약 ${nx.in}거래일 뒤`) : "";
     $("#hvToday").textContent = !v.on ? "꺼져 있음" : todayBuys.length ? `${todayBuys.reduce((a, b) => a + b[1], 0)}주 매수`
       : v.done_day === todayK ? `오늘은 모으기만 (모은 돈 ${won0(v.carry)})` : nxTxt || "매수 대기";
-    $("#hvCarry").textContent = v.on && v.cash ? `입금 필요 ${won0(v.cash.deposit)} (입금되면 삽니다)` : v.on && nx && nx.in > 0 ? `${nx.what} · 모은 돈 ${won0(v.carry)}`
+    $("#hvCarry").textContent = v.on && v.cash ? `입금 필요 ${won0(v.cash.deposit)} (입금되면 삽니다)` : v.on && nx ? `${nx.what} · ${nx.in > 0 ? "모은 돈 " + won0(v.carry) : "10시 이후"}`
       : v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "다시 시작하면 다음 거래일부터 삽니다";
     const buys = v.buys || [];
     $("#hvCount").textContent = buys.length ? `${v.n}회` : "";
@@ -2324,7 +2400,7 @@
     const card = $("#hpCard");
     card.hidden = !it;
     const v = svState();
-    $("#hpNow").textContent = v ? (v.on ? `지금 계획 (자동): 매 거래일 ${Math.round(v.amount).toLocaleString("ko-KR")}원 · ${(v.basket || []).filter((i) => i.weight > 0).map((i) => `${i.name} ${Math.round(i.weight * 100)}%`).join(" · ")}`
+    $("#hpNow").textContent = v ? (v.on ? `지금 계획 (${v.manual ? "금액 직접" : "자동"}): 매 거래일 ${Math.round(v.amount).toLocaleString("ko-KR")}원 · ${(v.basket || []).filter((i) => i.weight > 0).map((i) => `${i.name} ${Math.round(i.weight * 100)}%`).join(" · ")}`
       : "지금 계획: 멈춤 (다시 시작을 누르면 자동 계획으로 삽니다)") : "";
     if (!it) return;
     card.dataset.k = JSON.stringify(it.action.arg);

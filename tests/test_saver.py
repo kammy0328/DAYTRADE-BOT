@@ -267,3 +267,19 @@ def test_advance_only_when_short_by_10pct():
     st["basket"][1]["carry"] = 15000 - 2500                                     # 모은 돈 20,527 → 2,753원 모자람 (11.8%)
     sv = Saver(_KV(st))
     assert sv.pooled_plan({"069500": 80320.0, "360750": 23280.0, "411060": 22150.0}) == {}
+
+
+async def test_manual_amount_sticks_and_auto_brings_it_back(eng):
+    """12-25: 하루 금액 직접 정하기를 되살림. 직접 정하면 고정되고, '자동'으로 되돌리면 그 자리에서 자동 금액으로 맞춘다."""
+    await eng.command("save_config", {"on": True, "auto": True})
+    r = await eng.command("save_config", {"amount": 5000, "manual": True})
+    v = eng.saver.view()
+    assert r["ok"] and v["amount"] == 5000 and v["manual"] is True and v["auto"] is False and eng.__dict__["_sv_month_at"] == 0.0
+    assert not (await eng.command("save_config", {"manual": True}))["ok"]                    # 금액 없이 직접만은 안 됨
+    assert not (await eng.command("save_config", {"amount": 500, "manual": True}))["ok"]    # 1,000원 미만
+    assert eng.saver.view()["amount"] == 5000
+    called = []
+    eng.saver_auto_cb = lambda: called.append(1)
+    r = await eng.command("save_config", {"auto": True})
+    v = eng.saver.view()
+    assert r["ok"] and v["auto"] is True and v["manual"] is False and called == [1]
