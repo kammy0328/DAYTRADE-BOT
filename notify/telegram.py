@@ -14,6 +14,8 @@ import time
 
 import aiohttp
 
+from core.tasks import spawn
+
 log = logging.getLogger("telegram")
 
 # 알림 종류별 머리 아이콘 (휴대폰 알림 목록에서 한눈에 구분되게)
@@ -153,6 +155,7 @@ class Notifier:
 
     def fire(self, kind: str, text: str, throttle_s: float = 30.0) -> None:
         try:
-            asyncio.get_running_loop().create_task(self.send(kind, text, throttle_s))
+            asyncio.get_running_loop()
         except RuntimeError:
-            pass
+            return                                   # 루프 밖(테스트·종료 중)에서는 보내지 않는다
+        spawn(self.send(kind, text, throttle_s))     # 끝날 때까지 붙잡아 둔다 (core/tasks.py)

@@ -16,6 +16,8 @@ import uuid
 
 import aiohttp
 
+from core.tasks import spawn
+
 log = logging.getLogger("telegram.control")
 
 _SELL_WORD = re.compile(r"(매도|팔아|팔자|팔래|팔기|팔어|정리해|청산|손절해|익절해|sell)", re.I)
@@ -347,7 +349,7 @@ class TelegramControl:
             cmd0 = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
             q = text.split(None, 1)[1] if cmd0 in ("/ask", "/q") and len(text.split(None, 1)) > 1 else ("" if cmd0 else text)
             # 답이 오래 걸릴 수 있어 따로 돌린다 (그동안 /stop 같은 명령도 받게)
-            asyncio.ensure_future(self._ask(q, cmd0 == "/new"))
+            spawn(self._ask(q, cmd0 == "/new"))
             return "(묻기)"
         cmd = text.split()[0].split("@")[0].lower()
         out = await self._dispatch(cmd)

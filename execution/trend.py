@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from core.live_lock import REASON as LOCK_REASON, live_lock
+from core.tasks import spawn
 
 log = logging.getLogger("trend")
 
@@ -542,7 +543,7 @@ class TrendSleeves:
         fn = getattr(self.r, "_tg_send", None)
         if fn is not None:
             try:
-                asyncio.ensure_future(fn("TREND", [text]))
+                spawn(fn("TREND", [text]))
             except Exception:  # noqa: BLE001
                 pass
 

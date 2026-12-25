@@ -18,6 +18,8 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from core.tasks import spawn
+
 log = logging.getLogger("ui")
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -477,7 +479,7 @@ class UIServer:
         ln = hub.spot if body.get("k") == "spot" else hub.fut
         act = body.get("action")
         if act == "retune":
-            asyncio.ensure_future(hub.retune(force=True))
+            spawn(hub.retune(force=True))
             return web.json_response({"ok": True, "msg": "다시 계산을 시작했습니다 (처음엔 기록을 받느라 몇 분)"})
         if act == "reset":
             return web.json_response(ln.reset_paper())
@@ -526,7 +528,7 @@ class UIServer:
             return web.json_response({"ok": False, "msg": "시장을 알 수 없습니다"})
         r = pl.set_share(m, share)
         if r.get("ok"):
-            asyncio.ensure_future(pl.ensure())
+            spawn(pl.ensure())
         return web.json_response(r)
 
     async def trend_api(self, req: web.Request) -> web.Response:

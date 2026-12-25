@@ -22,6 +22,7 @@ from core.models import (BROKER_STATUS_MAP, BrokerOrderUpdate, EntrySignal, Exit
 from core.market import fmt_money, fmt_px, market_of
 from core.repeat_log import first_warn
 from core.ticks import add_ticks, tick_size
+from core.tasks import spawn
 from execution.portfolio import Portfolio
 from execution.risk_manager import RiskManager
 
@@ -360,7 +361,7 @@ class OrderManager:
         if u.status == "CANCELED" and o.market_converted and o.remaining > 0 and o.purpose == Purpose.EXIT:
             # 취소 후 시장가 재주문 플로우
             o.market_converted = True
-            asyncio.ensure_future(self._replace_with_market(o))
+            spawn(self._replace_with_market(o))
             return
         if mapped is not None and o.active:
             if o.filled_qty >= o.qty:
@@ -467,7 +468,7 @@ class OrderManager:
             o.state = OrderState.OPEN
             cur = self.active_order(u.symbol)
             if cur:
-                asyncio.ensure_future(self._cancel(cur, "비상 손절 발동"))
+                spawn(self._cancel(cur, "비상 손절 발동"))
             self.orders[o.client_id] = o
             self.active_by_symbol[o.symbol] = o.client_id
             pos.exiting = True

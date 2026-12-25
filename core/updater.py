@@ -57,6 +57,15 @@ def _ver(v: str) -> tuple:
         return ()
 
 
+# 업데이트 배치가 '설치가 끝났다'고 보는 조건 (설치 폴더 기준): 설치 목록에 새 버전이 적혀 있고 아래 파일이 있을 것.
+# 이미 설치돼 있는 예전 버전이 새 버전을 깔 때 '자기가 아는' 이 경로로 확인한다. 새 빌드에 이 파일이 없으면(쓰는 라이브러리가
+# 파일 위치를 바꾸는 등) 모든 PC 의 업데이트가 '설치 안 됨'으로 끝나 이전 버전으로 되돌아간다.
+# → 여기서 경로를 빼거나 바꾸지 말 것. tools/bundle_check.py 가 빌드마다 이 파일들이 있는지 확인한다 (12-25).
+INSTALL_MANIFEST = "install_manifest.json"
+INSTALL_CHECK_FILES = ("_internal\\ui\\static\\app.js",
+                       "_internal\\webview\\lib\\runtimes\\win-arm64\\native\\WebView2Loader.dll")
+
+
 def upd_dir() -> Path:
     return DATA_DIR / "update"
 
@@ -289,9 +298,8 @@ class Updater:
         lock = setup.with_name("install.lock")
         # 12-10: 설치가 끝났는지 종료 코드로만 봐서, 성공해도 다시 설치를 돌리거나(두 번째 설치가 _internal 을 지우다
         # 파일이 쓰는 중이라 멈춤 → 설치가 반쯤 지워짐), 덜 된 설치로 프로그램을 켰다 → 설치된 버전·화면 파일·웹뷰 파일로 확인
-        check = (f'findstr /C:"{to}" "{app_dir}\\install_manifest.json" >nul 2>&1 && '
-                 f'if exist "{app_dir}\\_internal\\ui\\static\\app.js" '
-                 f'if exist "{app_dir}\\_internal\\webview\\lib\\runtimes\\win-arm64\\native\\WebView2Loader.dll" set ok=1')
+        check = (f'findstr /C:"{to}" "{app_dir}\\{INSTALL_MANIFEST}" >nul 2>&1 && '
+                 + "".join(f'if exist "{app_dir}\\{f}" ' for f in INSTALL_CHECK_FILES) + "set ok=1")
         verify = ["set ok=0", check] if to else ["set ok=1"]
         # 프로그램이 완전히 꺼질 때까지 기다린 뒤 설치한다 (최대 3분). 예전엔 3초만 기다려서, 아직 종료 중인
         # 프로그램이 파일을 잡고 있는 동안 설치가 _internal 을 지우고 다시 깔다 일부 파일(tzdata)이 빠진 적이 있다

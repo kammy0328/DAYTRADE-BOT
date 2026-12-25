@@ -24,6 +24,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from core.live_lock import REASON as LOCK_REASON, live_lock
+from core.tasks import spawn
 from execution.trend import _stats, _weekdays_between
 
 log = logging.getLogger("overnight")
@@ -384,7 +385,7 @@ class OvernightSleeve:
                 log.warning("밤사이 보유 %s 실거래로 올림 (몫 %s)", self.name, f"{bud:,.0f}")
                 fn = getattr(self.r, "_tg_send", None)
                 if fn is not None:
-                    asyncio.ensure_future(fn("OVN", [f"[단타봇] 밤사이 보유({self.name})를 실거래로 올렸습니다 (몫 {bud:,.0f}원)"]))
+                    spawn(fn("OVN", [f"[단타봇] 밤사이 보유({self.name})를 실거래로 올렸습니다 (몫 {bud:,.0f}원)"]))
             x["why"] = why
             return
         reason = ""

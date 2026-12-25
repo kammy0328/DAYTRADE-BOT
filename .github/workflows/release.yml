@@ -30,7 +30,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: python -m pip install -r requirements.txt pyinstaller
+        # PyInstaller 는 큰 버전을 묶어 둔다 (새 큰 버전이 빌드 결과를 바꿔 자동 업데이트로 퍼지지 않게. 올릴 때는 일부러)
+        run: python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
       - name: Test
         run: python -m pytest -q
       - name: Version
@@ -66,14 +67,22 @@ jobs:
           @{ version = "${{ steps.ver.outputs.version }}"; files = @($files) } | ConvertTo-Json -Depth 4 -Compress | Set-Content -Encoding utf8 dist\DaytradeBot\install_manifest.json
       - name: Check bundle (우리 코드·화면 파일이 빠짐없이 들어갔는지)
         run: |
-          python tools/bundle_check.py dist\DaytradeBot\DaytradeBot.exe --static dist\DaytradeBot\_internal\ui\static
-          if ($LASTEXITCODE -ne 0) { throw "bundle is missing modules or UI files" }
+          python tools/bundle_check.py dist\DaytradeBot\DaytradeBot.exe --static dist\DaytradeBot\_internal\ui\static `
+            --dist dist\DaytradeBot --version ${{ steps.ver.outputs.version }}
+          if ($LASTEXITCODE -ne 0) { throw "bundle is missing modules, UI files or update-check files" }
       - name: Smoke test (빌드한 exe 를 잠깐 켜 본다)
-        # 처음 넣은 단계라 실패해도 배포는 계속한다 (결과는 로그로 확인). 몇 번 통과를 본 뒤 막는 단계로 바꾼다
+        # 처음 넣은 단계라 실패해도 배포는 계속한다 (결과는 로그로 확인). 몇 번 통과를 본 뒤 막는 단계로 바꾼다.
+        # 배포할 폴더는 건드리지 않는다 (도구가 폴더째 임시 위치에 복사해 그 사본을 켠다)
         continue-on-error: true
         run: |
           python tools/smoke_exe.py dist\DaytradeBot\DaytradeBot.exe
           if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }
+      - name: Smoke test (창을 띄우고 한 번 더 실행)
+        # 참고용: 전용 창으로 켜지는지, 켜져 있을 때 한 번 더 실행하면 창이 앞으로 오는지 (CI 에 화면·트레이가 없으면 실패할 수 있다)
+        continue-on-error: true
+        run: |
+          python tools/smoke_exe.py dist\DaytradeBot\DaytradeBot.exe --window
+          if ($LASTEXITCODE -ne 0) { throw "window smoke test failed" }
       - name: Build (single exe)
         run: |
           python -m PyInstaller --noconfirm --onefile --windowed --name DaytradeBot --icon assets\icon.ico `

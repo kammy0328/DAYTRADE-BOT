@@ -20,6 +20,7 @@ from pathlib import Path
 
 from coin import strategies as S
 from core.live_lock import live_lock
+from core.tasks import spawn
 
 log = logging.getLogger("coin")
 COINS = ("BTC", "ETH")
@@ -549,7 +550,7 @@ class CryptoHub:
                     log.warning("%s: %s", ln.label, e)
             if _now() - last_tune_try > 1800:
                 last_tune_try = _now()
-                asyncio.ensure_future(self._tune_safe())
+                spawn(self._tune_safe())
             await asyncio.sleep(15)
 
     async def _tune_safe(self) -> None:

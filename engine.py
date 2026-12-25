@@ -29,6 +29,7 @@ from core.models import (BROKER_STATUS_MAP, Candle, EntrySignal, ExitReason, Ord
                          Purpose, Side, Tick, new_client_id)
 from core.ticks import round_to_tick
 from core.timesync import ntp_offset
+from core.tasks import spawn
 from execution.order_manager import OrderManager
 from execution.portfolio import Portfolio
 from execution.reconciler import Reconciler
@@ -943,7 +944,7 @@ class Engine:
         for sym, p in list(self.pf.positions.items()):
             if not p.exiting:
                 p.exiting = True
-                asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.TIME_CUT))
+                spawn(self._exit(sym, p.qty, ExitReason.TIME_CUT))
 
     def _refresh_autoblock(self) -> None:
         """자주 진 종목(최근 20거래일 3회 이상·승률 1/3 이하·수익률 합 -2% 이하)을 2주 동안 신규 매수에서 뺀다.
@@ -1090,14 +1091,14 @@ class Engine:
                                      ser.atr(14) if ser is not None else None)
             if sig is not None:
                 p.exiting = True
-                asyncio.ensure_future(self._exit(sig.symbol, sig.qty, sig.reason, sig.note))
+                spawn(self._exit(sig.symbol, sig.qty, sig.reason, sig.note))
         elif self._tick_strategy and self.phase == Phase.TRADING and t.symbol in self.scanner.watch:
             ser = self.candles.series.get(t.symbol)
             if (ser is not None and ser.seeded and not self._past_entry_window() and not self._outside_windows()
                     and not self._day_gate(ser)):
                 es = self.strategy.on_tick(t.symbol, t.price, ser, self.clock.now())
                 if es is not None:
-                    asyncio.ensure_future(self._try_entry(es))
+                    spawn(self._try_entry(es))
 
     async def _exit(self, symbol: str, qty: int, reason: ExitReason, note: str = "") -> None:
         if note:
@@ -1170,13 +1171,13 @@ class Engine:
             ser = self.candles.series.get(symbol)
             if ser is not None and ser.ema9 and bar.close < ser.ema9:
                 pos.exiting = True
-                asyncio.ensure_future(self._exit(symbol, pos.qty, ExitReason.TRAILING_STOP, "1분봉 종가 EMA9 이탈"))
+                spawn(self._exit(symbol, pos.qty, ExitReason.TRAILING_STOP, "1분봉 종가 EMA9 이탈"))
         if (pos is not None and getattr(self.s.risk, "exit_below_vwap", False) and not pos.exiting
                 and symbol not in self.risk.hold_symbols):
             ser = self.candles.series.get(symbol)
             if ser is not None and ser.vwap and bar.close < ser.vwap:      # 추세가 깨짐 (조합 탐색 후보 'VWAP 이탈 청산')
                 pos.exiting = True
-                asyncio.ensure_future(self._exit(symbol, pos.qty, ExitReason.TRAILING_STOP, "1분봉 종가 VWAP 이탈"))
+                spawn(self._exit(symbol, pos.qty, ExitReason.TRAILING_STOP, "1분봉 종가 VWAP 이탈"))
         if self.phase != Phase.TRADING or symbol not in self.scanner.watch:
             return
         if self._past_entry_window() or self._outside_windows():
@@ -1190,7 +1191,7 @@ class Engine:
             return
         sig = self.strategy.on_bar_close(symbol, bar, ser, self.clock.now())
         if sig is not None:
-            asyncio.ensure_future(self._try_entry(sig))
+            spawn(self._try_entry(sig))
         elif self.strategy.last_miss and self.interactive:
             self._note_near(symbol, self.strategy.last_miss)
 
@@ -1816,7 +1817,7 @@ class Engine:
             if got is None or got[0] != day:
                 if self._flow_ok() and hasattr(self.md, "get_investor_history") and sym not in wait:
                     wait.add(sym)
-                    asyncio.ensure_future(self._inst_fetch(sym, day))
+                    spawn(self._inst_fetch(sym, day))
                 return None
             rows = got[1]
         past = sorted(d for d in rows if d < day and "inst" in rows[d])[-5:]
@@ -2083,7 +2084,7 @@ class Engine:
             for sym, p in list(self.pf.positions.items()):
                 if not p.exiting and not self.om.active_order(sym):
                     p.exiting = True
-                    asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.MARKET_CLOSE))
+                    spawn(self._exit(sym, p.qty, ExitReason.MARKET_CLOSE))
         # 킬 스위치
         if self.risk.check_kill_switch() or (self.risk.kill.active and not self._kill_handled):
             await self._handle_kill()
@@ -2091,7 +2092,7 @@ class Engine:
             for sym, p in list(self.pf.positions.items()):
                 if not p.exiting and not self.om.active_order(sym):
                     p.exiting = True
-                    asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
+                    spawn(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
         # WS 장기 단절 알림 + 데이터 품질 기록 (장중 끊긴 시간·횟수)
         conn = self.md.conn
         if self.status_msg.startswith("브로커 연결 실패") and conn.connected:
@@ -2142,7 +2143,7 @@ class Engine:
                     and (self.collected or {}).get("day") not in (ckey, today)
                     and not (self.collected or {}).get("running")):
                 self.collected = {"day": ckey, "n": None, "at": None, "running": True}
-                asyncio.ensure_future(self._collect_penny(ckey))
+                spawn(self._collect_penny(ckey))
             if (not self._tune_wait and getattr(self, "_fill_day", None) != today and self.phase == Phase.AFTER
                     and not (self._tune_task and not self._tune_task.done())):
                 try:
@@ -2271,8 +2272,8 @@ class Engine:
             self.log("warn", f"장 마감 청산 시작 — {len(self.pf.positions)}종목", "schedule")
         for sym, p in list(self.pf.positions.items()):
             p.exiting = True
-            asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.MARKET_CLOSE))
-        asyncio.ensure_future(self._confirm_flat("장 마감 전량 청산 완료"))
+            spawn(self._exit(sym, p.qty, ExitReason.MARKET_CLOSE))
+        spawn(self._confirm_flat("장 마감 전량 청산 완료"))
 
     async def _confirm_flat(self, msg: str) -> None:
         for _ in range(240):
@@ -2289,7 +2290,7 @@ class Engine:
         await self.om.cancel_all(Purpose.ENTRY, "킬 스위치")
         for sym, p in list(self.pf.positions.items()):
             p.exiting = True
-            asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
+            spawn(self._exit(sym, p.qty, ExitReason.KILL_SWITCH))
         self._persist_state()
 
     async def _scanner_loop(self) -> None:
@@ -2641,10 +2642,10 @@ class Engine:
     # 사기 전에 (장이 열리기 전이라도) 오늘 살 몫에 계좌 돈이 모자라면 얼마를 넣어야 하는지 텔레그램·앱으로 알린다.
     CASH_CHECK_FROM = dtime(7, 30)
 
-    @staticmethod
-    def _saver_start():
-        from execution.saver import START
-        return START
+    def _saver_start(self):
+        """오늘 장기 모으기가 사기 시작하는 시각 (평소 10시, 개장이 늦춰진 날은 개장 1시간 뒤)."""
+        from execution.saver import start_time
+        return start_time(getattr(getattr(self, "schedule", None), "open_t", None))
 
     def _saver_reserve(self) -> float:
         """장기 모으기가 남겨 둘 단타 운용 몫. 실거래 잠금이면 단타가 실제로 사지 않으니 남길 필요가 없다."""
@@ -2823,7 +2824,9 @@ class Engine:
         except BrokerError:
             return
         what = " · ".join(f"{(sv.item(s) or {}).get('name', s)} {q}주" for s, q in want.items() if q > 0)
-        self._saver_cash_alert(day, need, bp, self._saver_reserve(), what)
+        st = self._saver_start()
+        when = f"오늘 {st.hour}시에" if st.minute == 0 else f"오늘 {st.hour}시 {st.minute}분에"
+        self._saver_cash_alert(day, need, bp, self._saver_reserve(), what, when)
 
     async def _saver_tick(self) -> None:
         sv = self.saver
@@ -2838,7 +2841,7 @@ class Engine:
                 px = await self._saver_price(it["symbol"])
                 if px:
                     it["px"] = px
-        if not sv.due(day, now.time()) or self.clock.monotonic() < self.__dict__.get("_sv_retry_at", 0.0):
+        if not sv.due(day, now.time(), self._saver_start()) or self.clock.monotonic() < self.__dict__.get("_sv_retry_at", 0.0):
             return
         # 12-23 사용자 '다시 사게 해': 실거래 잠금이 켜져 있어도 장기 모으기는 산다. 잠금 때문에 단타가 정지 상태인 건
         # 이유가 아니므로 그때는 정지·실거래 시작 여부를 보지 않는다 (킬스위치는 그대로 따름)
@@ -3341,7 +3344,7 @@ class Engine:
                 if not p.exiting:
                     p.exiting = True
                     n += 1
-                    asyncio.ensure_future(self._exit(sym, p.qty, ExitReason.MANUAL, "포지션 종료"))
+                    spawn(self._exit(sym, p.qty, ExitReason.MANUAL, "포지션 종료"))
             self.log("warn", f"포지션 종료: {n}종목 시장가 정리")
         elif cmd == "arm":
             if self.mode != "live":

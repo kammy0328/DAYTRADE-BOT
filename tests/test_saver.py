@@ -283,3 +283,37 @@ async def test_manual_amount_sticks_and_auto_brings_it_back(eng):
     r = await eng.command("save_config", {"auto": True})
     v = eng.saver.view()
     assert r["ok"] and v["auto"] is True and v["manual"] is False and called == [1]
+
+
+def test_start_time_waits_an_hour_after_a_delayed_open():
+    """새해 첫 거래일·수능일은 10시에 개장한다. 시각이 10시로 고정이면 개장 직후에 사게 된다 (12-25 점검)."""
+    from datetime import time as _t
+    from execution.saver import START, start_time
+    assert start_time(None) == START == _t(10, 0)
+    assert start_time(_t(9, 0)) == _t(10, 0)                # 평소
+    assert start_time(_t(10, 0)) == _t(11, 0)               # 개장 1시간 늦춤 → 11시
+    assert start_time(_t(8, 0)) == _t(10, 0)                # 일찍 열어도 10시보다 앞당기지는 않는다
+    assert start_time(_t(23, 30)) == _t(23, 59)             # 이상한 값이 와도 시각 범위를 넘지 않는다
+
+
+def test_due_respects_the_given_start(tmp_path):
+    from datetime import time as _t
+    from execution.saver import Saver
+    from storage.logger_db import LoggerDB
+    sv = Saver(LoggerDB(tmp_path / "s.sqlite3", "paper"))
+    sv.configure(on=True, amount=5000)
+    assert sv.active()
+    assert sv.due("2027-01-04", _t(10, 30))                 # 기본(10시) 기준으로는 살 때
+    assert not sv.due("2027-01-04", _t(10, 30), _t(11, 0))  # 10시 개장일: 11시 전에는 기다린다
+    assert sv.due("2027-01-04", _t(11, 0), _t(11, 0))
+
+
+def test_engine_saver_start_follows_todays_open():
+    from datetime import time as _t
+    from types import SimpleNamespace
+    from engine import Engine
+    e = SimpleNamespace(schedule=SimpleNamespace(open_t=_t(10, 0)))
+    assert Engine._saver_start(e) == _t(11, 0)
+    e.schedule.open_t = _t(9, 0)
+    assert Engine._saver_start(e) == _t(10, 0)
+    assert Engine._saver_start(SimpleNamespace()) == _t(10, 0)   # 시간표가 아직 없어도 기본값

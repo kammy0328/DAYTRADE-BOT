@@ -43,6 +43,7 @@ from core.live_lock import CONFIRM as LOCK_CONFIRM, live_lock  # noqa: E402
 from core.models import Purpose  # noqa: E402
 from core.repeat_log import first_warn  # noqa: E402
 from core.vault import Vault  # noqa: E402
+from core.tasks import spawn  # noqa: E402
 from engine import Engine, resume_mark  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
 
@@ -566,7 +567,7 @@ class Runner:
             self.issues = [f"설치 점검 실패: {e!r}"[:200]]
         self.updater.issues = self.issues
         self._engines_up = False
-        asyncio.create_task(self._post_update_check())
+        spawn(self._post_update_check())
         self.ui.on_telegram = self.handle_telegram
         self.ui.on_pc = self.handle_pc
         self.ui.on_allowed_ip = self.handle_allowed_ip
@@ -598,6 +599,7 @@ class Runner:
         upd_task = asyncio.create_task(self._update_loop())
         self._clean_task = asyncio.create_task(self._cleanup_loop())
         self._backup_task = asyncio.create_task(self._backup_loop())
+        self._vitals_task = asyncio.create_task(self._vitals_loop())
         # 코인 (김프 감시 + 페이퍼): 공개 시세만 쓰므로 모드와 상관없이 항상 돈다
         from coin.kimp import KimpMonitor
 
@@ -648,7 +650,7 @@ class Runner:
             return nv.get("total")
 
         def _lane_notify(text: str):
-            asyncio.ensure_future(self._tg_send("LANE", [text]))
+            spawn(self._tg_send("LANE", [text]))
         self.crypto = self.ui.crypto = CryptoHub(DATA_DIR, {"BTC": self.coin_fut, "ETH": self.coin_fut_eth},
                                                  notify=_lane_notify, assets_fn=_assets_total, keys_fn=lambda: self._secrets)
         self.crypto.start()
@@ -732,7 +734,7 @@ class Runner:
             if time.monotonic() - getattr(self, "_ledger_kick_at", -1e9) < 120:
                 return
             self._ledger_kick_at = time.monotonic()
-            asyncio.ensure_future(self.ledger_refresh())
+            spawn(self.ledger_refresh())
         for e in (getattr(self, "engines", {}) or {}).values():
             e.ledger, e.ledger_kick = led, kick
 
@@ -1489,7 +1491,7 @@ class Runner:
             except ValueError:
                 return {"ok": False, "msg": "숫자를 넣어 주세요"}
             r = adv.set_cash(cash, str(body.get("note") or ""))
-            asyncio.ensure_future(self._advise(force=True))
+            spawn(self._advise(force=True))
             return r
         return {"ok": True, **adv.view()}
 
@@ -2105,6 +2107,23 @@ class Runner:
                     logging.getLogger("main").warning("찌꺼기 정리 실패", exc_info=True)
             await asyncio.sleep(3600)
 
+    VITALS_FIRST_S = 600               # 켜진 뒤 10분에 한 번 (기준값), 그 뒤 한 시간마다
+    VITALS_EVERY_S = 3600
+
+    async def _vitals_loop(self) -> None:
+        """프로그램 상태 한 줄을 한 시간마다 남긴다 (core/vitals.py): 메모리·핸들·스레드·작업 수·루프 지연.
+        며칠씩 켜 두는 동안 새는 것이 있는지 기록으로 견줘 볼 수 있게."""
+        from core import vitals
+        await asyncio.sleep(self.VITALS_FIRST_S)
+        while True:
+            try:
+                logging.getLogger("main").info(vitals.line(vitals.snapshot(getattr(self, "loop_watch", None))))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                first_warn(logging.getLogger("main"), "프로그램 상태 기록 실패")
+            await asyncio.sleep(self.VITALS_EVERY_S)
+
     # ------------------------------------------------------------------ 매일 백업 · PC 운영 설정 (12-25)
     async def _backup_loop(self) -> None:
         """매매 기록·설정 백업 (core/backup.py): 하루 한 번 국내 장이 끝난 뒤. 기록 DB 안의 오래된 스캐너 분봉 캐시도 같이 정리."""
@@ -2584,7 +2603,7 @@ class Runner:
                 win.destroy()
             else:
                 self._stop_evt.set()
-        asyncio.run_coroutine_threadsafe(go(), self.loop)
+        self._close_fut = asyncio.run_coroutine_threadsafe(go(), self.loop)   # 끝날 때까지 붙잡아 둔다 (core/tasks.py 설명)
 
     def window_control(self, action: str) -> dict:
         if action in ("close_flatten", "close_keep"):
@@ -3061,7 +3080,7 @@ class Runner:
                     lg.warning("실거래 잠금: 미체결 매수 취소 실패", exc_info=True)
             if not was:
                 lg.warning("실거래 잠금을 켰습니다 (미체결 매수 %d건 취소 요청)", n)
-                asyncio.ensure_future(self._tg_send("ARM", ["[단타봇] 실거래 잠금을 켰습니다\n실제 매수는 나가지 않고 가상 매매만 계속합니다"]))
+                spawn(self._tg_send("ARM", ["[단타봇] 실거래 잠금을 켰습니다\n실제 매수는 나가지 않고 가상 매매만 계속합니다"]))
             msg = "잠갔습니다. 실제 매수는 나가지 않고, 가상 매매와 실제 보유 관리는 계속합니다"
             if n:
                 msg += f" (미체결 매수 {n}건 취소 요청)"
@@ -3080,7 +3099,7 @@ class Runner:
         if not lk.unlock():
             return {"ok": False, **lk.view(), "msg": "저장하지 못해 풀지 않았습니다. 잠금은 그대로입니다"}
         lg.warning("사용자가 설정 화면에서 실거래 잠금을 풀었습니다")
-        asyncio.ensure_future(self._tg_send("ARM", ["[단타봇] 실거래 잠금을 풀었습니다\n이제 실제 매수가 나갈 수 있습니다"]))
+        spawn(self._tg_send("ARM", ["[단타봇] 실거래 잠금을 풀었습니다\n이제 실제 매수가 나갈 수 있습니다"]))
         return {"ok": True, **lk.view(), "msg": "잠금을 풀었습니다. 단타는 '자동매매'를 눌러야 시작합니다. 동전주와 코인 현물은 검증을 통과하면 바로 실거래로 올라갑니다"}
 
     # ------------------------------------------------------------------ 실거래 옆 페이퍼 (시장별, 다시 시작 없이)

@@ -34,6 +34,7 @@ from core.live_lock import CODE as LOCK_CODE, MSG as LOCK_MSG, SAVER_PREFIX, liv
 from core.market import MARKETS, market_of, sec_of
 from core.models import BrokerOrderUpdate, OrderType, Side, Tick
 from core.ticks import fmt_price
+from core.tasks import spawn
 
 log = logging.getLogger("toss")
 
@@ -770,7 +771,7 @@ class TossClient(MarketDataClient, TradingClient):
                     ([self.on_reconnected] if self.on_reconnected else [])
                 cbs += [f["reconn"] for f in self._followers.values() if f.get("reconn")]
                 for cb in cbs:
-                    asyncio.create_task(cb())
+                    spawn(cb())
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for t in pending:
                 t.cancel()

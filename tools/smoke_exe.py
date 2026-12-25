@@ -3,20 +3,28 @@
 지금까지는 빌드한 exe 를 한 번도 켜 보지 않고 배포했다. 자동 업데이트(12-25)가 생겨 사람이 보지 않는 사이에 설치되므로,
 '켜지지도 않는 빌드'는 배포 전에 걸러 낸다. (켜진 뒤의 문제는 앱의 시작 점검과 되돌리기가 맡는다)
 
-보는 것
+기본 (창 없이):
 - 프로세스가 run_s 초 동안 살아 있는가
 - 화면 서버가 응답하는가 (토큰 없이 부르면 403: 떠 있다는 뜻)
 - 기록(bot.log·crash.log)에 모듈을 못 찾는 오류(ModuleNotFoundError·ImportError)나 설치 점검 경고가 없는가
 
-설정·기록은 임시 폴더에 쓴다 (LOCALAPPDATA 를 바꿔서). 데모 모드라 주문·토스 로그인은 일어나지 않는다.
+--window (창을 띄워서, Windows 에서만 뜻이 있다):
+- 전용 창(pywebview)으로 켜지는가
+- 켜져 있는 동안 한 번 더 실행하면 두 번째 실행이 조용히 끝나고 켜져 있는 쪽이 창을 앞으로 가져오는가 (core/show_signal.py)
+- --tray 로 켜면 트레이로 숨고, 한 번 더 실행하면 다시 꺼내는가
+  (개발 PC 에서는 Windows 창 조작을 확인할 수 없어 여기서 본다. CI 환경에 화면·트레이가 없을 수 있어 참고용 단계로 돌린다)
+
+배포할 폴더는 건드리지 않는다: 폴더째 임시 위치에 복사해 그 사본을 켠다 (켜는 동안 생긴 파일이 설치 파일에 섞이지 않게).
+설정·기록도 임시 폴더에 쓴다 (LOCALAPPDATA 를 바꿔서). 데모 모드라 주문·토스 로그인은 일어나지 않는다.
 Windows 에서는 빈 키 보관함을 미리 만들어 시작 화면을 지나 데모 엔진까지 켜지게 한다 (엔진이 켜졌다는 기록도 확인).
 그 밖의 환경에서는 시작 화면까지만 본다.
 
-쓰는 법: python tools/smoke_exe.py dist\\DaytradeBot\\DaytradeBot.exe [초]
+쓰는 법: python tools/smoke_exe.py dist\\DaytradeBot\\DaytradeBot.exe [초] [--window]
 """
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,50 +105,148 @@ def _utf8_out() -> None:
             pass
 
 
-def main(argv: list[str]) -> int:
-    _utf8_out()
-    if not argv:
-        print(__doc__)
-        return 2
-    exe = str(Path(argv[0]).resolve())
-    run_s = float(argv[1]) if len(argv) > 1 else 45.0
-    base = Path(tempfile.mkdtemp(prefix="dtb_smoke_"))
-    env = dict(os.environ, LOCALAPPDATA=str(base))
-    data = base / "DaytradeBot" / "data"
-    engines = prepare_keys(data)
-    print(f"[smoke] {exe} --mode demo --headless --port {PORT} (기록: {data}, 데모 엔진까지: {'예' if engines else '아니오'})")
-    p = subprocess.Popen([exe, "--mode", "demo", "--headless", "--port", str(PORT)], env=env, cwd=str(base))
-    up = False
-    t0 = time.time()
-    try:
-        while time.time() - t0 < 120 and p.poll() is None:
-            if server_up():
-                up = True
-                break
+def stage_copy(exe: Path, base: Path) -> Path:
+    """배포 폴더를 건드리지 않게 사본에서 켠다 (폴더 빌드면 폴더째, 단일 exe 면 파일만). 사본의 exe 경로를 돌려준다."""
+    dst = base / "app"
+    if (exe.parent / "_internal").is_dir():
+        shutil.copytree(exe.parent, dst)
+    else:
+        dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(exe, dst / exe.name)
+    return dst / exe.name
+
+
+class Run:
+    """exe 한 번 실행 (임시 폴더의 사본 · 임시 기록 폴더)."""
+
+    def __init__(self, exe: Path, port: int, extra: list[str] | None = None):
+        self.base = Path(tempfile.mkdtemp(prefix="dtb_smoke_"))
+        self.exe = stage_copy(Path(exe), self.base)
+        self.port = port
+        self.env = dict(os.environ, LOCALAPPDATA=str(self.base))
+        self.data = self.base / "DaytradeBot" / "data"
+        self.engines = prepare_keys(self.data)
+        self.args = ["--mode", "demo", "--port", str(port)] + list(extra or [])
+        print(f"[smoke] 실행: {self.exe.name} {' '.join(self.args)} (사본 {self.exe.parent}, 데모 엔진까지: {'예' if self.engines else '아니오'})")
+        self.p = subprocess.Popen([str(self.exe)] + self.args, env=self.env, cwd=str(self.base))
+
+    def wait_up(self, timeout: float = 120.0) -> bool:
+        t0 = time.time()
+        while time.time() - t0 < timeout and self.p.poll() is None:
+            if server_up(self.port):
+                print(f"[smoke] 화면 서버 응답 ({time.time() - t0:.0f}초)")
+                return True
             time.sleep(1)
-        print(f"[smoke] 화면 서버 {'응답' if up else '응답 없음'} ({time.time() - t0:.0f}초)")
-        t1 = time.time()
-        while up and time.time() - t1 < run_s and p.poll() is None:
-            time.sleep(1)
-        alive = p.poll() is None
-    finally:
-        if p.poll() is None:
-            p.kill()
+        print("[smoke] 화면 서버 응답 없음")
+        return False
+
+    def alive(self) -> bool:
+        return self.p.poll() is None
+
+    def again(self, timeout: float = 25.0) -> tuple[int | None, float]:
+        """같은 설정으로 한 번 더 실행한다. (끝난 코드 또는 None=끝나지 않아 강제로 끔, 걸린 초)"""
+        t0 = time.time()
+        p2 = subprocess.Popen([str(self.exe), "--mode", "demo", "--port", str(self.port)], env=self.env, cwd=str(self.base))
+        try:
+            return p2.wait(timeout), time.time() - t0
+        except subprocess.TimeoutExpired:
+            p2.kill()
+            return None, time.time() - t0
+
+    def logs(self) -> tuple[str, str]:
+        return read(self.data / "bot.log"), read(self.data / "crash.log")
+
+    def stop(self) -> None:
+        if self.p.poll() is None:
+            self.p.kill()
             try:
-                p.wait(10)
+                self.p.wait(10)
             except Exception:  # noqa: BLE001
                 pass
-    bot_log, crash_log = read(data / "bot.log"), read(data / "crash.log")
-    issues = judge(alive, up, bot_log, crash_log, engines)
-    print(f"[smoke] bot.log {len(bot_log.splitlines())}줄, crash.log {len(crash_log.splitlines())}줄")
-    for ln in bot_log.splitlines()[-25:]:
-        print("   | " + ln[:220])
-    if issues:
+
+    def tail(self, n: int = 25) -> None:
+        bot_log, crash_log = self.logs()
+        print(f"[smoke] bot.log {len(bot_log.splitlines())}줄, crash.log {len(crash_log.splitlines())}줄")
+        for ln in bot_log.splitlines()[-n:]:
+            print("   | " + ln[:220])
+
+
+SHOWN = "한 번 더 실행되어"
+TRAYED = "창을 트레이로 숨겼습니다"
+WINDOW_BAD = ("창을 앞으로 가져오지 못함", "트레이 복원 실패", "트레이 아이콘을 만들지 못했습니다", "창 다시 띄우기 감시를 시작하지 못함")
+
+
+def judge_again(alive: bool, code: int | None, took: float, bot_log: str, tray: bool = False, trayed: bool = True) -> list[str]:
+    """한 번 더 실행했을 때의 문제 목록 (빈 목록이면 통과)."""
+    out = []
+    if not alive:
+        out.append("켜져 있던 쪽이 꺼졌습니다")
+    if code is None:
+        out.append(f"두 번째 실행이 {took:.0f}초 안에 끝나지 않았습니다 (안내 창으로 빠졌거나 멈춤)")
+    elif code != 0:
+        out.append(f"두 번째 실행이 오류 코드 {code} 로 끝났습니다")
+    if SHOWN not in bot_log:
+        out.append("켜져 있던 쪽에 창을 다시 띄웠다는 기록이 없습니다")
+    if tray and not trayed:
+        out.append("--tray 로 켰는데 트레이로 숨었다는 기록이 없습니다")
+    out += [f"기록: {ln.strip()[:200]}" for ln in bot_log.splitlines() if any(w in ln for w in WINDOW_BAD)]
+    return out
+
+
+def headless(exe: Path, run_s: float) -> int:
+    r = Run(exe, PORT, ["--headless"])
+    try:
+        up = r.wait_up()
+        t1 = time.time()
+        while up and time.time() - t1 < run_s and r.alive():
+            time.sleep(1)
+        alive = r.alive()
+    finally:
+        r.stop()
+    bot_log, crash_log = r.logs()
+    issues = judge(alive, up, bot_log, crash_log, r.engines)
+    r.tail()
+    for i in issues:
+        print("[smoke] 실패: " + i)
+    print("[smoke] 통과" if not issues else "[smoke] 실패")
+    return 1 if issues else 0
+
+
+def window(exe: Path) -> int:
+    bad = 0
+    for tray in (False, True):
+        label = "트레이로 시작" if tray else "창으로 시작"
+        r = Run(exe, PORT + (2 if tray else 1), ["--tray"] if tray else [])
+        try:
+            up = r.wait_up()
+            time.sleep(15)                           # 창·엔진이 준비되고, --tray 면 트레이로 숨을 시간
+            trayed = TRAYED in r.logs()[0]
+            code, took = r.again() if up and r.alive() else (None, 0.0)
+            time.sleep(2)
+            alive = r.alive()
+        finally:
+            r.stop()
+        bot_log, crash_log = r.logs()
+        issues = judge(alive, up, bot_log, crash_log, r.engines) + judge_again(alive, code, took, bot_log, tray, trayed)
+        r.tail(18)
+        print(f"[smoke] {label}: 두 번째 실행 코드 {code}, {took:.1f}초" + (f", 트레이로 숨음: {'예' if trayed else '아니오'}" if tray else ""))
         for i in issues:
-            print("[smoke] 실패: " + i)
-        return 1
-    print("[smoke] 통과")
-    return 0
+            print(f"[smoke] {label} 실패: " + i)
+        print(f"[smoke] {label} " + ("통과" if not issues else "실패"))
+        bad += bool(issues)
+    return 1 if bad else 0
+
+
+def main(argv: list[str]) -> int:
+    _utf8_out()
+    args = [a for a in argv if not a.startswith("--")]
+    if not args:
+        print(__doc__)
+        return 2
+    exe = Path(args[0]).resolve()
+    if "--window" in argv:
+        return window(exe)
+    return headless(exe, float(args[1]) if len(args) > 1 else 45.0)
 
 
 if __name__ == "__main__":

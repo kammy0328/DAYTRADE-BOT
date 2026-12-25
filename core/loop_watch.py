@@ -29,6 +29,7 @@ class LoopWatch:
         self.thread_seen = now            # 감시 스레드가 마지막으로 돈 때
         self.frozen: list[tuple[float, float]] = []   # (끝난 때, 길이): 감시 스레드까지 멈춘 구간 = PC 전체가 멈춤
         self.stalls = 0                   # 루프만 멈춘 횟수 (프로그램 안의 무거운 작업)
+        self.max_lag = 0.0                # 마지막으로 물어본 뒤 가장 길었던 루프 지연 (20초 안 되는 짧은 멈춤도 보이게, core/vitals.py)
         self.last_where = ""
         self._loop = None
         self._tid: int | None = None
@@ -93,6 +94,8 @@ class LoopWatch:
             self.loop_seen = now
             return
         lag = now - self.loop_seen
+        if lag > self.max_lag:
+            self.max_lag = lag
         if lag >= self.warn_s and not self._dumped:
             self._dumped = True
             self.stalls += 1
@@ -105,6 +108,11 @@ class LoopWatch:
             self._dumped = False
             if self.stalls <= self.max_logs:
                 log.warning("프로그램이 약 %d초 멈췄다가 다시 돕니다 (멈춘 곳: %s)", int(now - self._t0), self.last_where)
+
+    def take_max_lag(self) -> float:
+        """마지막으로 물어본 뒤 가장 길었던 루프 지연(초, 맥박 간격을 뺀 값)을 돌려주고 다시 0 부터 잰다."""
+        v, self.max_lag = self.max_lag, 0.0
+        return max(0.0, v - self.period)
 
     def _run(self) -> None:
         while not self._stop.wait(self.period):

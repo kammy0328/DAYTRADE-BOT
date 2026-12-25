@@ -35,9 +35,9 @@ def _eng(now, bp, locked=True, capital=300_000.0):
                               notifier=types.SimpleNamespace(fire=lambda k, m, t=0: sent.append((k, m))))
     e._saver_price = price
     for n in ("_saver_ask", "_saver_cash_alert", "_saver_reserve", "_saver_month", "_saver_month_check", "_saver_pending",
-              "_calendar_today"):
+              "_calendar_today", "_saver_start"):
         setattr(e, n, getattr(Engine, n).__get__(e))
-    e._saver_start, e._weekdays_left = Engine._saver_start, Engine._weekdays_left
+    e._weekdays_left = Engine._weekdays_left
     return e, sv, sent
 
 

@@ -14,6 +14,16 @@ PRESETS = {"069500": "KODEX 200", "360750": "TIGER 미국S&P500", "411060": "ACE
 MIN_AMOUNT, MAX_AMOUNT = 1_000, 1_000_000
 ADVANCE_FRAC = 0.10            # 1주 값의 10% 까지 모자라면 미리 당겨 산다 (12-14)
 START = dtime(10, 0)          # 개장 직후 흔들림을 피해 10시 이후에 산다
+OPEN_WAIT_MIN = 60            # 평소 9시 개장 + 1시간 = 10시
+
+
+def start_time(open_t: dtime | None = None) -> dtime:
+    """오늘 사기 시작하는 시각. 평소엔 10시. 개장이 늦춰진 날(새해 첫 거래일·수능일은 10시 개장)에는 개장 1시간 뒤.
+    12-25: 시각이 10시로 고정이라 그런 날에는 개장 5분 뒤(진입 보류가 풀리자마자)에 사게 돼 있었다."""
+    if open_t is None:
+        return START
+    m = min(23 * 60 + 59, open_t.hour * 60 + open_t.minute + OPEN_WAIT_MIN)
+    return max(START, dtime(m // 60, m % 60))
 DEFAULT = {"on": False, "amount": 10_000, "basket": [], "funded_day": "", "done_day": "", "note": "", "buys": [], "plan_from": "",
            "auto": False, "manual": False}
 AUTO_TARGET = 0.10            # 하루 금액 자동: 자산 배분 판단이 없을 때 장기 모으기 목표 = 총자산의 10%
@@ -176,8 +186,8 @@ class Saver:
         return {"ok": True}
 
     # ---- 하루 한 번 ----
-    def due(self, day: str, now: dtime) -> bool:
-        return bool(self.st["on"]) and self.st["done_day"] != day and now >= START and not self.busy and bool(self.active())
+    def due(self, day: str, now: dtime, start: dtime = START) -> bool:
+        return bool(self.st["on"]) and self.st["done_day"] != day and now >= start and not self.busy and bool(self.active())
 
     def fund(self, day: str) -> None:
         if self.st["funded_day"] != day:

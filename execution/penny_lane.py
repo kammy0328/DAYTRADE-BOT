@@ -20,6 +20,7 @@ from datetime import date
 from pathlib import Path
 
 from core.live_lock import live_lock
+from core.tasks import spawn
 
 log = logging.getLogger("main")
 
@@ -272,7 +273,7 @@ class PennyLanes:
                 else f"{name} 동전주 탭을 가상 매매로 내렸습니다\n{x['why']}")
         send = getattr(self.r, "_tg_send", None)
         if send is not None:
-            asyncio.ensure_future(send("LANE", [text]))
+            spawn(send("LANE", [text]))
 
     # ------------------------------------------------------------------ 화면
     def _refresh_view(self, m: str) -> None:

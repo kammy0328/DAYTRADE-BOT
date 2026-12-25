@@ -122,3 +122,94 @@ def test_tools_survive_a_non_utf8_console():
         r = subprocess.run(cmd, env=env, capture_output=True, timeout=120)
         assert b"UnicodeEncodeError" not in r.stderr, r.stderr[-400:]
         assert r.returncode in (0, 2), (tool, r.returncode, r.stderr[-400:])
+
+
+# ---------------------------------------------------------------- 설치된 예전 버전의 업데이트 확인 조건
+def _fake_dist(tmp_path, version="1.1.200", skip=()):
+    from core.updater import INSTALL_CHECK_FILES, INSTALL_MANIFEST
+    d = tmp_path / "DaytradeBot"
+    for f in INSTALL_CHECK_FILES:
+        if f in skip:
+            continue
+        p = d.joinpath(*f.split("\\"))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    if INSTALL_MANIFEST not in skip:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / INSTALL_MANIFEST).write_text('\ufeff{"version":"%s","files":[]}' % version, encoding="utf-8")
+    return d
+
+
+def test_update_check_files_present(tmp_path):
+    d = _fake_dist(tmp_path)
+    assert bc.missing_install_files(d, "1.1.200") == []
+    assert bc.missing_install_files(d) == []
+
+
+def test_update_check_catches_moved_library_file(tmp_path):
+    """라이브러리가 파일 위치를 바꾸면(예: WebView2Loader.dll) 설치된 PC 의 업데이트가 모두 되돌아간다 → 빌드에서 막는다."""
+    from core.updater import INSTALL_CHECK_FILES
+    d = _fake_dist(tmp_path, skip=(INSTALL_CHECK_FILES[1],))
+    assert bc.missing_install_files(d, "1.1.200") == [INSTALL_CHECK_FILES[1]]
+
+
+def test_update_check_catches_wrong_or_missing_manifest(tmp_path):
+    from core.updater import INSTALL_MANIFEST
+    d = _fake_dist(tmp_path, version="1.1.199")
+    assert bc.missing_install_files(d, "1.1.200") == [f"{INSTALL_MANIFEST} 에 버전 1.1.200 이 적혀 있지 않음"]
+    d2 = _fake_dist(tmp_path / "b", skip=(INSTALL_MANIFEST,))
+    assert bc.missing_install_files(d2, "1.1.200") == [INSTALL_MANIFEST]
+
+
+def test_update_check_matches_what_the_batch_checks(tmp_path):
+    """배치 파일이 확인하는 경로와 빌드 검사가 보는 경로가 같은 상수에서 나온다 (따로 놀지 않게)."""
+    from pathlib import PureWindowsPath
+    from core import updater as u
+    up = u.Updater()
+    bat = up.write_script(tmp_path / "DaytradeBot-Setup-1.1.200.exe", PureWindowsPath(r"C:\P\DaytradeBot\DaytradeBot.exe"),
+                          tmp_path / "DaytradeBot-Setup-1.1.199.exe", "1.1.200")
+    txt = bat.read_bytes().decode("utf-8")
+    for f in u.INSTALL_CHECK_FILES:
+        assert f'if exist "C:\\P\\DaytradeBot\\{f}"' in txt
+    assert f'findstr /C:"1.1.200" "C:\\P\\DaytradeBot\\{u.INSTALL_MANIFEST}"' in txt
+    # 12-10 부터 설치돼 있는 버전들이 확인하는 경로: 빼거나 바꾸면 안 된다
+    assert "_internal\\ui\\static\\app.js" in u.INSTALL_CHECK_FILES
+    assert "_internal\\webview\\lib\\runtimes\\win-arm64\\native\\WebView2Loader.dll" in u.INSTALL_CHECK_FILES
+
+
+def test_workflow_checks_update_conditions_and_caps_builder():
+    assert "--dist dist\\DaytradeBot --version ${{ steps.ver.outputs.version }}" in WF
+    assert '"pyinstaller>=6.10,<7"' in WF
+    req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    for name in ("aiohttp", "cryptography", "pywebview", "pystray", "Pillow"):
+        line = next(ln for ln in req.splitlines() if ln.startswith(name))
+        assert ",<" in line.split(";")[0], line               # 큰 버전을 묶어 둔다
+
+
+# ---------------------------------------------------------------- 켜 보기 도구: 사본에서 켜기 · 한 번 더 실행 판정
+def test_smoke_runs_from_a_copy_not_the_build_folder(tmp_path):
+    src = tmp_path / "dist" / "DaytradeBot"
+    (src / "_internal" / "ui").mkdir(parents=True)
+    (src / "_internal" / "ui" / "x.txt").write_text("1", encoding="utf-8")
+    exe = src / "DaytradeBot.exe"
+    exe.write_bytes(b"MZ")
+    out = smoke.stage_copy(exe, tmp_path / "run")
+    assert out == tmp_path / "run" / "app" / "DaytradeBot.exe" and out.is_file()
+    assert (out.parent / "_internal" / "ui" / "x.txt").is_file()
+    (out.parent / "_internal" / "made_while_running.pyc").write_bytes(b"x")     # 켜는 동안 생긴 파일
+    assert sorted(p.name for p in (src / "_internal").iterdir()) == ["ui"]      # 배포 폴더에는 섞이지 않는다
+    one = tmp_path / "dist1" / "DaytradeBot.exe"
+    one.parent.mkdir()
+    one.write_bytes(b"MZ")
+    assert smoke.stage_copy(one, tmp_path / "run1").read_bytes() == b"MZ"
+
+
+def test_smoke_judge_again():
+    ok_log = "INFO main: 한 번 더 실행되어 창을 앞으로 가져왔습니다\n"
+    assert smoke.judge_again(True, 0, 0.8, ok_log) == []
+    assert smoke.judge_again(True, 0, 0.8, "INFO main: 한 번 더 실행되어 트레이에서 창을 다시 열었습니다\n", tray=True, trayed=True) == []
+    assert any("끝나지 않았습니다" in x for x in smoke.judge_again(True, None, 25.0, ok_log))
+    assert any("기록이 없습니다" in x for x in smoke.judge_again(True, 0, 14.5, ""))
+    assert any("꺼졌습니다" in x for x in smoke.judge_again(False, 0, 1.0, ok_log))
+    assert any("트레이로 숨었다는" in x for x in smoke.judge_again(True, 0, 1.0, ok_log, tray=True, trayed=False))
+    assert any("가져오지 못함" in x for x in smoke.judge_again(True, 0, 1.0, ok_log + "WARNING main: 창을 앞으로 가져오지 못함 (같은 실패는…)\n"))

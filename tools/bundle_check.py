@@ -8,7 +8,9 @@
   폴더를 모듈 검색 경로에 넣지 않아 패키지를 찾지 못하고, 경고도 없다). `python -m PyInstaller` 로 불러야 동작한다.
 
 쓰는 법
-  python tools/bundle_check.py dist\\DaytradeBot\\DaytradeBot.exe --static dist\\DaytradeBot\\_internal\\ui\\static
+  python tools/bundle_check.py dist\\DaytradeBot\\DaytradeBot.exe --static dist\\DaytradeBot\\_internal\\ui\\static ^
+      --dist dist\\DaytradeBot --version 1.1.176
+  --dist: 설치 폴더가 될 폴더. 이미 설치된 예전 버전이 업데이트할 때 확인하는 파일(core/updater.py INSTALL_CHECK_FILES)이 있는지 본다
   (빠진 것이 있으면 목록을 찍고 1 로 끝난다. exe 를 읽을 수 없으면 경고만 하고 0: 검사 도구 탓에 배포가 막히지 않게)
 
 테스트(tests/test_bundle_check.py)는 여기의 함수로 저장소 쪽 규칙을 본다: 우리 패키지가 워크플로의 수집 목록에 모두 있는지,
@@ -133,6 +135,24 @@ def missing_static(static_dir: str | os.PathLike, root: Path = ROOT) -> list[str
                   if p.is_file() and not (dst / p.relative_to(src)).is_file())
 
 
+def missing_install_files(dist: str | os.PathLike, version: str = "") -> list[str]:
+    """이미 설치된 예전 버전이 새 버전을 깔 때 확인하는 것 가운데 빠진 것 (core/updater.py 의 INSTALL_CHECK_FILES).
+    하나라도 빠지면 모든 PC 의 업데이트가 '설치 안 됨'으로 끝나 이전 버전으로 되돌아간다 (쓰는 라이브러리가 파일 위치를 바꿀 때)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from core.updater import INSTALL_CHECK_FILES, INSTALL_MANIFEST
+    d = Path(dist)
+    out = [f for f in INSTALL_CHECK_FILES if not d.joinpath(*f.split("\\")).is_file()]
+    try:
+        txt = (d / INSTALL_MANIFEST).read_text(encoding="utf-8-sig")
+    except OSError:
+        out.append(INSTALL_MANIFEST)
+    else:
+        if version and f'"{version}"' not in txt:
+            out.append(f"{INSTALL_MANIFEST} 에 버전 {version} 이 적혀 있지 않음")
+    return out
+
+
 def _utf8_out() -> None:
     """Windows CI 의 표준 출력은 한글을 못 쓰는 인코딩(cp1252)일 수 있다: 한글을 찍다가 도구가 죽지 않게 UTF-8 로 바꾼다."""
     for st in (sys.stdout, sys.stderr):
@@ -147,10 +167,14 @@ def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
         return 2
-    exe, static = argv[0], ""
-    if "--static" in argv:
-        i = argv.index("--static")
-        static = argv[i + 1] if i + 1 < len(argv) else ""
+    exe = argv[0]
+
+    def opt(name: str) -> str:
+        if name in argv:
+            i = argv.index(name)
+            return argv[i + 1] if i + 1 < len(argv) else ""
+        return ""
+    static, dist, version = opt("--static"), opt("--dist"), opt("--version")
     bad = 0
     miss = missing_modules(exe)
     if miss is None:
@@ -168,6 +192,13 @@ def main(argv: list[str]) -> int:
             print(f"[bundle_check] 화면 파일 {len(ms)}개가 설치 폴더에 없음: " + ", ".join(ms[:10]))
         else:
             print("[bundle_check] 화면 파일 모두 들어 있음")
+    if dist:
+        mi = missing_install_files(dist, version)
+        if mi:
+            bad = 1
+            print("[bundle_check] 설치된 예전 버전의 업데이트 확인 조건을 못 채움 (모든 PC 의 업데이트가 되돌아갑니다): " + ", ".join(mi))
+        else:
+            print("[bundle_check] 업데이트 확인 조건(설치 목록·필수 파일) 충족")
     return bad
 
 

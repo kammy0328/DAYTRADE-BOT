@@ -2,7 +2,7 @@
 chcp 65001 > nul
 REM 단타봇 Windows exe 빌드 (PyInstaller, onedir)
 cd /d %~dp0\..
-python -m pip install -r requirements.txt pyinstaller || exit /b 1
+python -m pip install -r requirements.txt "pyinstaller>=6.10,<7" || exit /b 1
 python -m pytest -q || (echo 테스트 실패로 빌드를 중단합니다 & exit /b 1)
 REM python -m PyInstaller 로 부른다 (pyinstaller 명령은 --collect-submodules 가 우리 패키지를 찾지 못한다. .github\workflows\release.yml 참고)
 python -m PyInstaller --noconfirm --clean --windowed --name DaytradeBot ^
