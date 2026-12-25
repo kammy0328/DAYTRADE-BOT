@@ -8,12 +8,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta
 
 from backtest.market_replay import ReplayDataset
 from broker.base_client import BrokerError
 from broker.toss_client import TossClient
 from storage.logger_db import LoggerDB
+
+log = logging.getLogger("dataset")
 
 MARKETS_OF = {"KR": ("KOSPI", "KOSDAQ"), "US": ("NYSE", "NASDAQ", "AMEX")}
 
@@ -31,6 +34,15 @@ _DAILY_TTL = 2 * 3600                    # 메모리를 오래 잡지 않게 (�
 # PC 기록: 다시 켠 지 10분 뒤 '_fetch_daily.fd' 작업 7,258개가 줄 서 있었고, 밤 사이 조합 탐색이 시작될 때마다 같은 일이 되풀이됐다.
 # 장이 닫힌 뒤에 받은 일봉은 다음 장이 열릴 때까지 바뀌지 않으므로 그동안은 파일의 것을 다시 쓴다 (장중에는 예전처럼 2시간).
 DISK_CACHE = True
+# 12-26 PC 기록(1.1.184): 다시 켠 직후 미국(03:19 저장, 5,040종목)·국내(03:27 저장, 2,553종목) 일봉을 또 처음부터 받았다.
+# 국내는 쓸 수 있는 파일이 있었는데도(동전주 분봉 쌓기는 켠 지 4초 만에 끝남) 조합 탐색이 일봉 78개로 다시 받았다
+# → 그 파일이 '최근 2일'(일봉 22개)만 찾는 계산이 받아 둔 것이었다고 본다. 미국은 왜 다시 받았는지 기록만으로는 알 수 없었다
+# (그래서 아래에서 새로 받을 때 까닭을 기록에 남긴다).
+# 호출 수는 종목당 1번으로 같으므로, 누가 받든 가장 긴 기간(자동 판단 LOOKBACK 60거래일 + 여유 2일)만큼 받아 둔다
+# → 한 번 받은 파일을 모든 계산이 쓴다.
+DAILY_FLOOR_DAYS = 62
+_DAILY_LOCKS: dict = {}                            # 같은 시장 일봉을 두 곳에서 동시에 받지 않게 (이벤트 루프마다 새로)
+_DISK_WHY: dict[str, str] = {}                     # 파일을 못 쓴 까닭 (기록용): 경로 → 문구
 _CLOSE_HM = {"KR": (15, 30), "US": (16, 0)}        # 정규장 마감. 일찍 닫는 날은 모른다 → 그런 날은 2시간 규칙만 적용돼 안전
 _SETTLE_MIN = 30                                   # 마감 뒤 이만큼 지나 받은 것만 '마감 뒤에 받은 것'으로 친다
 
@@ -62,6 +74,16 @@ def _closed_since(market: str, tz, open_hm: str, now: datetime | None = None) ->
     return at(d, ch, cm) + timedelta(minutes=_SETTLE_MIN)
 
 
+def _daily_lock(market: str) -> asyncio.Lock:
+    loop = id(asyncio.get_running_loop())
+    if _DAILY_LOCKS.get("loop") != loop:
+        _DAILY_LOCKS.clear()
+        _DAILY_LOCKS["loop"] = loop
+    if market not in _DAILY_LOCKS:
+        _DAILY_LOCKS[market] = asyncio.Lock()
+    return _DAILY_LOCKS[market]
+
+
 def _disk_path(src: str, market: str):
     """일봉 파일 자리: 기록 DB 옆 cache 폴더. 메모리 DB(테스트)면 None."""
     from pathlib import Path
@@ -88,19 +110,33 @@ def _load_daily_disk(path, need_n: int, valid_from: float | None, now_ts: float)
     valid_from: 지금의 닫힌 구간이 시작된 시각 (그 뒤에 받은 것이면 다시 씀). None(장중)이면 받은 지 2시간 안의 것만."""
     import gzip
     import json
+    why = _DISK_WHY
+    key = str(path)
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
             d = json.load(f)
         at, n = float(d["at"]), int(d["n"])
-        if d.get("v") != 1 or n < need_n or at > now_ts + 60:
+        if d.get("v") != 1 or at > now_ts + 60:
+            why[key] = "파일 형식이 다름"
+            return None
+        if n < need_n:
+            why[key] = f"파일의 일봉 {n}개 < 필요한 {need_n}개"
             return None
         fresh = now_ts - at < _DAILY_TTL
         if not fresh and (valid_from is None or at < valid_from):
+            age = (now_ts - at) / 3600
+            why[key] = (f"받은 지 {age:.1f}시간, 지금은 정규장 시간대라 2시간까지만 씀" if valid_from is None
+                        else f"받은 지 {age:.1f}시간, 그 뒤에 장이 한 번 열렸다 닫힘")
             return None
         daily = {s: [{"t": datetime.fromisoformat(r[0]), "o": r[1], "h": r[2], "l": r[3], "c": r[4], "v": r[5]} for r in v]
                  for s, v in d["daily"].items()}
+        why.pop(key, None)
         return at, n, dict(d["syms"]), daily
-    except (OSError, ValueError, KeyError, TypeError, IndexError, EOFError):
+    except FileNotFoundError:
+        why[key] = "받아 둔 파일이 없음"
+        return None
+    except (OSError, ValueError, KeyError, TypeError, IndexError, EOFError) as e:
+        why[key] = f"파일을 읽지 못함 ({type(e).__name__})"
         return None                           # 없거나 깨진 파일 → 새로 받는다
 
 
@@ -238,15 +274,33 @@ def _bar(c: dict) -> dict:
     return {"t": datetime.fromisoformat(c["ts"]), "o": c["o"], "h": c["h"], "l": c["l"], "c": c["c"], "v": c["v"]}
 
 
-def _missing_days(store, need: list) -> dict:
-    """종목 → 분봉을 다 받지 못해 새로 받아야 할 날짜들 (작업 스레드에서). 12-26: 예전 _cached_bars 는 이것을 알아내려고
-    전 종목·전 기간 분봉을 dict 로 읽어 올렸다 (PC 에서 6GB). 이제 날짜별 줄 수만 센다 (색인만 읽는다)."""
+# 분봉이 300개가 안 되는 '얇은 날'을 다시 받아 봤는데 그대로였으면, 이 시간 동안은 다시 받지 않는다 (storage.logger_db.mark_tried).
+# 영영 건너뛰지는 않는다: 하루에 한 번쯤은 다시 받아 보므로, 받다가 일부만 들어온 날이 있어도 스스로 채워진다.
+THIN_RETRY_S = 20 * 3600
+_THIN_LOGGED: dict = {}                    # (시장, 본 계산/동전주) → 마지막으로 기록에 남긴 때 (monotonic)
+
+
+def _missing_days(store, need: list, skip: set | None = None) -> tuple[dict, int]:
+    """(종목 → 분봉을 다 받지 못해 새로 받아야 할 날짜들, 건너뛴 날 수) (작업 스레드에서). 12-26: 예전 _cached_bars 는
+    이것을 알아내려고 전 종목·전 기간 분봉을 dict 로 읽어 올렸다 (PC 에서 6GB). 이제 날짜별 줄 수만 센다 (색인만 읽는다).
+    skip: 최근에 다시 받아 봤지만 그대로였던 (종목, 날짜) → 이번에는 받지 않는다."""
     miss: dict[str, list] = {}
+    skipped = 0
     for s in need:
         todo = store.missing(s)
+        if skip and todo:
+            keep = [d for d in todo if (s, d.isoformat()) not in skip]
+            skipped += len(todo) - len(keep)
+            todo = keep
         if todo:
             miss[s] = todo
-    return miss
+    return miss, skipped
+
+
+def _recount(store, symbol: str, days: list) -> dict:
+    """새로 받은 뒤 그 종목의 날짜별 줄 수 (작업 스레드에서)."""
+    store.forget(symbol)                                  # 새로 받은 종목은 줄 수·조각을 다시 읽게
+    return {d: store.count(symbol, d) for d in days}
 
 
 def _real_index_bars(db, ib: dict, days: list, tz, oh: int, om: int) -> dict[str, int]:
@@ -293,35 +347,43 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         for k in [k for k, v in _DAILY.items() if _time.time() - v[4] >= _DAILY_TTL]:
             del _DAILY[k]                     # 메모리에 올린 지 2시간이 지난 것은 내려놓는다 (필요하면 파일에서 다시 읽음)
         key = (market, datetime.now(tz).date().isoformat())
-        hit = _DAILY.get(key)
         disk = _disk_path(src, market) if DISK_CACHE and getattr(settings, "mode", "") != "demo" else None
         since = _closed_since(market, tz, settings.profile.open_hm) if disk is not None else None
         since_ts = since.timestamp() if since is not None else None
 
         def usable(at: float) -> bool:        # 받은 지 2시간 안이거나, 지금의 닫힌 구간 안에서 받은 것
             return _time.time() - at < _DAILY_TTL or (since_ts is not None and at >= since_ts)
-        if hit is not None and usable(hit[0]) and hit[1] >= n_days + 20:
-            syms, daily = dict(hit[2]), dict(hit[3])
-            progress(f"종목 {len(syms)}개 일봉: 오늘 받은 것 다시 씀")
-        else:
-            got = None
-            if disk is not None:
-                got = await asyncio.to_thread(_load_daily_disk, disk, n_days + 20, since_ts, _time.time())
-            if got is not None:
-                at, n_have, syms, daily = got
-                progress(f"종목 {len(syms)}개 일봉: 받아 둔 파일을 다시 씀")
+        # 같은 시장 일봉을 두 계산(예: 조합 탐색과 동전주 분봉 쌓기)이 동시에 받지 않게 차례로: 뒤에 온 쪽은 앞이 받은 것을 쓴다
+        async with _daily_lock(market):
+            hit = _DAILY.get(key)
+            if hit is not None and usable(hit[0]) and hit[1] >= n_days + 20:
+                syms, daily = dict(hit[2]), dict(hit[3])
+                progress(f"종목 {len(syms)}개 일봉: 오늘 받은 것 다시 씀")
             else:
-                syms, daily, fails = await _fetch_daily(cli, market, n_days, progress)
-                at, n_have = _time.time(), n_days + 20
-                # 빠진 종목이 많은 채로(허용 IP 차단·한도 초과가 이어질 때) 파일에 남기면 다음 장까지 그 모자란 것을 계속 쓰게 된다
-                if disk is not None and daily and fails <= max(5, len(syms) // 100):
-                    try:
-                        await asyncio.to_thread(_save_daily_disk, disk, at, n_have, dict(syms), dict(daily))
-                    except OSError as e:
-                        progress(f"일봉 파일 저장 실패 ({type(e).__name__}) → 다음에도 새로 받습니다")
-            for k in [k for k in _DAILY if k[0] == market]:
-                del _DAILY[k]
-            _DAILY[key] = (at, n_have, dict(syms), dict(daily), _time.time())
+                got = None
+                if disk is not None:
+                    got = await asyncio.to_thread(_load_daily_disk, disk, n_days + 20, since_ts, _time.time())
+                if got is not None:
+                    at, n_have, syms, daily = got
+                    progress(f"종목 {len(syms)}개 일봉: 받아 둔 파일을 다시 씀")
+                else:
+                    n_fetch = max(n_days, DAILY_FLOOR_DAYS)     # 받을 때는 넉넉히 (다음에 더 긴 기간을 찾는 계산도 이 파일을 쓰게)
+                    if disk is not None:
+                        log.info("%s 전 종목 일봉을 새로 받습니다 (%s)", market, _DISK_WHY.get(str(disk), "까닭 모름"))
+                    syms, daily, fails = await _fetch_daily(cli, market, n_fetch, progress)
+                    at, n_have = _time.time(), n_fetch + 20
+                    # 빠진 종목이 많은 채로(허용 IP 차단·한도 초과가 이어질 때) 파일에 남기면 다음 장까지 그 모자란 것을 계속 쓰게 된다
+                    if disk is not None and daily and fails <= max(5, len(syms) // 100):
+                        try:
+                            await asyncio.to_thread(_save_daily_disk, disk, at, n_have, dict(syms), dict(daily))
+                        except OSError as e:
+                            progress(f"일봉 파일 저장 실패 ({type(e).__name__}) → 다음에도 새로 받습니다")
+                            log.warning("%s 일봉 파일 저장 실패 (%s) → 다음에도 새로 받습니다", market, type(e).__name__)
+                    elif disk is not None and daily:
+                        log.warning("%s 일봉: 받지 못한 종목이 %d개라 파일에 남기지 않습니다 (다음에 다시 받음)", market, fails)
+                for k in [k for k in _DAILY if k[0] == market]:
+                    del _DAILY[k]
+                _DAILY[key] = (at, n_have, dict(syms), dict(daily), _time.time())
         sem = asyncio.Semaphore(8)
         today = datetime.now(tz).date()
         days, universe, prev_close = await asyncio.to_thread(_plan_days, daily, today, include_today, n_days, top_n,
@@ -350,20 +412,31 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
             if ":memory:" not in cache_path else None
         if store is None:
             raise RuntimeError("시세 묶음은 파일 DB 가 있어야 만들 수 있습니다 (메모리 DB 는 캐시를 다시 읽을 수 없음)")
-        miss = await asyncio.to_thread(_missing_days, store, need)
+        from core.repeat_log import first_warn
+        try:
+            tried = await asyncio.to_thread(db.tried_since, _time.time() - THIN_RETRY_S)
+        except Exception:  # noqa: BLE001 — 표시를 못 읽어도 묶음은 만든다 (예전처럼 얇은 날을 전부 다시 받을 뿐)
+            first_warn(log, "얇은 날 표시를 읽지 못해 이번에는 모자란 날을 전부 다시 받습니다", key="thin-read")
+            tried = set()
+        miss, n_skip = await asyncio.to_thread(_missing_days, store, need, tried)
+        n_todo = sum(len(v) for v in miss.values())
+        n_same = [0]
 
         async def fm(s):
             todo = miss.get(s)
             if not todo:
                 return
+            had = {d: store.count(s, d) for d in todo}    # 받기 전 줄 수 (_missing_days 가 이미 세어 둔 값)
+            clean = []                                    # 장이 끝나고 30분 뒤에, 오류 없이 끝까지 받은 날
             for d in todo:
                 start, end = _day_span(d, tz, oh, om)
-                got, before = [], end
+                got, before, ok = [], end, True
                 async with sem:
                     for _ in range(3):
                         try:
                             chunk = [c for c in await cli.get_candles_1m(s, 200, before=before) if c["t"].date() == d]
                         except BrokerError:
+                            ok = False
                             break
                         if not chunk:
                             break
@@ -372,8 +445,27 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                             break
                         before = chunk[0]["t"] - timedelta(minutes=1)
                 db.cache_candles(s, "1m", [(c["t"].isoformat(), c["o"], c["h"], c["l"], c["c"], c["v"]) for c in got])
-            store.forget(s)                               # 새로 받은 종목은 줄 수·조각을 다시 읽게
+                if ok and _time.time() >= end.timestamp() + _SETTLE_MIN * 60:
+                    clean.append(d)
+            now_n = await asyncio.to_thread(_recount, store, s, todo)
+            # 다시 받아 봤는데 늘어난 봉이 없는 날(그리고 봉이 하나라도 있는 날)만 '그대로'로 적는다 → THIN_RETRY_S 동안 건너뜀.
+            # 처음 받은 날·봉이 늘어난 날은 적지 않는다: 다음에 한 번 더 받아 보고 그대로일 때 적는다 (두 번 본 뒤에만 믿음)
+            same = [(s, d.isoformat(), _time.time(), now_n[d]) for d in clean if now_n[d] == had[d] and now_n[d] > 0]
+            if same:
+                try:
+                    db.mark_tried(same)
+                    n_same[0] += len(same)
+                except Exception:  # noqa: BLE001 — 못 적으면 다음에 한 번 더 받을 뿐
+                    first_warn(log, "얇은 날 표시를 적지 못했습니다 (다음에 다시 받아 봅니다)", key="thin-write")
         await _pool(need, fm, 8)
+        # 많이 받았을 때는 늘, 많이 건너뛰었을 때는 시장마다 한 시간에 한 번만 기록에 남긴다 (묶음을 만들 때마다 한 줄씩 쌓이지 않게)
+        lkey = "lane" if getattr(settings, "lane", "") else "main"
+        quiet = _time.monotonic() - _THIN_LOGGED.get((market, lkey), -1e9) < 3600
+        if n_todo >= 200 or (n_skip >= 200 and not quiet):
+            if n_todo < 200:
+                _THIN_LOGGED[(market, lkey)] = _time.monotonic()
+            log.info("%s 분봉: 모자란 날 %s개를 받음 (그중 %s개는 다시 받아도 그대로 → %d시간 동안 건너뜀) · 이번에 건너뛴 날 %s개",
+                     market, f"{n_todo:,}", f"{n_same[0]:,}", THIN_RETRY_S // 3600, f"{n_skip:,}")
         # (캐시 DB 는 문장마다 바로 반영되는 WAL 방식이라, 새로 받은 분봉은 BarStore 의 다른 연결에서도 곧바로 보인다)
         ib, ipc = {}, {}
         if market == "KR":

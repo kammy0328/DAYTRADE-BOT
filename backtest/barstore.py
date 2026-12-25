@@ -206,10 +206,10 @@ class BarStore:
         n = self._count.get(k)
         if n is None:
             a, b = self.span(day)
-            with self._lock:
+            with self._lock:               # 적는 것도 잠금 안에서: forget 이 다른 스레드에서 이 표를 훑는 중일 수 있다
                 n = self._db().execute("SELECT COUNT(*) FROM candles_cache WHERE symbol=? AND interval='1m' AND ts>=? AND ts<?",
                                        (symbol, a, b)).fetchone()[0]
-            self._count[k] = n
+                self._count[k] = n
         return n
 
     def missing(self, symbol: str) -> list:
@@ -267,7 +267,7 @@ class BarStore:
             with self._lock:
                 r = self._db().execute(f"SELECT (SELECT o {q} ORDER BY ts LIMIT 1), MAX(h), MIN(l), "
                                        f"(SELECT c {q} ORDER BY ts DESC LIMIT 1) {q}", (symbol, a, b)).fetchone()
-            x = self._ohlc[k] = tuple(r) if r and r[0] is not None else (0.0, 0.0, 0.0, 0.0)
+                x = self._ohlc[k] = tuple(r) if r and r[0] is not None else (0.0, 0.0, 0.0, 0.0)
         return x
 
     def rows(self, symbol: str) -> list[dict]:

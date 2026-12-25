@@ -216,6 +216,28 @@ class LoggerDB:
                 "INSERT OR REPLACE INTO candles_cache(symbol,interval,ts,o,h,l,c,v) VALUES(?,?,?,?,?,?,?,?)",
                 [(symbol, interval, *r) for r in rows])
 
+    # 12-26: '얇은 날' 표시 (분봉 캐시 DB 에서만 쓴다 → 표는 처음 쓸 때 만든다).
+    # 분봉이 300개가 안 되는 (종목, 날짜)는 시세 묶음을 만들 때마다 다시 받았다: 거래가 뜸한 종목, 일찍 닫은 날(그날은 전 종목)이
+    # 영영 300개를 못 넘기 때문. PC 기록: 미국 묶음 한 번에 5분 넘게 같은 날들을 다시 받고 있었다 (03:45:08~03:50:31).
+    _TRIED_SQL = ("CREATE TABLE IF NOT EXISTS candles_tried(symbol TEXT NOT NULL, day TEXT NOT NULL, at REAL NOT NULL, "
+                  "n INTEGER NOT NULL, PRIMARY KEY(symbol, day))")
+
+    def mark_tried(self, rows: list[tuple]) -> None:
+        """rows: (종목, 날짜, 받은 시각, 캐시에 든 봉 수). 그 날 장이 끝난 뒤 다시 받아 봤는데 늘어난 봉이 없었다는 표시."""
+        if not rows:
+            return
+        with self._lock:
+            self._conn.execute(self._TRIED_SQL)
+            self._conn.executemany("INSERT OR REPLACE INTO candles_tried(symbol,day,at,n) VALUES(?,?,?,?)", rows)
+
+    def tried_since(self, since_ts: float) -> set[tuple[str, str]]:
+        """since_ts 뒤에 '다시 받아 봤지만 그대로'였던 (종목, 날짜). 한 달 넘은 표시는 지운다."""
+        with self._lock:
+            self._conn.execute(self._TRIED_SQL)
+            self._conn.execute("DELETE FROM candles_tried WHERE at < ?", (since_ts - 30 * 86400,))
+            return {(r[0], r[1]) for r in self._conn.execute("SELECT symbol, day FROM candles_tried WHERE at >= ?",
+                                                             (since_ts,)).fetchall()}
+
     def prune_candles(self, keep_days: int = 130) -> int:
         """오래된 분봉 캐시를 지운다 (자동 판단은 최근 60거래일만 쓴다). 일봉은 작아서 그대로 둔다. 지운 줄 수."""
         from datetime import datetime, timedelta
