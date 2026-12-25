@@ -1026,6 +1026,7 @@ class Engine:
         try:
             cal = await self.md.get_market_calendar(market=self.market)
             self.schedule.apply_calendar(cal)
+            self.__dict__["_cal_day"] = self.clock.now().date().isoformat()
             self.journal.write(self.clock.now(), "calendar", raw=cal, open=str(self.schedule.open_t),
                                close=str(self.schedule.close_t), note=self.schedule.calendar_note)
             if self.schedule.calendar_note:
@@ -2660,7 +2661,7 @@ class Engine:
         except Exception:  # noqa: BLE001
             return None
 
-    def _saver_cash_alert(self, day: str, need: float, bp: float, reserve: float, what: str) -> None:
+    def _saver_cash_alert(self, day: str, need: float, bp: float, reserve: float, what: str, when: str = "오늘 10시에") -> None:
         short = need - (bp - reserve)
         sv = self.saver
         if short <= 0:
@@ -2669,9 +2670,10 @@ class Engine:
                 sv.save()
             return
         dep = math.ceil(short / 1000) * 1000                  # 천 원 단위로 올림
-        msg = (f"장기 모으기: 오늘 10시에 {what} 사려면 증권 계좌에 {fmt_money(self.market, dep)} 입금해 주세요 "
+        msg = (f"장기 모으기: {when} {what} 사려면 증권 계좌에 {fmt_money(self.market, dep)} 입금해 주세요 "
                f"(필요 {fmt_money(self.market, need)} · 주문가능 {fmt_money(self.market, bp)}"
-               + (f" · 단타 운용 몫 {fmt_money(self.market, reserve)} 남김" if reserve > 0 else "") + ")")
+               + (f" · 단타 운용 몫 {fmt_money(self.market, reserve)} 남김" if reserve > 0 else "") + ")"
+               + (" 입금되면 오늘 장중에 자동으로 삽니다." if when == "지금" else ""))
         old = sv.st.get("cash") or {}
         sv.st["cash"] = {"day": day, "deposit": dep, "need": need, "bp": bp, "msg": msg}
         sv.save()
@@ -2681,49 +2683,102 @@ class Engine:
 
     @staticmethod
     def _weekdays_left(now, include_today: bool) -> int:
-        """이번 달 남은 평일 수 (공휴일은 모름 → '약')."""
-        import calendar
-        last = calendar.monthrange(now.year, now.month)[1]
-        start = now.day if include_today else now.day + 1
-        return sum(1 for d in range(start, last + 1) if date(now.year, now.month, d).weekday() < 5)
+        """이번 달 남은 거래일 수 (주말·알려진 휴장일 제외. 임시공휴일은 모름 → '약')."""
+        from core import krx_days
+        return krx_days.left_in_month(now.date(), include_today)
 
-    def _saver_month(self, now, bp: float) -> dict:
-        """이번 달 끝까지 끊김 없이 사려면 계좌에 있어야 할 돈 (12-23 사용자 요청: 월간 입금 계획).
-        아직 안 쓴 모은 돈 + 남은 거래일 × 하루 금액 (오늘 적립했으면 오늘은 빼고) − 주문가능(단타 몫 제외)."""
+    def _saver_pending(self, now) -> bool:
+        """오늘 장기 모으기 차례가 아직 남았나: 거래일이고, 오늘 차례를 끝내지 않았고, 장이 끝나기 전."""
+        from core import krx_days
+        d = now.date()
+        if not krx_days.is_trading_day(d):
+            return False
+        if self.schedule.holiday and self.__dict__.get("_cal_day", d.isoformat()) == d.isoformat():
+            return False                                   # 토스 캘린더가 오늘 휴장이라고 함 (임시공휴일 등)
+        close = getattr(self.schedule, "close_t", None) or dtime(15, 30)
+        return self.saver.st.get("done_day") != d.isoformat() and now.time() < close
+
+    def _saver_month(self, now, bp: float, asks: dict | None = None) -> dict:
+        """이번 달에 실제로 사게 될 것과 그 돈, 그리고 다음 매수 (12-25: 지금 가격·하루 금액 그대로 미리 돌려 본다).
+        12-23 판은 '모은 돈 + 남은 평일 × 하루 금액'을 필요한 돈으로 봤다. 하루 금액이 작으면 이번 달에 살 차례가 없는데도
+        입금하라고 했다 (12-24: 하루 1,000원 · 남은 4일 · '5,000원 입금' 안내. 실제 다음 매수는 약 50거래일 뒤)."""
+        from core import krx_days
+        from execution.saver import plan_text
         sv = self.saver
-        day = now.date().isoformat()
-        today_open = sv.st.get("funded_day") != day and now.weekday() < 5 and not self.schedule.holiday
-        days = self._weekdays_left(now, today_open)
-        pool = max(0.0, sum(float(i["carry"]) for i in sv.active()))
-        need = pool + days * float(sv.st.get("amount") or 0.0)
+        d = now.date()
+        day = d.isoformat()
+        pending = self._saver_pending(now)
+        days = krx_days.left_in_month(d, pending)
         avail = max(0.0, bp - self._saver_reserve())
-        dep = max(0.0, math.ceil((need - avail) / 1000) * 1000) if need > avail else 0.0
-        return {"month": now.strftime("%Y-%m"), "days": days, "need": round(need), "available": round(avail), "deposit": dep,
-                "at": now.isoformat(timespec="minutes")}
+        out = {"month": now.strftime("%Y-%m"), "days": days, "available": round(avail), "at": now.isoformat(timespec="minutes"),
+               "amount": int(sv.st.get("amount") or 0), "need": 0, "deposit": 0.0, "buys": [], "next": None}
+        names = {i["symbol"]: i["name"] for i in sv.st["basket"]}
+        dates = krx_days.trading_days(d, 262, include_start=pending)            # 차례 → 날짜 (어림)
+
+        def row(x: dict) -> dict:
+            when = dates[x["turn"]] if x["turn"] < len(dates) else None
+            return {"in": x["turn"] + (0 if pending else 1), "date": when.isoformat() if when else "",
+                    "what": " · ".join(f"{names.get(k, k)} {q}주" for k, q in x["buys"].items()),
+                    "cost": round(x["cost"] * 1.01)}                              # 살 때와 같은 여유(1%)
+        asks = asks or {}
+        sim = sv.simulate(asks, days, pending, day) if days > 0 else []
+        out["buys"] = [row(x) for x in sim]
+        need = float(sum(r["cost"] for r in out["buys"]))
+        out["need"] = round(need)
+        out["deposit"] = float(math.ceil((need - avail) / 1000) * 1000) if need > avail else 0.0
+        nx = sim[0] if sim else sv.forecast(asks, pending, day)
+        out["next"] = row(nx) if nx else None
+        out["text"] = plan_text(out, lambda x: fmt_money(self.market, x))
+        return out
 
     async def _saver_month_check(self, now) -> None:
         """30분마다 이번 달 계획을 다시 계산 (장기 투자 탭·텔레그램 메뉴). 그 달 첫 거래일 아침에 한 번 텔레그램."""
+        from core import krx_days
         sv = self.saver
         if self.clock.monotonic() < self.__dict__.get("_sv_month_at", 0.0):
             return
         self.__dict__["_sv_month_at"] = self.clock.monotonic() + 1800
+        asks = {}
         try:
             bp = await self.trading.get_buying_power(market=self.market)
+            for it in list(sv.active()):
+                px = await self._saver_ask(it["symbol"])
+                if px:
+                    asks[it["symbol"]] = px
         except BrokerError:
+            asks = {}
+        if not asks or len(asks) < len(sv.active()):       # 가격을 다 못 읽으면 어림이 틀어진다 → 5분 뒤 다시 (전 계획은 그대로 둠)
+            self.__dict__["_sv_month_at"] = self.clock.monotonic() + 300
             return
-        mp = self._saver_month(now, bp)
+        mp = self._saver_month(now, bp, asks)
         sv.st["month"] = mp
         sv.save()
-        first_wd = next(d for d in range(1, 8) if date(now.year, now.month, d).weekday() < 5)
-        if now.day == first_wd and now.time() >= self.CASH_CHECK_FROM and sv.st.get("month_told") != mp["month"]:
+        if now.date() == krx_days.first_in_month(now.date()) and now.time() >= self.CASH_CHECK_FROM \
+                and sv.st.get("month_told") != mp["month"]:
             sv.st["month_told"] = mp["month"]
             sv.save()
-            msg = (f"장기 모으기 {now.month}월 입금 계획: 남은 거래일 약 {mp['days']}일 × 하루 {fmt_money(self.market, sv.st.get('amount') or 0)}"
-                   f" + 모은 돈 → 필요 {fmt_money(self.market, mp['need'])} · 주문가능 {fmt_money(self.market, mp['available'])}"
-                   + (f"\n이번 달 끊김 없이 사려면 {fmt_money(self.market, mp['deposit'])} 입금해 주세요" if mp["deposit"] > 0
-                      else "\n이번 달은 지금 돈으로 충분합니다"))
-            self.log("info", msg.replace("\n", " · "), "save")
+            msg = f"장기 모으기 {now.month}월 계획: {mp['text']}"
+            self.log("info", msg, "save")
             self.notifier.fire("SAVE_CASH", msg, 0)
+
+    async def _calendar_today(self, day: str) -> bool:
+        """오늘 장이 열리는 날인가 (토스 장 운영 캘린더). 캘린더는 08:40 '장 시작 준비' 때 받는데 입금 안내는 07:30 부터라,
+        휴장일 아침에는 어제 값(휴장 아님)으로 입금하라고 할 수 있었다 → 그날 처음 볼 때 한 번 받는다. 못 받으면 False (2분 뒤 다시)."""
+        if self.__dict__.get("_cal_day") != day:
+            get = getattr(self.md, "get_market_calendar", None)
+            if get is None:
+                return not self.schedule.holiday
+            if self.clock.monotonic() < self.__dict__.get("_cal_retry", 0.0):
+                return False
+            try:
+                self.schedule.apply_calendar(await get(market=self.market))
+            except BrokerError:
+                self.__dict__["_cal_retry"] = self.clock.monotonic() + 120
+                return False
+            self.__dict__["_cal_day"] = day
+            if self.schedule.holiday:
+                self.log("info", "오늘은 휴장일입니다 (장기 모으기 입금 안내 쉼)", "save")
+        return not self.schedule.holiday
 
     async def _saver_cash_check(self) -> None:
         sv = self.saver
@@ -2732,9 +2787,11 @@ class Engine:
         now = self.clock.now()
         day = now.date().isoformat()
         await self._saver_month_check(now)
-        if self.schedule.holiday or now.weekday() >= 5 or now.time() < self.CASH_CHECK_FROM or now.time() >= self._saver_start():
+        if now.weekday() >= 5 or now.time() < self.CASH_CHECK_FROM or now.time() >= self._saver_start():
             return
         if sv.st.get("done_day") == day or sv.busy:
+            return
+        if not await self._calendar_today(day):
             return
         if (sv.st.get("cash") or {}).get("day") not in (None, day):          # 지난 날 안내는 지운다
             sv.st["cash"] = None
@@ -2774,7 +2831,7 @@ class Engine:
                 px = await self._saver_price(it["symbol"])
                 if px:
                     it["px"] = px
-        if not sv.due(day, now.time()):
+        if not sv.due(day, now.time()) or self.clock.monotonic() < self.__dict__.get("_sv_retry_at", 0.0):
             return
         # 12-23 사용자 '다시 사게 해': 실거래 잠금이 켜져 있어도 장기 모으기는 산다. 잠금 때문에 단타가 정지 상태인 건
         # 이유가 아니므로 그때는 정지·실거래 시작 여부를 보지 않는다 (킬스위치는 그대로 따름)
@@ -2790,7 +2847,7 @@ class Engine:
             return
         sv.busy = True
         notes: list[str] = []
-        sv.st["cash"] = None                     # 사기 전 입금 안내는 지금 차례로 대신 (여기서 모자라면 다시 남김)
+        short = False                            # 계좌 돈이 모자라 못 산 몫이 있나
         try:
             sv.fund(day)
             bp = None
@@ -2826,9 +2883,11 @@ class Engine:
                 full = qty
                 qty = min(qty, int(max(0.0, bp - reserve) // (ask * 1.01)))
                 if qty < full:                                            # 돈이 모자라면 입금 안내 (같은 날 같은 금액은 한 번)
-                    self._saver_cash_alert(day, full * ask * 1.01, bp, reserve, f"{it['name']} {full}주")
+                    short = True
+                    self._saver_cash_alert(day, full * ask * 1.01, bp, reserve, f"{it['name']} {full}주", when="지금")
                 if qty <= 0:
-                    notes.append(f"{it['name']} 단타 운용 금액을 남겨 두려고 기다림 (주문가능 {fmt_money(self.market, bp)})")
+                    notes.append(f"{it['name']} 단타 운용 금액을 남겨 두려고 기다림 (주문가능 {fmt_money(self.market, bp)})" if reserve > 0
+                                 else f"{it['name']} 계좌 돈이 모자라 기다림 (주문가능 {fmt_money(self.market, bp)}, 입금되면 오늘 안에 삼)")
                     continue
                 got, px, fees, why = await self._saver_buy(sym, qty, ask)
                 if got > 0:
@@ -2840,7 +2899,16 @@ class Engine:
                     self.journal.write(now, "save_buy", s=sym, qty=got, px=px)
                 elif why:
                     notes.append(f"{it['name']} {why}")
-            sv.skip(day, f"{day} " + (" · ".join(notes) if notes else "살 것 없음") + f" · 모은 돈 {round(pool):,}원")
+            note = f"{day} " + (" · ".join(notes) if notes else "살 것 없음") + f" · 모은 돈 {round(pool):,}원"
+            if short:
+                # 12-25: 돈이 모자라 못 사면 그날 차례를 끝내 버려, 안내를 보고 입금해도 다음 거래일까지 사지 않았다
+                # → 차례를 끝내지 않고 5분마다 다시 본다 (오늘 몫은 한 번만 넣음, 입금되면 오늘 장중에 삼)
+                self.__dict__["_sv_retry_at"] = self.clock.monotonic() + 300
+                sv.skip(day, note, done=False)
+            else:
+                if sv.st.get("cash"):                 # 다 샀으면 입금 안내는 지운다
+                    sv.st["cash"] = None
+                sv.skip(day, note)
         except Exception as e:  # noqa: BLE001
             log.exception("saver: %r", e)
             sv.skip(day, f"오류로 오늘은 건너뜀: {e!r}")

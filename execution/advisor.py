@@ -33,6 +33,8 @@ SYSTEM = """너는 한 사람의 자동매매 프로그램 안에서 '자산 배
    토스 원화 ↔ 토스 달러는 환전, 업비트 ↔ 토스는 은행 이체다. 금액은 입력 잔고를 넘지 않게 1만원 단위로.
    작은 차이(총자산의 3% 미만)는 옮기지 않는다.
 3. 숫자는 입력에 있는 것만 쓰고 지어내지 않는다. 가격 예측·수익 보장은 하지 않는다.
+4. 입력에 '실거래 잠금'이 켜짐으로 있으면 바구니는 장기 모으기와 현금뿐이다. 옮길 돈은 장기 모으기에 실제로 필요한 만큼만 적고
+   (입력 '장기 모으기'의 '이번 달 살 돈'·'다음 매수'가 있으면 그 금액 기준), 필요 없으면 옮길 것을 비운다.
 JSON 형식:
 {"summary": "지금 판단 두세 문장", "targets": [{"bucket": "국내 단타", "pct": 20, "why": "한 줄"}],
  "moves": [{"from": "업비트 원화", "to": "토스 달러(미국 주식)", "krw": 300000, "urgency": "지금|이번 주|여유 있을 때", "why": "한 줄"}],
@@ -74,7 +76,12 @@ def _now_kst() -> datetime:
 
 
 def live_buckets(engines: dict, penny=None, hub=None, trend=None) -> list[str]:
-    """실제 돈으로 도는 바구니만. 가상으로 시험 중인 것은 실거래로 올라가면 저절로 들어온다."""
+    """실제 돈으로 도는 바구니만. 가상으로 시험 중인 것은 실거래로 올라가면 저절로 들어온다.
+    12-25: 실거래 잠금 중에는 단타·동전주·추세·코인이 실제로 사지 않으므로 장기 모으기와 현금만 남긴다
+    (잠금 중인데 12-24 에 '국내 단타 약 25만 원 · 미국 단타용 약 8만 원을 토스에 채웁니다' 라고 45만 원 이동을 권했다)."""
+    from core.live_lock import live_lock
+    if live_lock().on:
+        return ["장기 모으기", "현금"]
     out = []
     for m, b in (("KR", "국내 단타"), ("US", "미국 단타")):
         e = engines.get(m)
@@ -155,6 +162,7 @@ class Advisor:
             except Exception as e:  # noqa: BLE001
                 upbit = {"오류": repr(e)[:80]}
         total = (cur.get("total") or 0) + ((upbit or {}).get("합계") or 0) + self.st["cash"]
+        self.parts = {"toss": round(cur.get("total") or 0), "upbit": round((upbit or {}).get("합계") or 0), "cash": round(self.st["cash"])}
         out = {"시각(한국)": _now_kst().strftime("%Y-%m-%d %H:%M"), "총자산(원)": round(total), "토스": toss,
                "업비트": upbit or "키 없음 (설정 > 업비트)", "보유 현금(사용자 입력)": {"원": round(self.st["cash"]), "메모": self.st["cash_note"]},
                "환율": {"지금": fx}}
@@ -190,6 +198,12 @@ class Advisor:
         pl = getattr(r, "penny", None)
         buckets = live_buckets(engines, pl, hub, getattr(self.r, "trend", None))
         out["바구니"] = buckets
+        from core.live_lock import live_lock
+        if live_lock().on:
+            out["실거래 잠금"] = ("켜짐: 단타·동전주·추세·코인은 실제 매수를 하지 않는다. 지금 실제 돈이 필요한 곳은 장기 모으기뿐이다. "
+                             "사용자가 직접 풀기 전에는 그 바구니들에 돈을 두거나 옮기자고 하지 않는다.")
+            if isinstance(out.get("전략별 성적"), list):       # 잠긴 바구니의 지난 성적으로 비중을 정하지 않게
+                out["전략별 성적"] = [x for x in out["전략별 성적"] if "모으기" in str(x.get("전략", ""))]
         if "동전주" in buckets:
             out["동전주"] = {m: {k: (pl.view(m) or {}).get(k) for k in ("capital",)} for m in ("KR", "US")
                           if (pl.view(m) or {}).get("mode") == "live"}
@@ -212,6 +226,11 @@ class Advisor:
             v = sv.view()
             out["장기 모으기"] = {"켜짐": v["on"], "매 거래일 금액": v["amount"], "넣은 돈": round(v["invested"]),
                               "평가액": round(v["value"]), "바구니": [f"{i['name']} {i['weight'] * 100:.0f}%" for i in v["basket"] if i["weight"] > 0]}
+            mp = v.get("month") or {}
+            if mp.get("text"):                        # 12-25: 실제로 계좌에서 나갈 돈 (옮길 돈은 이 금액 기준으로)
+                out["장기 모으기"].update({"이번 달 살 돈": mp.get("need"), "토스 주문가능": mp.get("available"),
+                                      "이번 달 더 넣을 돈": round(mp.get("deposit") or 0), "다음 매수": mp.get("next"),
+                                      "계획": mp["text"]})
         return out
 
     # ------------------------------------------------------------------ 판단
@@ -240,7 +259,7 @@ class Advisor:
                 self._save()
                 return {"ok": False, "msg": self.error}
             res = self._clean(res, facts, facts.get("바구니"))
-            self.st["last"] = {**res, "at": time.time(), "total": facts.get("총자산(원)")}
+            self.st["last"] = {**res, "at": time.time(), "total": facts.get("총자산(원)"), "parts": getattr(self, "parts", None)}
             self.st["at"] = time.time()
             self.error = ""
             self._save()

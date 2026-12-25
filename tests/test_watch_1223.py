@@ -89,7 +89,8 @@ async def test_menu_buttons(tmp_path):
     t._started = 0
     await t.handle(msg("/menu"))
     kb = calls[-1][1]["reply_markup"]["inline_keyboard"]
-    assert [b["callback_data"] for row in kb for b in row] == ["menu:status", "menu:my", "menu:save", "menu:paper", "menu:alerts"]
+    assert [b["callback_data"] for row in kb for b in row] == ["menu:status", "menu:my", "menu:save", "menu:paper", "menu:alerts",
+                                                                 "menu:update"]          # 12-25: 업데이트 확인 추가
     assert await t.handle_button(_cq("menu:paper")) == "가상매매 성적 테스트"
     await t.handle_button(_cq("menu:alerts"))
     rows = calls[-1][1]["reply_markup"]["inline_keyboard"]

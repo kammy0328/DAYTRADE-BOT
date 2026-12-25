@@ -73,3 +73,31 @@ def test_saver_amount_is_stable(monkeypatch):
     kr.saver.st["funded_day"] = "2000-01-01"
     r._auto_capital(force=True)
     assert kr.saver.st["amount"] < 17_000                            # 다음 날엔 새 목표로
+
+
+def test_saver_amount_uses_the_same_total_as_the_allocation(monkeypatch):
+    """12-25: 배분 비중(8%)은 토스+업비트+보유 현금 전체 기준인데 금액은 토스 계좌(6.7만원)만으로 계산해 하루 1,000원에 머물렀다.
+    그리고 '2,000원 미만 차이는 무시'가 1,000 → 2,000원(두 배)도 막았다."""
+    from execution.saver import Saver, auto_change
+    r = object.__new__(M.Runner)
+    kr = _eng()
+    kr.saver = Saver(KV())
+    kr.saver.st.update(auto=True, on=True, amount=1_000)
+    kr.saver.st["basket"][0].update(shares=2, px=23_000.0, invested=46_000.0, carry=754.0)      # 모은 평가액 약 4.7만원
+    r.engines = {"KR": kr}
+    r.penny = None
+    monkeypatch.setattr(M, "set_env_value", lambda *a, **k: None)
+    monkeypatch.setattr("config.settings._env", lambda k, d=None, t=str: True)
+    r.assets = SimpleNamespace(now_view={"total": 66_936})
+    r.advisor = SimpleNamespace(st={"cash": 2_000_000, "last": {"targets": [{"bucket": "장기 모으기", "pct": 8}], "parts": {"upbit": 0}}})
+    r._auto_capital(force=True)
+    assert kr.saver.st["amount"] == 2_000            # (206.7만원 × 8% − 4.7만원) ÷ 60 ≈ 1,975원 → 2,000원
+    r.advisor = SimpleNamespace(st={"last": None})   # 배분 판단이 없으면 예전대로 토스 계좌의 10%
+    kr.saver.st["amount"] = 1_000
+    r._auto_capital(force=True)
+    assert kr.saver.st["amount"] == 1_000
+    # 흔들림 방지: 반올림 경계(1,500원)를 살짝 넘나드는 정도로는 바뀌지 않는다
+    assert auto_change(1_000, 1_000_000, 0.09, 0) is None          # 1,500원 → 그대로
+    assert auto_change(2_000, 1_000_000, 0.09, 0) is None
+    assert auto_change(1_000, 1_000_000, 0.12, 0) == 2_000         # 2,000원 → 바꿈
+    assert auto_change(17_000, 7_000_000, 0.15, 0) is None and auto_change(17_000, 9_000_000, 0.15, 0) == 22_000

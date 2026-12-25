@@ -60,10 +60,11 @@ def parse_sell(text: str) -> tuple[str, float | None, int | None]:
 MENU_KB = {"inline_keyboard": [
     [{"text": "📊 상태", "callback_data": "menu:status"}, {"text": "💼 내 주식", "callback_data": "menu:my"}],
     [{"text": "🌱 장기 모으기", "callback_data": "menu:save"}, {"text": "🧪 가상매매 성적", "callback_data": "menu:paper"}],
-    [{"text": "🔔 알림 설정", "callback_data": "menu:alerts"}]]}
+    [{"text": "🔔 알림 설정", "callback_data": "menu:alerts"}, {"text": "🆕 업데이트 확인", "callback_data": "menu:update"}]]}
 
 HELP = ("단타봇 원격 조작\n"
-        "/menu 버튼 메뉴 (상태·내 주식·장기 모으기·가상매매 성적·알림 설정)\n"
+        "/menu 버튼 메뉴 (상태·내 주식·장기 모으기·가상매매 성적·알림 설정·업데이트 확인)\n"
+        "/update 새 버전 확인 (있으면 '지금 업데이트' 버튼이 옵니다. PC 앞에 없어도 설치됩니다)\n"
         "/status 오늘 손익·보유 종목·상태\n"
         "/stop 자동 매매 정지 (국내·미국 신규 매수 중단)\n"
         "/go 자동 매매 시작\n"
@@ -83,6 +84,7 @@ class TelegramControl:
         self.on_sell = None           # async (text) -> str | None: '제주항공 절반 매도' 같은 글 → 확인 버튼 (Runner 가 설정)
         self.on_hide = None           # async (name, hide) -> str: /hide 종목 · /unhide 종목
         self.on_paper = None          # () -> str: 가상매매 성적 (메뉴)
+        self.on_update = None         # async () -> str: /update · 메뉴 '업데이트 확인' (새 버전이면 버튼을 따로 보내고 '' 를 돌려줌)
         self.base = api_base or f"https://api.telegram.org/bot{token}"
         self._sf = session_factory or (lambda: aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)))
         self._session: aiohttp.ClientSession | None = None
@@ -138,6 +140,7 @@ class TelegramControl:
 
     async def _loop(self) -> None:
         backoff = 2.0
+        fails = 0
         while True:
             try:
                 if self._offset is None:
@@ -147,6 +150,7 @@ class TelegramControl:
                 upd = await self._api("getUpdates", offset=self._offset, timeout=25,
                                       allowed_updates=["message", "callback_query"])
                 backoff = 2.0
+                fails = 0
                 for u in upd or []:
                     self._offset = u["update_id"] + 1
                     if u.get("callback_query"):
@@ -156,7 +160,13 @@ class TelegramControl:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 — 네트워크 끊김 등: 잠깐 쉬고 다시
-                log.warning("텔레그램 수신 오류 %r", e)
+                # 12-25: 한두 번은 흔한 일(긴 대기 중 연결 끊김)이라 조용히 다시 받는다. 12-24 하루 35번이 경고로 찍혔다
+                # → 연달아 3번째부터만 경고 (그때는 정말 텔레그램 명령·버튼이 안 먹는 상태)
+                fails += 1
+                if fails >= 3:
+                    log.warning("텔레그램 수신 오류 %r (%d번 연속, 명령·버튼 응답이 늦을 수 있음)", e, fails)
+                else:
+                    log.info("텔레그램 수신이 잠깐 끊겨 다시 받습니다 (%r)", e)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
 
@@ -219,6 +229,11 @@ class TelegramControl:
         kind, _, pid = str(cq.get("data") or "").partition(":")
         if kind == "menu":                               # /menu 버튼 (12-23)
             await self._answer(cq, "")
+            if pid == "update":                          # 새 버전이면 '지금 업데이트' 버튼이 따로 온다
+                out = await self._update_cmd()
+                if out:
+                    await self.reply(out, MENU_KB)
+                return out or "(업데이트 안내)"
             out = await self.menu_text(pid)
             await self.reply(out, self.alerts_kb() if pid == "alerts" else MENU_KB)
             return out
@@ -342,6 +357,15 @@ class TelegramControl:
         except Exception as e:  # noqa: BLE001
             log.warning("텔레그램 묻기 실패 %r", e)
 
+    async def _update_cmd(self) -> str:
+        if self.on_update is None:
+            return "이 실행에서는 업데이트를 확인할 수 없습니다."
+        try:
+            return await self.on_update() or ""
+        except Exception as e:  # noqa: BLE001
+            log.warning("텔레그램 업데이트 확인 실패 %r", e)
+            return f"업데이트를 확인하지 못했습니다: {e!r}"[:200]
+
     async def _all(self, cmd: str) -> list:
         return [await e.command(cmd) for e in self.engines.values()]
 
@@ -383,10 +407,8 @@ class TelegramControl:
             if v.get("cash"):
                 lines.append(f"💳 {v['cash']['msg']}")
             mp = v.get("month")
-            if mp:
-                lines.append(f"이번 달 남은 거래일 약 {mp['days']}일 · 필요 {fmt_money(m, mp['need'])} · 주문가능 "
-                             f"{fmt_money(m, mp['available'])}" + (f" → {fmt_money(m, mp['deposit'])} 더 넣으면 끊김 없음"
-                                                                    if mp["deposit"] > 0 else " → 충분합니다"))
+            if mp and mp.get("text"):
+                lines.append(mp["text"])
             return "\n".join(lines)
         return "장기 모으기를 쓸 수 없는 실행입니다."
 
@@ -396,6 +418,8 @@ class TelegramControl:
             return ""
         if cmd == "/help":
             return HELP
+        if cmd in ("/update", "/업데이트"):
+            return await self._update_cmd()
         if cmd == "/status":
             return self.status_text()
         if cmd in ("/my", "/mine", "/내주식"):

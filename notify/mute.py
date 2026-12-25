@@ -23,6 +23,7 @@ MUTABLE = {
     "ASSET": "자산 변동",
     "SUMMARY": "하루 요약 (16:10)",
     "WEEKLY": "주간 리포트",
+    "UPDATE": "새 버전 알림 (지금 업데이트 버튼)",
 }
 
 _path: Path | None = None

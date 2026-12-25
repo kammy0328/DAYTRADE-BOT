@@ -113,6 +113,79 @@ async def _investor(cli, syms: list[str], days: list, progress=lambda *_: None) 
     return {s: cache[s] for s in syms if s in cache}
 
 
+def _plan_days(daily: dict, today, include_today: bool, n_days: int, top_n: int, band: tuple | None,
+               min_amount: float) -> tuple[list, dict, dict]:
+    """날짜 목록 · 날짜별 유니버스(그날 거래대금 상위) · 전일 종가. 작업 스레드에서 돈다.
+    12-25: 이 계산(날짜 × 전 종목 × 일봉)과 아래 분봉 읽기를 화면·매매가 도는 루프에서 그대로 해서, 장외 전략 계산 때마다
+    프로그램이 1~5분씩 멈췄다 ('PC 가 멈췄다가 깨어남' 경고·텔레그램 수신 오류·WebSocket 재연결의 원인).
+    결과는 예전과 같다: 종목마다 일봉을 한 번만 훑어 날짜별로 모은다 (예전엔 날짜마다 전 종목 일봉을 다시 훑음)."""
+    all_days = sorted({c["t"].date() for v in daily.values() for c in v})
+    days = [d for d in all_days if d < today or (include_today and d == today)][-n_days:]
+    want = set(days)
+    vals: dict = {d: [] for d in days}
+    prev_close: dict = {}
+    for s, rows in daily.items():
+        for a, b in zip(rows, rows[1:]):
+            d = b["t"].date()
+            if d not in want:
+                continue
+            prev_close[(s, d)] = a["c"]
+            if band is not None and not (band[0] <= a["c"] <= band[1]):
+                continue                  # 전일 종가 기준 (그날 값을 쓰면 미래를 보는 셈)
+            if b["c"] * b["v"] < min_amount:
+                continue
+            vals[d].append((b["c"] * b["v"], s))
+    universe = {}
+    for d in days:
+        vals[d].sort(reverse=True)
+        universe[d] = [s for _, s in vals[d][:top_n]]
+    return days, universe, prev_close
+
+
+def _day_span(d, tz, oh: int, om: int) -> tuple:
+    start = datetime.combine(d, datetime.min.time(), tzinfo=tz).replace(hour=oh, minute=om)
+    return start, start + timedelta(minutes=391)
+
+
+def _bar(c: dict) -> dict:
+    return {"t": datetime.fromisoformat(c["ts"]), "o": c["o"], "h": c["h"], "l": c["l"], "c": c["c"], "v": c["v"]}
+
+
+def _cached_bars(db, need: list, days: list, tz, oh: int, om: int) -> tuple[dict, dict]:
+    """캐시에 있는 분봉 읽기 (작업 스레드에서). → (종목 → 봉 목록(시각순), 종목 → 캐시에 없어 새로 받아야 할 날짜들).
+    종목 수백 개 × 수십 일 × 390봉이라 몇 분 걸릴 수 있어, 루프에서 하면 그동안 프로그램 전체가 멈춘다."""
+    spans = [(d, *(x.isoformat() for x in _day_span(d, tz, oh, om))) for d in days]
+    have: dict[str, list] = {}
+    miss: dict[str, list] = {}
+    for s in need:
+        out: list = []
+        for d, a, b in spans:
+            cached = db.cached_candles(s, "1m", a, b)
+            if len(cached) >= 300:
+                out += [_bar(c) for c in cached]
+            else:
+                miss.setdefault(s, []).append(d)
+        have[s] = out if s in miss else sorted(out, key=lambda x: x["t"])   # 새로 받을 날이 있으면 받은 뒤에 정렬
+    return have, miss
+
+
+def _real_index_bars(db, ib: dict, days: list, tz, oh: int, om: int) -> dict[str, int]:
+    """앱이 장중에 쌓아 둔 실제 지수 분봉이 있는 날은 그것으로 바꾼다 (작업 스레드에서). → 지수별 실제 분봉 날 수."""
+    n_real = {}
+    for ix in ib:
+        real_days = {}
+        for d in days:
+            start, end = _day_span(d, tz, oh, om)
+            got = db.cached_candles(f"IDX:{ix}", "1m", start.isoformat(), end.isoformat())
+            if len(got) >= 300:
+                real_days[d] = [_bar(c) for c in got]
+        if real_days:
+            ib[ix] = sorted([b for b in ib[ix] if b["t"].date() not in real_days]
+                            + [b for v in real_days.values() for b in v], key=lambda b: b["t"])
+        n_real[ix] = len(real_days)
+    return n_real
+
+
 async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, progress=print,
                           cli: TossClient | None = None, include_today: bool = False,
                           band: tuple | None = None, min_amount: float = 0.0) -> ReplayDataset:
@@ -144,23 +217,9 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                 del _DAILY[k]
             _DAILY[key] = (_time.time(), n_days + 20, dict(syms), dict(daily))
         sem = asyncio.Semaphore(8)
-        all_days = sorted({c["t"].date() for v in daily.values() for c in v})
         today = datetime.now(tz).date()
-        days = [d for d in all_days if d < today or (include_today and d == today)][-n_days:]
-        universe, prev_close = {}, {}
-        for d in days:
-            vals = []
-            for s, rows in daily.items():
-                for a, b in zip(rows, rows[1:]):
-                    if b["t"].date() == d:
-                        prev_close[(s, d)] = a["c"]
-                        if band is not None and not (band[0] <= a["c"] <= band[1]):
-                            continue                  # 전일 종가 기준 (그날 값을 쓰면 미래를 보는 셈)
-                        if b["c"] * b["v"] < min_amount:
-                            continue
-                        vals.append((b["c"] * b["v"], s))
-            vals.sort(reverse=True)
-            universe[d] = [s for _, s in vals[:top_n]]
+        days, universe, prev_close = await asyncio.to_thread(_plan_days, daily, today, include_today, n_days, top_n,
+                                                             band, min_amount)
         # 하락장 인버스 ETF: 순위(유니버스)에는 넣지 않고 분봉·전일 종가만 받아 둔다
         extra = sorted(set(settings.regime.inverse_symbols or []) | set(settings.regime.bull_symbols or [])
                        | set(INDEX_PROXY.values()) | KR_INVERSE_EXTRA if market == "KR"
@@ -179,17 +238,17 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
         progress(f"{len(days)}거래일, 분봉 대상 {len(need)}종목")
         bars: dict[str, list[dict]] = {}
         oh, om = (int(x) for x in settings.profile.open_hm.split(":"))
+        # 캐시에 있는 분봉은 작업 스레드에서 한꺼번에 읽고, 없는 날만 아래에서 새로 받는다 (화면·매매 루프를 붙잡지 않게)
+        have, miss = await asyncio.to_thread(_cached_bars, db, need, days, tz, oh, om)
 
         async def fm(s):
-            out = []
-            for d in days:
-                start = datetime.combine(d, datetime.min.time(), tzinfo=tz).replace(hour=oh, minute=om)
-                end = start + timedelta(minutes=391)
-                cached = db.cached_candles(s, "1m", start.isoformat(), end.isoformat())
-                if len(cached) >= 300:
-                    out += [{"t": datetime.fromisoformat(c["ts"]), "o": c["o"], "h": c["h"], "l": c["l"],
-                             "c": c["c"], "v": c["v"]} for c in cached]
-                    continue
+            out = have.pop(s, [])
+            todo = miss.get(s)
+            if not todo:
+                bars[s] = out                         # 이미 시각순 (스레드에서 정렬함)
+                return
+            for d in todo:
+                start, end = _day_span(d, tz, oh, om)
                 got, before = [], end
                 async with sem:
                     for _ in range(3):
@@ -218,31 +277,28 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                     ipc[(ix, b["t"].date())] = a["c"]
             # 토스는 지수 분봉을 최근분만 준다 → 지수 ETF 분봉을 전일 종가 비율로 맞춰 지수 흐름을 만든다
             # (없으면 리플레이 시장 필터가 지수 가격 0 을 -100% 급락으로 읽어 하루 종일 잠겼다)
-            ib = proxy_index_bars(bars, prev_close, ipc, days)
+            ib = await asyncio.to_thread(proxy_index_bars, bars, prev_close, ipc, days)
             # 앱이 장중에 쌓아 둔 실제 지수 분봉이 있는 날은 그것을 쓴다 (engine._cache_index_bars)
-            oh2, om2 = (int(x) for x in settings.profile.open_hm.split(":"))
-            for ix in ib:
-                real_days = {}
-                for d in days:
-                    start = datetime.combine(d, datetime.min.time(), tzinfo=tz).replace(hour=oh2, minute=om2)
-                    got = db.cached_candles(f"IDX:{ix}", "1m", start.isoformat(), (start + timedelta(minutes=391)).isoformat())
-                    if len(got) >= 300:
-                        real_days[d] = [{"t": datetime.fromisoformat(c["ts"]), "o": c["o"], "h": c["h"], "l": c["l"],
-                                         "c": c["c"], "v": c["v"]} for c in got]
-                if real_days:
-                    ib[ix] = sorted([b for b in ib[ix] if b["t"].date() not in real_days]
-                                    + [b for v in real_days.values() for b in v], key=lambda b: b["t"])
-                progress(f"{ix}: 실제 지수 분봉 {len(real_days)}일 · ETF 대용 {len(days) - len(real_days)}일")
+            for ix, n_real in (await asyncio.to_thread(_real_index_bars, db, ib, days, tz, oh, om)).items():
+                progress(f"{ix}: 실제 지수 분봉 {n_real}일 · ETF 대용 {len(days) - n_real}일")
         names = {s: syms.get(s, s) for s in need}
         try:
-            gone = db.prune_candles(130)          # 캐시가 끝없이 커지지 않게 (12-08: 하루에 약 300MB 늘었음)
-            if gone:
-                progress(f"오래된 분봉 캐시 {gone:,}줄 정리")
+            # 캐시가 끝없이 커지지 않게 (12-08: 하루에 약 300MB 늘었음). 12-25: 이 정리는 표 전체(2GB 넘음)를 훑는데 시세 묶음을
+            # 만들 때마다(하루 수십 번) 화면·매매 루프 안에서 돌았다 → 사용자 PC 에서 하루 13번 '1~5분 멈춤'. 하루 한 번만,
+            # 그것도 작업 스레드에서 한다 (영상 작업 중인 디스크도 덜 건드림)
+            if db.kv_get("candles_pruned") != today.isoformat():
+                gone = await asyncio.to_thread(db.prune_candles, 130)
+                db.kv_set("candles_pruned", today.isoformat())
+                if gone:
+                    progress(f"오래된 분봉 캐시 {gone:,}줄 정리")
         except Exception:  # noqa: BLE001
             pass
         inv = await _investor(cli, [s for s in need if s not in set(extra)], days, progress) if market == "KR" else {}
         return ReplayDataset(bars, prev_close, names, universe, ib, ipc, inv)
     finally:
-        db.close()
-        if own:
-            await cli.close()
+        try:
+            # 닫을 때 그동안 쓴 분봉을 파일에 합치는 일(WAL 정리)이 길 수 있어 이것도 루프 밖에서. 취소돼도 닫기는 끝까지 한다
+            await asyncio.shield(asyncio.to_thread(db.close))
+        finally:
+            if own:
+                await cli.close()

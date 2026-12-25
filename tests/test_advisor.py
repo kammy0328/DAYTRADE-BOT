@@ -67,3 +67,28 @@ def test_advisor_speaks_only_about_real_money():
     assert out["targets"][1]["why"] == "시장이 약합니다."
     assert out["watch"] == ["시장 필터가 풀리는지 봅니다."]
     assert strip_paper("페이퍼로만 돕니다.") == ""
+
+
+def test_live_lock_leaves_only_saver_and_cash(_unlocked):
+    """12-25: 실거래 잠금 중인데 단타용 45만 원 이동을 권했다 → 잠금 중엔 장기 모으기·현금만 바구니."""
+    from types import SimpleNamespace
+    from execution.advisor import Advisor, live_buckets
+    eng = {"KR": SimpleNamespace(mode="live"), "US": SimpleNamespace(mode="live")}
+    assert live_buckets(eng, None, None) == ["국내 단타", "미국 단타", "장기 모으기", "현금"]
+    _unlocked.on = True
+    assert live_buckets(eng, None, None) == ["장기 모으기", "현금"]
+    res = {"summary": "장기 모으기만 채웁니다.", "targets": [{"bucket": "국내 단타", "pct": 12, "why": "x"},
+                                                      {"bucket": "장기 모으기", "pct": 10, "why": "y"}, {"bucket": "현금", "pct": 78, "why": "z"}],
+           "moves": [], "watch": []}
+    out = Advisor._clean(res, {}, live_buckets(eng, None, None))
+    assert [t["bucket"] for t in out["targets"]] == ["장기 모으기", "현금"] and round(sum(t["pct"] for t in out["targets"])) == 100
+
+
+async def test_facts_tell_lock_and_drop_locked_strategy_rows(tmp_path, _unlocked):
+    from execution.advisor import Advisor
+    adv = Advisor(tmp_path, _runner())
+    f = await adv.facts()
+    assert "실거래 잠금" not in f
+    _unlocked.on = True
+    f = await adv.facts()
+    assert "켜짐" in f["실거래 잠금"] and f["바구니"] == ["장기 모으기", "현금"]

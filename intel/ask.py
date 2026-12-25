@@ -122,6 +122,12 @@ def _saver(runner) -> dict | None:
         "모은 돈 (아직 안 쓴)": round(v["carry"]),
         "오늘 차례": _saver_today(kr, v),
         "계획 출처": v.get("plan_from") or "", "실거래 여부": kr.mode == "live"}
+    mp = v.get("month") or {}
+    if mp.get("text"):                                # 12-25: 지금 가격·하루 금액으로 미리 돌려 본 계획 (다음 매수 예상 포함)
+        out["이번 달 계획 (지금 가격으로 미리 계산)"] = mp["text"]
+        out["다음 매수 예상"] = mp.get("next") or "약 1년 안에 살 차례가 없음"
+    if v.get("cash"):
+        out["입금 안내"] = v["cash"].get("msg")
     al = getattr(runner, "alloc", None)
     if al is not None:
         plan = [i for i in (al.items or []) if str(i.get("key", "")).startswith("plan")]

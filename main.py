@@ -342,8 +342,9 @@ class KeepAwake:
                 pass
 
 
-async def watch_sleep_resume(engines: dict, client, period: float = 5.0, gap: float = 60.0) -> None:
-    """PC 가 절전·최대 절전에서 깨어나면 (시간이 크게 건너뜀) 실시간 연결을 다시 맺고 잔고를 다시 맞춘다."""
+async def watch_sleep_resume(engines: dict, client, period: float = 5.0, gap: float = 60.0, watch=None) -> None:
+    """시간이 크게 건너뛰면 (PC 절전·최대 절전에서 깨어남, 또는 프로그램이 오래 멈춤) 실시간 연결을 다시 맺고 잔고를 다시 맞춘다.
+    watch(LoopWatch)가 있으면 둘을 구분해 적는다: 12-24 엔 절전이 아닌데도 'PC 가 멈췄다가 깨어남'으로만 찍혀 원인을 못 찾았다."""
     import time
     last = time.time()
     while True:
@@ -353,7 +354,11 @@ async def watch_sleep_resume(engines: dict, client, period: float = 5.0, gap: fl
         last = now
         if jumped < gap:
             continue
-        msg = f"PC 가 약 {int(jumped // 60)}분 멈췄다가 다시 깨어났습니다. 실시간 연결과 잔고를 다시 확인합니다."
+        if watch is None or watch.was_frozen(jumped):
+            msg = f"PC 가 약 {int(jumped // 60)}분 멈췄다가 다시 깨어났습니다. 실시간 연결과 잔고를 다시 확인합니다."
+        else:
+            msg = (f"프로그램이 약 {int(jumped // 60)}분 멈췄다가 다시 돕니다 (PC 절전이 아니라 프로그램 안의 무거운 작업, "
+                   f"멈춘 곳은 기록에 남김). 실시간 연결과 잔고를 다시 확인합니다.")
         logging.getLogger("main").warning(msg)
         if client is not None and hasattr(client, "force_reconnect"):
             client.force_reconnect("절전 복귀")
@@ -1060,8 +1065,17 @@ class Runner:
         ex = (half, f"절반 매도 ({n2}주)") if n2 >= 1 else (None, "")
         return (accept, decline, "계속 보유", "전부 매도", *ex) if up else (accept, decline, "오늘은 보류", "손절", *ex)
 
+    def _tg_wire(self, tg):
+        """텔레그램 원격 조작에 이 프로그램의 기능을 잇는다 (만드는 곳이 둘이라 한 곳에서)."""
+        tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
+        tg.on_sell, tg.on_hide, tg.on_paper = self._tg_sell, self._tg_hide, self._paper_text
+        tg.on_update = self._tg_update_cmd
+        return tg
+
     def _tg_resolve(self, key: str):
         """다시 켠 뒤 눌린 텔레그램 버튼: 같은 제안이 아직 남아 있으면 그 제안의 수락·거절."""
+        if key == "upd":                                 # 새 버전 안내의 '지금 업데이트' (누르는 순간의 최신 버전을 설치)
+            return self._tg_update_accept, self._tg_update_later, "나중에", "지금 업데이트"
         if key[:2] in ("my", "mu", "ms") and len(key) > 16:
             return self._my_resolve(key)
         it = next((i for i in getattr(getattr(self, "alloc", None), "items", []) or []
@@ -1157,25 +1171,29 @@ class Runner:
         total = (getattr(getattr(self, "assets", None), "now_view", None) or {}).get("total")
         if sv is None or not sv.st.get("auto") or not total:
             return
-        from execution.saver import AUTO_TARGET, auto_amount
+        from execution.saver import AUTO_TARGET, auto_change
         target = AUTO_TARGET
-        last = (getattr(getattr(self, "advisor", None), "st", {}) or {}).get("last") or {}
+        adv = getattr(self, "advisor", None)
+        last = (getattr(adv, "st", {}) or {}).get("last") or {}
         for t in last.get("targets") or []:
             if "장기" in str(t.get("bucket", "")):
                 target = max(0.0, min(0.6, float(t.get("pct") or 0) / 100.0))
+                # 12-25: 배분 판단의 비중은 '토스 + 업비트 + 보유 현금(사용자 입력)' 전체에 대한 것인데 금액은 토스 계좌만으로 계산했다
+                # (토스 6.7만원 · 보유 현금 200만원 · 목표 8% → 토스 기준으론 이미 넘쳐 하루 최소 1,000원에 머묾) → 같은 전체로 계산
+                total = float(total) + float((getattr(adv, "st", {}) or {}).get("cash") or 0.0) \
+                    + float((last.get("parts") or {}).get("upbit") or 0.0)
                 break
         v = sv.view()
-        amt = auto_amount(total, target, v["value"] + v["carry"])
         old = int(sv.st["amount"])
-        # 12-11: 총자산이 경계에서 오르내려 5분마다 17,000↔18,000 으로 바뀌었고, 4시간마다 바뀌는 배분 판단 목표(15%→5%)에
-        # 오늘 몫을 넣은 뒤에도 금액이 흔들렸다 → 오늘 몫을 넣었으면 내일까지 그대로, 넣기 전에도 2,000원 미만 차이는 무시
         import datetime as _dt
-        if sv.st.get("funded_day") == _dt.date.today().isoformat() or (old and abs(amt - old) < 2000):
+        if sv.st.get("funded_day") == _dt.date.today().isoformat():      # 오늘 몫을 넣었으면 내일까지 그대로 (12-11)
             return
-        if amt != old:
+        amt = auto_change(old, total, target, v["value"] + v["carry"])
+        if amt is not None:
             sv.st["amount"] = amt
             sv.save()
-            logging.getLogger("main").info("장기 모으기 하루 금액 자동: %s원 (목표 총자산의 %.0f%%)", f"{amt:,}", target * 100)
+            logging.getLogger("main").info("장기 모으기 하루 금액 자동: %s원 (목표 총자산 %s원의 %.0f%%)", f"{amt:,}",
+                                           f"{round(total):,}", target * 100)
 
     def _fx_view(self, assets: dict | None) -> dict | None:
         """환율 따로 보기: 달러 노출, 환율 위치(20일 평균·1년 범위), 기록 시작 이후 환율 손익."""
@@ -1863,11 +1881,7 @@ class Runner:
         keeper = asyncio.create_task(self._paper_keeper())
         from notify.telegram_control import TelegramControl
         sec = next(iter(self.settings_by_market.values())).secrets
-        tg = self._tg = TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines)
-        tg.on_ask, tg.resolver = self._tg_ask, self._tg_resolve
-        tg.on_sell = self._tg_sell
-        tg.on_hide = self._tg_hide
-        tg.on_paper = self._paper_text
+        tg = self._tg = self._tg_wire(TelegramControl(sec.telegram_bot_token, sec.telegram_chat_id, self.engines))
         for _e in self.engines.values():          # 내 주식 손절 확인: 그때그때 지금 텔레그램으로
             if getattr(_e, "my", None) is not None:
                 _e.my.propose = self._my_propose
@@ -1877,13 +1891,17 @@ class Runner:
                            + tg.status_text())
         keep = KeepAwake()
         keep.on()
-        wake = asyncio.create_task(watch_sleep_resume(self.engines, shared))
+        from core.loop_watch import LoopWatch
+        self.loop_watch = LoopWatch()
+        self.loop_watch.start(asyncio.get_running_loop())
+        wake = asyncio.create_task(watch_sleep_resume(self.engines, shared, watch=self.loop_watch))
         stop_t = asyncio.create_task(self._stop_evt.wait())
         sw_t = asyncio.create_task(self._switch_evt.wait())
         await asyncio.wait({stop_t, sw_t}, return_when=asyncio.FIRST_COMPLETED)
         stop_t.cancel()
         sw_t.cancel()
         wake.cancel()
+        self.loop_watch.stop()
         keep.off()
         keeper.cancel()
         await (self._tg or tg).stop()
@@ -1923,9 +1941,19 @@ class Runner:
         u = self.updater
         pend = u.pending()
         to = str(pend.get("to") or "")
+        lg = logging.getLogger("main")
+        if u.notice and (not to or to != u.build):   # 지난 업데이트가 되돌려졌거나 설치가 안 끝남 → 텔레그램에도 (엔진이 켜진 뒤)
+            for _ in range(180):
+                if self._engines_up or self._stop_evt.is_set():
+                    break
+                await asyncio.sleep(1)
+            try:
+                await self._tg_send("UPDATE", [u.notice])
+            except Exception:  # noqa: BLE001
+                lg.debug("업데이트 되돌림 알림 실패", exc_info=True)
+            return
         if not to or to != u.build:
             return
-        lg = logging.getLogger("main")
         for _ in range(180):                         # 엔진이 켜질 때까지 최대 3분
             if self._engines_up or self._stop_evt.is_set():
                 break
@@ -1949,6 +1977,14 @@ class Runner:
         u.clear_pending()
         n = u.prune()
         lg.info("업데이트 시작 점검 통과 (v%s)%s", to, f" · 오래된 설치 파일 {n}개 정리" if n else "")
+        # 12-25: 텔레그램으로 설치했으면 PC 앞에 없으니 끝났는지 알 수 없다 → 다시 켜지고 점검을 통과하면 한 번 알림
+        # (앱 화면에서 직접 누른 업데이트는 눈앞에서 다시 켜지므로 보내지 않는다)
+        if self._flag_take("tg.flag", 7 * 86400):
+            try:
+                await self._tg_send("UPDATE", [f"v{to} 로 업데이트했습니다 (이전 v{pend.get('from') or '?'})\n"
+                                               "다시 켜져서 시작 점검을 통과했습니다. 매매 기록과 보유는 그대로 이어집니다."])
+            except Exception:  # noqa: BLE001
+                lg.debug("업데이트 결과 알림 실패", exc_info=True)
 
     async def _cleanup_loop(self) -> None:
         """찌꺼기 파일 정리 (core/cleanup.py): 켜진 뒤 3분, 그 뒤 하루 한 번. 업데이트 진행 중엔 건너뜀."""
@@ -1974,12 +2010,109 @@ class Runner:
                     logging.getLogger("main").info("새 버전 %s 이 있습니다 (현재 %s)%s", ver, self.updater.current,
                                                    " · 화면만 바뀜 (다시 켜지 않고 적용)" if self.updater.ui_only else "")
                 await self.updater.prefetch()          # 설치 파일 미리 받아 두기 (누르면 받는 시간 없이 바로 설치)
+                try:
+                    await self._update_notice()
+                except Exception:  # noqa: BLE001
+                    logging.getLogger("main").warning("새 버전 텔레그램 안내 실패", exc_info=True)
             # 사용자가 '보유 정리 후 설치'로 예약했으면: 보유가 없거나 장이 끝나면 그때 설치
             if getattr(self, "_upd_pending", False) and not self._held_in_market():
                 self._upd_pending = False
                 logging.getLogger("main").info("예약한 업데이트를 설치합니다 (보유 없음 또는 장 마감)")
                 await self.handle_update(True, now=True)
             await asyncio.sleep(30)
+
+    # ------------------------------------------------------------------ 텔레그램으로 업데이트 (12-25)
+    # PC 가 1.1.168 인 채 이틀 동안 1.1.169~171 이 설치되지 않았다: 새 버전은 앱 화면을 열어야만 보였고, 그동안
+    # 고친 것(관망일에도 가상 매매 계속)이 적용되지 않아 가상 매매가 0건이었다 → 텔레그램으로 알리고 버튼으로 설치
+    UPD_REMIND_S = 24 * 3600          # 같은 버전은 하루에 한 번만 다시 알림
+    UPD_GAP_S = 3 * 3600              # 새 버전이 잇달아 나와도 3시간에 한 번
+
+    @staticmethod
+    def _upd_file(name: str):
+        from core.updater import upd_dir
+        return upd_dir() / name
+
+    def _upd_told(self) -> dict:
+        try:
+            d = json.loads(self._upd_file("told.json").read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _upd_told_save(self, ver: str, at: float) -> None:
+        try:
+            p = self._upd_file("told.json")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"ver": ver, "at": at}), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _update_text(self) -> str:
+        u = self.updater
+        li = u.latest or {}
+        notes = " ".join(str(li.get("notes") or "").split())[:300]
+        held = self._held_in_market()
+        return (f"🆕 새 버전 v{li.get('version')} 이 나왔습니다 (지금 v{u.current})"
+                + (f"\n바뀐 점: {notes}" if notes else "")
+                + ("\n화면만 바뀐 업데이트라 다시 켜지 않고 적용됩니다." if u.ui_only else
+                   "\n'지금 업데이트'를 누르면 프로그램이 1~2분 뒤 다시 켜집니다. 가상 매매 기록과 보유는 그대로 이어집니다.")
+                + (f"\n지금 장중 실제 보유 {held}종목이 있어, 누르면 보유가 정리되거나 장이 끝난 뒤에 설치합니다." if held else ""))
+
+    def _update_due(self, ver: str, now: float, hour: int) -> bool:
+        """지금 새 버전을 알릴 때인가: 밤(23~8시)에는 쉬고, 같은 버전은 하루 한 번, 다른 버전도 3시간에 한 번."""
+        if not 8 <= hour < 23:
+            return False
+        told = self._upd_told()
+        gap = now - float(told.get("at") or 0.0)
+        return gap >= (self.UPD_REMIND_S if told.get("ver") == ver else self.UPD_GAP_S)
+
+    async def _update_notice(self, force: bool = False) -> bool:
+        """새 버전이 있으면 텔레그램에 '지금 업데이트' 버튼을 보낸다. force: /update 로 직접 물었을 때 (시간·간격을 보지 않음)."""
+        u = self.updater
+        tg = getattr(self, "_tg", None)
+        if tg is None or not tg.enabled or not (u.available and u.installable):
+            return False
+        from notify.mute import muted
+        ver = str((u.latest or {}).get("version") or "")
+        if not force:
+            from datetime import datetime
+            from execution.toss_ledger import KST
+            if muted("UPDATE") or getattr(self, "_upd_installing", False) or not self._update_due(ver, time.time(), datetime.now(KST).hour):
+                return False
+        if getattr(tg, "resolver", None) is None:
+            tg.resolver = self._tg_resolve
+        ok = bool(await tg.propose(self._update_text(), self._tg_update_accept, self._tg_update_later, "나중에", key="upd",
+                                   accept_label="지금 업데이트"))
+        if ok:
+            self._upd_told_save(ver, time.time())
+            logging.getLogger("main").info("새 버전 v%s 을 텔레그램으로 알렸습니다 (지금 업데이트 버튼)", ver)
+        return ok
+
+    async def _tg_update_cmd(self) -> str:
+        """/update · 메뉴 '업데이트 확인'."""
+        u = self.updater
+        await u.check()
+        if u.error:
+            return u.error
+        if not u.available:
+            return f"이미 최신 버전입니다 (지금 v{u.current})"
+        if not u.installable:
+            return f"새 버전 v{(u.latest or {}).get('version')} 이 있지만, 설치형(Windows)에서만 자동으로 업데이트할 수 있습니다"
+        return "" if await self._update_notice(force=True) else "새 버전 안내를 보내지 못했습니다. 잠시 뒤 다시 /update 를 보내 주세요."
+
+    async def _tg_update_accept(self) -> str:
+        self._upd_close_delay = 4.0                       # 이 답장이 텔레그램에 도착한 뒤에 꺼지도록 조금 늦게 닫는다
+        try:
+            r = await self.handle_update(True)
+        finally:
+            if not getattr(self, "_upd_installing", False):
+                self._upd_close_delay = 1.0
+        if r.get("ok") and not r.get("reload"):
+            self._flag_write("tg.flag")                   # 다시 켜진 뒤 결과를 텔레그램으로 알려 준다 (_post_update_check)
+        return str(r.get("msg") or ("업데이트를 시작했습니다" if r.get("ok") else "업데이트하지 못했습니다"))
+
+    async def _tg_update_later(self) -> str:
+        return "지금은 설치하지 않습니다. /update 를 보내면 언제든 버튼이 다시 옵니다 (내일 한 번 더 알려 드립니다)."
 
     def _held_in_market(self) -> int:
         """장중에 실제로 들고 있는 종목 수 (업데이트 재시작 동안 손절 감시가 멈추면 안 되는 경우)."""
@@ -2055,7 +2188,7 @@ class Runner:
             u.state, u.error = "error", str(e)
             return {**u.status(), "ok": False, "msg": str(e)}
         logging.getLogger("main").warning("업데이트 설치를 위해 종료합니다 (%s → %s)", u.current, u.latest.get("version"))
-        asyncio.get_running_loop().call_later(1.0, self._close_for_update)
+        asyncio.get_running_loop().call_later(float(getattr(self, "_upd_close_delay", 1.0)), self._close_for_update)
         held = sum(len(e.pf.positions) for e in self.engines.values())
         note = (f" 보유 {held}종목은 다시 켜지면 그대로 이어서 관리합니다 (1~2분 동안은 손절 감시가 멈춥니다"
                 + (", 서버 비상 손절 주문은 유지" if self.settings.mode == "live" else "") + ")") if held else ""
@@ -2231,7 +2364,46 @@ class Runner:
             except Exception:  # noqa: BLE001
                 pass
 
+    TRAY_FLAG_S = 900                 # 트레이 표시는 15분 안에 다시 켜졌을 때만 (오래된 표시는 무시)
+
+    def _flag_write(self, name: str) -> None:
+        """다시 켜진 뒤에 읽을 작은 표시 (update 폴더)."""
+        try:
+            p = self._upd_file(name)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(str(time.time()), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _flag_take(self, name: str, max_age: float) -> bool:
+        """표시가 있고 max_age 초 안에 남긴 것이면 True. 표시는 한 번 읽고 지운다."""
+        p = self._upd_file(name)
+        try:
+            at = float(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        try:
+            p.unlink()
+        except OSError:
+            pass
+        return 0 <= time.time() - at <= max_age
+
+    def _tray_flag_write(self) -> None:
+        if getattr(self, "_in_tray", False):
+            self._flag_write("tray.flag")
+
+    def _tray_flag_take(self) -> bool:
+        """트레이에 숨긴 채 업데이트로 꺼졌었나."""
+        return self._flag_take("tray.flag", self.TRAY_FLAG_S)
+
+    def _restore_tray(self) -> None:
+        """트레이에 숨겨 둔 채 업데이트했으면 다시 켜진 뒤에도 트레이로 (창이 앞으로 나와 하던 작업을 가리지 않게)."""
+        if self._tray_flag_take() and self._tray_ok():
+            self._tray_told = True                        # '숨겨진 아이콘에서 실행 중' 안내 풍선은 다시 띄우지 않음
+            threading.Timer(1.5, self.to_tray).start()
+
     def _close_for_update(self) -> None:
+        self._tray_flag_write()
         self._allow_close = True
         self._tray_stop()
         self._stop_evt.set()
@@ -2446,8 +2618,7 @@ class Runner:
         if self._tg is not None:                     # 원격 명령(/status 등)도 새 토큰으로
             await self._tg.stop()
             from notify.telegram_control import TelegramControl
-            self._tg = TelegramControl(token, chat, self.engines)
-            self._tg.on_ask = self._tg_ask; self._tg.resolver = self._tg_resolve; self._tg.on_sell = self._tg_sell; self._tg.on_hide = self._tg_hide; self._tg.on_paper = self._paper_text
+            self._tg = self._tg_wire(TelegramControl(token, chat, self.engines))
             if self.settings.mode in ("paper", "live"):
                 self._tg.start()
         logging.getLogger("main").info("텔레그램 알림을 연결했습니다 (chat %s)", ts.mask(chat))
@@ -2843,6 +3014,10 @@ class Runner:
                 dark_titlebar(win, title)
                 if strip_caption(win, title):        # 제목줄 없이 화면 위쪽 막대 + 창 버튼으로
                     self._winapi = api
+                try:
+                    self._restore_tray()
+                except Exception:  # noqa: BLE001
+                    logging.getLogger("main").debug("트레이 복원 실패", exc_info=True)
             win.events.shown += _shown
             win.events.closing += self._on_closing      # 매매 중이면 바로 닫지 않고 확인창
             win.events.closed += self.request_stop

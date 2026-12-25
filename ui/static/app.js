@@ -2142,14 +2142,12 @@
     $("#svKind").textContent = live ? "실거래" : "가상";
     renderHold(v);
     const cash = v.on && v.cash ? v.cash.msg : "";                     // 12-23: 사기 전 계좌 돈이 모자라면 입금 안내
-    $("#svHint").textContent = v.on ? (cash || v.note || "다음 거래일 10시 이후에 삽니다") : "";      // 멈춤 안내는 위 '지금 계획'에 한 번만
+    $("#svHint").textContent = v.on ? (cash || v.note || "매 거래일 10시 이후에 살 수 있는지 확인합니다") : "";      // 멈춤 안내는 위 '지금 계획'에 한 번만
     $("#svHint").className = "muted set-hint" + (cash ? " warn" : "");
     const mp = v.on && v.month ? v.month : null;                        // 이번 달 입금 계획 (12-23)
-    const won0 = (x) => Math.round(x || 0).toLocaleString("ko-KR") + "원";
-    $("#svMonth").hidden = !mp;
-    if (mp) {
-      $("#svMonth").textContent = `이번 달 남은 거래일 약 ${mp.days}일 · 필요 ${won0(mp.need)} · 주문가능 ${won0(mp.available)}`
-        + (mp.deposit > 0 ? ` → ${won0(mp.deposit)} 더 넣으면 이번 달 끊김 없이 삽니다` : " → 이번 달은 충분합니다");
+    $("#svMonth").hidden = !(mp && mp.text);                             // 12-25: 실제로 사게 될 것만 세고, 살 차례가 없으면 다음 매수 예상
+    if (mp && mp.text) {
+      $("#svMonth").textContent = mp.text;
       $("#svMonth").className = "muted set-hint" + (mp.deposit > 0 ? " warn" : "");
     }
     if (!svArm) { $("#svBtn").textContent = v.on ? "멈추기" : "다시 시작"; $("#svBtn").className = "btn wide" + (v.on ? "" : " arm"); }
@@ -2179,9 +2177,16 @@
     $("#hvName").textContent = act.map((i) => `${i.name} ${Math.round(i.weight * 100)}%`).join(" · ");
     $("#hvShares").textContent = has ? (multi ? `${(v.basket || []).filter((i) => i.shares).length}종목 · ${v.shares.toLocaleString("ko-KR")}주` : `${v.shares.toLocaleString("ko-KR")}주`) : "아직 없음";
     $("#hvAvg").textContent = has && !multi ? `평균 ${won0(v.avg)} · 지금 ${won0(v.px)}` : `매 거래일 ${won0(v.amount)}씩${v.auto ? " (자동)" : ""}`;
-    const todayBuys = (v.buys || []).filter((b) => b[0] === v.done_day);
-    $("#hvToday").textContent = !v.on ? "꺼져 있음" : todayBuys.length ? `${todayBuys.reduce((a, b) => a + b[1], 0)}주 매수` : v.done_day ? `오늘은 모으기만 (모은 돈 ${won0(v.carry)})` : "매수 대기";
-    $("#hvCarry").textContent = v.on && v.cash ? `입금 필요 ${won0(v.cash.deposit)} (오늘 10시 매수분)` : v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "다시 시작하면 다음 거래일부터 삽니다";
+    // 12-25: '오늘' 칸이 마지막으로 차례를 끝낸 날(지난 금요일 등)을 오늘처럼 보여 줬다 → 한국 날짜로 오늘인지 본다.
+    // 살 차례가 멀면 '매수 대기' 대신 다음 매수 예상을 보여 준다 (하루 금액이 작으면 몇 주 동안 안 사는 게 정상)
+    const todayK = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+    const todayBuys = (v.buys || []).filter((b) => b[0] === todayK);
+    const nx = v.on && v.month && v.month.next ? v.month.next : null;
+    const nxTxt = nx ? (nx.in <= 0 ? `오늘 ${nx.what} 살 차례` : `다음 매수 약 ${nx.in}거래일 뒤`) : "";
+    $("#hvToday").textContent = !v.on ? "꺼져 있음" : todayBuys.length ? `${todayBuys.reduce((a, b) => a + b[1], 0)}주 매수`
+      : v.done_day === todayK ? `오늘은 모으기만 (모은 돈 ${won0(v.carry)})` : nxTxt || "매수 대기";
+    $("#hvCarry").textContent = v.on && v.cash ? `입금 필요 ${won0(v.cash.deposit)} (입금되면 삽니다)` : v.on && nx && nx.in > 0 ? `${nx.what} · 모은 돈 ${won0(v.carry)}`
+      : v.on && v.note ? v.note : v.carry > 0 ? `다음으로 넘긴 돈 ${won0(v.carry)}` : v.on ? "거래일 10시 이후에 삽니다" : "다시 시작하면 다음 거래일부터 삽니다";
     const buys = v.buys || [];
     $("#hvCount").textContent = buys.length ? `${v.n}회` : "";
     $("#hvNoBuys").hidden = buys.length > 0;

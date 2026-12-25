@@ -27,6 +27,36 @@ def auto_amount(total: float, target: float, value: float) -> int:
     return max(MIN_AMOUNT, min(MAX_AMOUNT, a))
 
 
+def auto_change(old: int, total: float, target: float, value: float) -> int | None:
+    """자동 금액을 바꿀지: 바꿀 금액, 그대로 두면 None.
+    총자산이 경계에서 오르내리면 금액이 5분마다 바뀌었다(12-11: 17,000↔18,000) → 반올림 전 값이 지금 금액에서
+    15%(적어도 750원) 넘게 벗어날 때만 바꾼다. 12-25: 예전 '2,000원 미만 차이는 무시'는 1,000원 → 2,000원(두 배)도 막았다."""
+    raw = max(0.0, float(total) * float(target) - float(value)) / AUTO_DAYS
+    amt = auto_amount(total, target, value)
+    if old and abs(raw - old) < max(750.0, old * 0.15):
+        return None
+    return amt if amt != int(old or 0) else None
+
+
+def plan_text(mp: dict, money) -> str:
+    """이번 달 계획 한 줄 (앱·텔레그램 공통). money: 금액 → 글자."""
+    nx = mp.get("next")
+    when = ""
+    if nx and nx.get("date"):
+        y, m, d = nx["date"].split("-")
+        when = f" ({int(m)}/{int(d)}쯤)"
+    if (mp.get("need") or 0) > 0:
+        rows = mp.get("buys") or []
+        what = " · ".join(b["what"] for b in rows[:3]) + (f" 등 {len(rows)}번" if len(rows) > 3 else "")
+        tail = f" → {money(mp['deposit'])} 더 넣으면 됩니다" if (mp.get("deposit") or 0) > 0 else " → 지금 돈으로 충분합니다"
+        return (f"이번 달 남은 거래일 약 {mp['days']}일 동안 살 것: {what} (약 {money(mp['need'])}) · "
+                f"주문가능 {money(mp['available'])}{tail}")
+    if nx:
+        return (f"이번 달에는 살 차례가 없습니다 (하루 {money(mp.get('amount') or 0)}씩 모으는 중). "
+                f"다음 매수는 약 {nx['in']}거래일 뒤{when} {nx['what']}, 그때 약 {money(nx['cost'])} 필요")
+    return f"하루 {money(mp.get('amount') or 0)}씩으로는 약 1년 안에 살 차례가 오지 않습니다"
+
+
 def _item(symbol: str, name: str, weight: float) -> dict:
     return {"symbol": symbol, "name": name, "weight": float(weight), "carry": 0.0, "shares": 0, "invested": 0.0, "px": 0.0}
 
@@ -55,6 +85,8 @@ class Saver:
         self.busy = False
 
     def save(self) -> None:
+        if self.__dict__.get("_sim"):                 # 앞날을 미리 돌려 보는 중에는 저장하지 않는다
+            return
         self.db.kv_set("saver", self.st)
 
     def item(self, sym: str) -> dict | None:
@@ -159,6 +191,45 @@ class Saver:
         finally:
             self.st = saved
 
+    def simulate(self, asks: dict[str, float], turns: int, today_pending: bool, day: str = "") -> list[dict]:
+        """지금 가격·하루 금액이 그대로라고 보고 앞으로 turns 번의 차례에 무엇을 사게 되는지. 상태는 바꾸지 않는다.
+        today_pending: 오늘 차례가 아직 남았으면 True (첫 차례 = 오늘). day(오늘 날짜)에 오늘 몫을 이미 넣었으면 다시 넣지 않는다.
+        반환: [{"turn": 몇 번째 차례(0부터), "buys": {종목: 주}, "cost": 드는 돈}] (사는 차례만)"""
+        import copy
+        asks = {k: float(v) for k, v in asks.items() if v}
+        if not self.st.get("on") or not asks or turns <= 0:
+            return []
+        saved = self.st
+        self.st = copy.deepcopy(saved)
+        self.__dict__["_sim"] = True
+        out: list[dict] = []
+        try:
+            funded_today = bool(today_pending and day and self.st.get("funded_day") == day)
+            for t in range(int(turns)):
+                if not (t == 0 and funded_today):
+                    for it in self.active():
+                        it["carry"] = float(it["carry"]) + float(self.st["amount"]) * it["weight"]
+                want = {k: q for k, q in self.pooled_plan(asks).items() if q > 0}
+                if not want:
+                    continue
+                cost = 0.0
+                for k, q in want.items():
+                    self.filled("sim", k, q, asks[k], q * asks[k] * 0.00015)
+                    cost += q * asks[k]
+                out.append({"turn": t, "buys": want, "cost": cost})
+            return out
+        finally:
+            self.st = saved
+            self.__dict__.pop("_sim", None)
+
+    def forecast(self, asks: dict[str, float], today_pending: bool, day: str = "", max_turns: int = 260) -> dict | None:
+        """다음에 사게 되는 차례 (없으면 None = 약 1년 안에 살 차례가 오지 않음)."""
+        for n in sorted({min(5, max_turns), min(40, max_turns), max_turns}):      # 첫 매수가 나올 때까지만 넓혀 간다
+            got = self.simulate(asks, n, today_pending, day)
+            if got:
+                return got[0]
+        return None
+
     def plan(self, sym: str, ask: float) -> int:
         it = self.item(sym)
         return int(it["carry"] // (ask * 1.003)) if it and ask and ask > 0 else 0
@@ -254,4 +325,5 @@ class Saver:
                 "n": len(st["buys"]), "last": st["buys"][-1] if st["buys"] else None, "buys": st["buys"][-250:],
                 "series": self.series(), "presets": [[c, n] for c, n in PRESETS.items()], "min": MIN_AMOUNT, "max": MAX_AMOUNT,
                 "plan_from": st.get("plan_from", ""), "auto": bool(st.get("auto")),
-                "cash": st.get("cash") or None, "month": st.get("month") or None}
+                "cash": st.get("cash") or None,
+                "month": st.get("month") if "text" in (st.get("month") or {}) else None}      # 예전 형식(12-23)은 다시 계산될 때까지 숨김
