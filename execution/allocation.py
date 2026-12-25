@@ -95,6 +95,7 @@ class Allocator:
 
     # ------------------------------------------------------------------ 사용자 조작
     def dismiss(self, key: str, days: float = 3) -> dict:
+        days = days if isinstance(days, (int, float)) and 0 < days <= 365 else 3      # nan·음수·너무 큰 값은 기본 3일
         self.state["dismissed"][key] = time.time() + days * 86400
         self._save()
         self.items = [i for i in self.items if i["key"] != key]

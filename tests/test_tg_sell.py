@@ -14,6 +14,37 @@ def test_parse_sell_words():
         assert not is_sell_text(q), q
 
 
+def test_parse_sell_reads_whole_words_1225():
+    """12-25: 글자를 어디서든 지우던 탓에 이름이 깨지고('모두투어' → '투어' + 전부), 숫자를 잘못 읽었다('0.5주' → 5주)."""
+    assert parse_sell("모두투어 매도") == ("모두투어", None, None)
+    assert parse_sell("모두투어 모두 매도") == ("모두투어", 1.0, None)
+    assert parse_sell("HL만도 전부 매도") == ("HL만도", 1.0, None)
+    assert parse_sell("현대해상 절반 팔아줘") == ("현대해상", 0.5, None)
+    assert parse_sell("Russell 2000 전부 매도") == ("Russell 2000", 1.0, None)
+    assert parse_sell("에코프로 10주만 팔아") == ("에코프로", None, 10)
+    # 붙여 쓴 말, 군말
+    assert parse_sell("제주항공매도") == ("제주항공", None, None)
+    assert parse_sell("제주항공 전부매도") == ("제주항공", 1.0, None)
+    assert parse_sell("제주항공 반팔아") == ("제주항공", 0.5, None)
+    assert parse_sell("제주항공 지금 바로 시장가로 다 팔아줘") == ("제주항공", 1.0, None)
+    assert parse_sell("오늘 인버스 정리해줘") == ("인버스", None, None)
+    # 양을 잘못 읽지 않는다: 소수점 주 수·0주·1 이상인 분수·날짜는 '양 모름' (얼마나 팔지 고르는 버튼이 나간다)
+    assert parse_sell("AAPL 0.5주 매도") == ("AAPL", None, None)
+    assert parse_sell("제주항공 1.5주 매도") == ("제주항공", None, None)
+    assert parse_sell("제주항공 0주 매도") == ("제주항공", None, None)
+    assert parse_sell("제주항공 3/2 매도") == ("제주항공", None, None)
+    assert parse_sell("12/25 제주항공 매도")[1:] == (None, None)
+    assert parse_sell("제주항공 2/3 매도")[1] == 2 / 3 and parse_sell("제주항공 3분의 1 팔아줘")[1] == 1 / 3
+
+
+def test_sell_words_that_are_not_orders_go_to_ask_1225():
+    for q in ("오늘 매도한 거 뭐야", "매도 내역 보여줘", "제주항공 매도하지마", "제주항공 팔지 마", "제주항공 매도 취소",
+              "주식 팔아야 하나", "제주항공 팔면 어떻게 돼", "어제 매도했어", "인버스 언제 매도해"):
+        assert not is_sell_text(q), q
+    for q in ("제주항공 절반 매도", "인버스 손절해", "제주항공 10주만 팔아", "sell AAPL 2주", "모두투어 매도", "팔자 제주항공"):
+        assert is_sell_text(q), q
+
+
 async def test_extra_button_needs_second_tap():
     t, calls = _tc()
     ran = []
@@ -125,3 +156,40 @@ async def test_fill_notification_once_per_order_live_only():
     e.shadow = True
     Engine._notify_fill(e, o)
     assert len(sent) == 2                                                     # 페이퍼·후보는 알리지 않음
+
+
+async def test_runner_tg_sell_matches_name_with_particles_or_extra_words_1225():
+    """'제주항공을 절반 매도해줘' · '12/25 에 산 제주항공 매도': 조사나 다른 말이 붙어도 보유 종목을 찾는다.
+    '내 주식 다 팔아'처럼 흔한 말만 있으면 아무 종목도 고르지 않고 보유 목록을 보여 준다."""
+    import types
+    import main
+
+    class _My:
+        rows = [{"symbol": "089590", "name": "제주항공", "qty": 1426, "avg": 9800.0, "last": 11000.0},
+                {"symbol": "0000A0", "name": "ACE 미국주식베스트셀러", "qty": 3, "avg": 10000.0, "last": 10100.0}]
+
+    class _E:
+        market = "KR"
+        my = _My()
+        pf = types.SimpleNamespace(positions={})
+        scanner = types.SimpleNamespace(name=lambda s: s)
+
+        def last_price(self, s):
+            return 0.0
+    t, calls = _tc()
+    r = types.SimpleNamespace(engines={"KR": _E()}, _tg=t)
+    r._tg_holdings = types.MethodType(main.Runner._tg_holdings, r)
+    r._norm = main.Runner._norm
+    sell = types.MethodType(main.Runner._tg_sell, r)
+    assert await sell("제주항공을 절반 매도해줘") == ""
+    assert "제주항공" in calls[-1][1]["text"] and "713주" in calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["text"]
+    n = len(calls)
+    assert await sell("12/25 에 산 제주항공 매도") == "" and len(calls) == n + 1 and "제주항공" in calls[-1][1]["text"]
+    row = calls[-1][1]["reply_markup"]["inline_keyboard"][0]
+    assert any("전부 매도" in b["text"] for b in row) and any("절반 매도" in b["text"] for b in row)   # 양은 고르게
+    n = len(calls)
+    out = await sell("내 주식 다 팔아")
+    assert "찾지 못했습니다" in out and "제주항공" in out and len(calls) == n            # 아무것도 제안하지 않음
+    out = await sell("제주항공 0.5주 매도")                                             # 소수점 주 수 → 5주로 읽지 않고 고르게
+    assert out == "" and not any("5주" in b["text"] and "713" not in b["text"] and "1426" not in b["text"]
+                                for b in calls[-1][1]["reply_markup"]["inline_keyboard"][0])

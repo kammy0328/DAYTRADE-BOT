@@ -3555,7 +3555,7 @@ class Engine:
                              f"(지금 {fmt_money(self.market, self.s.risk.capital)}, 조회할 때마다 따라감)")
             return {"ok": True}
         amount = float(amount)
-        if not amount or amount <= 0:
+        if not math.isfinite(amount) or amount <= 0:          # 'nan'·'inf' 글자도 float 로는 읽힌다 → 금액으로 받지 않는다
             return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}
         self.s.risk.capital_max = False
         set_env_value(ENV_PATH, mkey, "false")
@@ -3581,7 +3581,7 @@ class Engine:
         if amount == "max":
             return {"ok": False, "msg": "페이퍼는 실제 주문가능과 따로 돌아갑니다. 금액을 직접 넣어 주세요"}
         amount = float(amount)
-        if not amount or amount <= 0:
+        if not math.isfinite(amount) or amount <= 0:          # 'nan'·'inf' 글자도 float 로는 읽힌다 → 금액으로 받지 않는다
             return {"ok": False, "msg": "운용 금액은 0보다 커야 합니다"}
         self.s.risk.capital_max = False
         self.s.risk.capital = amount

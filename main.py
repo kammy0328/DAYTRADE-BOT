@@ -47,6 +47,9 @@ from core.tasks import spawn  # noqa: E402
 from engine import Engine, resume_mark  # noqa: E402
 from ui.server import Gate, UIServer  # noqa: E402
 
+# 텔레그램 매도 글에서 종목 이름으로 보지 않는 흔한 말 ('내 주식 다 팔아'가 이름에 '주식'이 든 종목 하나로 읽히지 않게)
+_SELL_GENERIC = frozenset({"주식", "종목", "보유", "계좌", "포지션", "전체", "내꺼", "내거"})
+
 
 class _Redact(logging.Filter):
     """로그에 비밀정보가 평문으로 남지 않도록 마스킹."""
@@ -1012,9 +1015,20 @@ class Runner:
                 return "팔 수 있는 보유 종목이 없습니다."
             return "어떤 종목을 팔지 함께 보내 주세요. 예: 제주항공 절반 매도\n보유: " + ", ".join(
                 sorted({h["name"] for h in hold}))[:600]
-        q = self._norm(name)
-        exact = [h for h in hold if q in (self._norm(h["name"]), self._norm(h["symbol"]))]
-        cands = exact or [h for h in hold if q in self._norm(h["name"]) or q == self._norm(h["symbol"])]
+        def find(q: str) -> list:
+            exact = [h for h in hold if q in (self._norm(h["name"]), self._norm(h["symbol"]))]
+            return exact or [h for h in hold if q in self._norm(h["name"]) or q == self._norm(h["symbol"])]
+        cands = find(self._norm(name))
+        if not cands:
+            # 12-25: '제주항공을 절반 매도', '12/25 에 산 제주항공 매도' 처럼 조사나 다른 말이 붙으면 낱말별로 다시 찾는다
+            # ('주식·종목·보유' 같은 흔한 말은 이름으로 보지 않는다. 여러 종목이 걸리면 아래에서 더 정확히 보내 달라고 한다)
+            seen: dict[int, dict] = {}
+            for tok in name.split():
+                for k in {tok, re.sub(r"(을|를|은|는|이|가|도|에서|에)$", "", tok)}:
+                    k = self._norm(k)
+                    if len(k) >= 2 and k not in _SELL_GENERIC:
+                        seen.update({id(h): h for h in find(k)})
+            cands = list(seen.values())
         if not cands:
             if not hold:
                 return f"'{name}': 지금 보유한 종목이 없습니다."

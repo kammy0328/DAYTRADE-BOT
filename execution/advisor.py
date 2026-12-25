@@ -126,7 +126,7 @@ class Advisor:
 
     # ------------------------------------------------------------------ 사용자 입력
     def set_cash(self, amount: float, note: str = "") -> dict:
-        if amount < 0 or amount > 1e12:
+        if not 0 <= amount <= 1e12:                           # nan 은 어떤 비교도 거짓이라 예전 식(< 0 or > 1e12)을 그냥 지나갔다
             return {"ok": False, "msg": "금액을 확인해 주세요"}
         self.st["cash"], self.st["cash_note"] = float(round(amount, -3)), str(note or "")[:40]
         self.st["at"] = 0.0                                   # 다음 점검 때 바로 다시 판단

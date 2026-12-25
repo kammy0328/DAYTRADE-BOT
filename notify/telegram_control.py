@@ -21,43 +21,75 @@ from core.tasks import spawn
 log = logging.getLogger("telegram.control")
 
 _SELL_WORD = re.compile(r"(매도|팔아|팔자|팔래|팔기|팔어|정리해|청산|손절해|익절해|sell)", re.I)
-_QTY_WORD = re.compile(r"(절반|반만|반\s|반$|\d+(\.\d+)?\s*%|퍼센트|프로|\d+\s*주|전부|전량|모두|다\s|다$|싹|전체|1/2|1/3|2/3|3분의|반\s*매도)")
+# 매도 말이 들어 있어도 시키는 말이 아닌 것: 질문, 하지 말라는 말, 지난 일·내역을 묻는 말 (12-25: '오늘 매도한 거 뭐야',
+# '매도 내역 보여줘', '제주항공 매도하지마' 가 매도 요청으로 읽혀 '보유 종목에서 찾지 못했습니다'라고 답했다)
+_NOT_SELL = re.compile(r"(\?|왜|할까|될까|어때|안\s|않|하지\s*마|지\s*마|말아|말고|마라|취소|뭐|언제|어디|얼마|어떻게|어떡|"
+                       r"내역|기록|이유|보여|알려|매도\s*(한|했|된|됐|하면|할\s)|팔았|팔린|팔렸|팔면|팔아야|해야|하나$|일까|나요$|냐$)")
+
+_TAIL = r"(?:해버려|해줘요|해줘|해주세요|해줄래|해주라|해요|해라|하자|해|버려|버리자|치워|줘요|줘|줄래|주라|주세요|요)?"
+_SELL_TOK = re.compile(rf"^(?:매도|팔아|팔자|팔래|팔기|팔어|정리|청산|손절|익절|sell){_TAIL}$", re.I)
+# 이름에 붙여 쓴 말 ('제주항공매도', '전부매도', '반팔아'). 영어 sell 과 '정리·손절·익절' 단독은 붙은 말로 보지 않는다 (Russell 같은 이름)
+_SELL_GLUED = re.compile(rf"(?:매도|팔아|팔자|팔래|팔기|팔어|청산|정리해|손절해|익절해){_TAIL}$")
+_ALL_TOK = {"전부", "전량", "모두", "다", "싹", "전체", "몽땅"}
+_HALF_TOK = {"절반", "절반만", "반", "반만"}
+_FILL_TOK = {"좀", "만", "지금", "시장가로", "시장가", "바로", "빨리", "해", "해줘", "줘", "주세요", "오늘", "이제", "그냥", "일단", "당장", "얼른", "제발"}
+_PCT = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:%|퍼센트|프로)(?:만|만큼)?(?=\s)")
+_SLASH = re.compile(r"(?<![\d/.])([1-9])\s*/\s*([1-9])(?![\d/.])")
+_BUNUI = re.compile(r"(?<!\d)([1-9])\s*분의\s*([1-9])(?!\d)")
+_SHARES = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*주(?:만|만큼|씩)?(?=\s)")
 
 
 def is_sell_text(text: str) -> bool:
-    """'제주항공 절반 매도' 처럼 종목 + 양 + 매도 말이 있으면 매도 요청. 질문(왜/?)은 묻기로 보낸다."""
+    """'제주항공 절반 매도' 처럼 매도를 시키는 말인가. 질문·하지 말라는 말·지난 일을 묻는 말은 묻기로 보낸다."""
     t = text.strip()
-    if "?" in t or "왜" in t or "할까" in t or "될까" in t or "어때" in t or "안 " in t or "않" in t or len(t) > 60:
+    if len(t) > 60 or _NOT_SELL.search(t):
         return False
     return bool(_SELL_WORD.search(t))
 
 
 def parse_sell(text: str) -> tuple[str, float | None, int | None]:
-    """→ (종목 이름 부분, 비율 0~1, 주 수). 비율·주 수가 없으면 (이름, None, None)."""
-    t = " " + text.strip() + " "
+    """→ (종목 이름 부분, 비율 0~1, 주 수). 비율·주 수가 없으면 (이름, None, None).
+
+    12-25: 낱말 단위로 읽는다. 예전에는 '만·해·줘·모두' 같은 글자를 어디서든 지워 '모두투어 매도'가 '투어 전부 매도'로,
+    'HL만도'가 'HL 도'로, 'Russell'이 'Rus'로 읽혔다. 숫자도 '0.5주'를 5주로, '12/25'를 2/2(전부)로 읽었다.
+    소수점 주 수·0주·1 이상인 분수는 양을 모르는 것으로 두어, 얼마나 팔지 고르는 버튼이 나가게 한다."""
+    t = " " + " ".join(text.split()) + " "
     frac: float | None = None
     qty: int | None = None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(%|퍼센트|프로)", t)
+    m = _PCT.search(t)
     if m:
         frac = max(0.0, min(1.0, float(m.group(1)) / 100))
-    elif re.search(r"(\d)\s*/\s*(\d)", t):
-        a, b = re.search(r"(\d)\s*/\s*(\d)", t).groups()
-        frac = int(a) / int(b) if int(b) else None
-    elif re.search(r"(\d)\s*분의\s*(\d)", t):
-        b, a = re.search(r"(\d)\s*분의\s*(\d)", t).groups()
-        frac = int(a) / int(b) if int(b) else None
-    elif re.search(r"(절반|반만|\s반\s|반매도|반\s*팔)", t):
-        frac = 0.5
-    elif re.search(r"(전부|전량|모두|\s다\s|싹|전체)", t):
-        frac = 1.0
-    m2 = re.search(r"(\d+)\s*주", t)
-    if m2 and frac is None:
-        qty = int(m2.group(1))
-    name = re.sub(r"(\d+(?:\.\d+)?\s*(%|퍼센트|프로|주)|\d\s*/\s*\d|\d\s*분의\s*\d|절반|반만|전부|전량|모두|싹|전체|"
-                  r"매도|팔아줘|팔아|팔자|팔래|팔기|팔어|정리해줘|정리해|청산해줘|청산|손절해줘|손절해|익절해줘|익절해|해줘|줘|sell|"
-                  r"좀|만|지금|시장가로|시장가|바로|빨리|해)", " ", t, flags=re.I)
-    name = re.sub(r"\s(다|반)\s", " ", " " + name + " ")
-    return " ".join(name.split()), frac, qty
+    t = _PCT.sub(" ", t)
+    m = _SLASH.search(t)
+    if m and frac is None and int(m.group(1)) < int(m.group(2)):
+        frac = int(m.group(1)) / int(m.group(2))
+    t = _SLASH.sub(" ", t)
+    m = _BUNUI.search(t)
+    if m and frac is None and int(m.group(2)) < int(m.group(1)):
+        frac = int(m.group(2)) / int(m.group(1))
+    t = _BUNUI.sub(" ", t)
+    m = _SHARES.search(t)
+    shares = m.group(1) if m else None
+    t = _SHARES.sub(" ", t)
+    half = whole = False
+    name: list[str] = []
+    for tok in t.split():
+        if _SELL_TOK.match(tok):
+            continue
+        g = _SELL_GLUED.search(tok)
+        if g and g.start() > 0:
+            tok = tok[:g.start()]
+        if tok in _HALF_TOK:
+            half = True
+        elif tok in _ALL_TOK:
+            whole = True
+        elif tok not in _FILL_TOK:
+            name.append(tok)
+    if frac is None:
+        frac = 0.5 if half else 1.0 if whole else None
+    if frac is None and shares is not None and "." not in shares and int(shares) > 0:
+        qty = int(shares)
+    return " ".join(name), frac, qty
 
 MENU_KB = {"inline_keyboard": [
     [{"text": "📊 상태", "callback_data": "menu:status"}, {"text": "💼 내 주식", "callback_data": "menu:my"}],
