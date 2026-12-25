@@ -33,6 +33,8 @@ def test_system_freeze_is_not_counted_as_stall():
     t = time.time()
     w.loop_seen = w.thread_seen = t
     w.step(t + 1)
+    assert w.was_frozen(180, now=t + 181)                         # 루프가 감시 스레드보다 먼저 깨어나도 절전으로 읽는다
+    assert not w.was_frozen(180, now=t + 3)                       # 감시가 방금 돌았으면 절전이 아님
     w.step(t + 181)                                               # 감시 스레드도 3분 동안 못 돎 → PC 전체가 멈춤
     assert w.stalls == 0 and w.was_frozen(180, now=t + 185)
     w.step(t + 182)

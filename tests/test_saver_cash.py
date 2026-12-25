@@ -170,3 +170,20 @@ async def test_short_cash_keeps_todays_turn_open_and_buys_after_deposit(settings
         assert e.trading.placed == [("114800", Side.BUY, 2, "MARKET")] and v["done_day"] == "2026-12-09" and v["cash"] is None
     finally:
         e.db.close()
+
+
+def test_same_day_deposit_alert_does_not_flap_on_rounding_edge():
+    """5분마다 다시 볼 때 호가가 조금 움직여 올림 경계를 넘나들어도 알림은 한 번. 계좌 돈이 바뀌면 남은 금액을 다시 알린다."""
+    e, sv, sent = _eng(datetime(2026, 12, 23, 10, 30), bp=5_000.0)
+    alert = Engine._saver_cash_alert.__get__(e)
+    alert("2026-12-23", 23_990.0, 5_000.0, 0.0, "TIGER 미국S&P500 1주", when="지금")       # 18,990 → 19,000원
+    alert("2026-12-23", 24_010.0, 5_000.0, 0.0, "TIGER 미국S&P500 1주", when="지금")       # 19,010 → 20,000원: 다시 알리지 않음
+    alert("2026-12-23", 23_990.0, 5_000.0, 0.0, "TIGER 미국S&P500 1주", when="지금")
+    assert len(sent) == 1 and sv.view()["cash"]["deposit"] == 19000 and sv.view()["cash"]["told"] == 19000
+    alert("2026-12-23", 23_990.0, 15_000.0, 0.0, "TIGER 미국S&P500 1주", when="지금")      # 1만 원만 입금 → 남은 9,000원을 알림
+    assert len(sent) == 2 and "9,000원 입금" in sent[1][1]
+    alert("2026-12-23", 27_500.0, 15_000.0, 0.0, "TIGER 미국S&P500 1주", when="지금")      # 필요한 돈이 눈에 띄게 늘면 다시
+    assert len(sent) == 3
+    alert("2026-12-24", 23_990.0, 15_000.0, 0.0, "TIGER 미국S&P500 1주")                   # 다음 날은 새로
+    assert len(sent) == 4
+

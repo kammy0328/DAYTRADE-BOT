@@ -80,10 +80,14 @@ class LoopWatch:
         own = now - self.thread_seen
         self.thread_seen = now
         if own > max(10.0, self.period * 10):
-            # 이 스레드도 그동안 못 돌았다 → 프로그램이 아니라 PC 전체가 멈춘 것 (절전·최대 절전). 루프 탓으로 세지 않는다
+            # 이 스레드도 그동안 못 돌았다 → 프로그램이 아니라 PC 전체가 멈춘 것 (절전·최대 절전). 루프 탓으로 세지 않는다.
+            # 드물게 한 계산이 프로그램 전체(다른 스레드까지)를 붙잡은 경우도 이렇게 보이므로, 풀린 직후의 루프 위치를 남겨 둔다
             self.frozen.append((now, own))
             del self.frozen[:-20]
             self.loop_seen += own
+            if len(self.frozen) <= self.max_logs:
+                log.info("감시 스레드가 %d초 동안 돌지 못했습니다 (PC 절전, 또는 한 계산이 프로그램 전체를 붙잡음). 풀린 직후 루프 위치: %s",
+                         int(own), self.where())
             return
         if own < 0:                       # 시계가 뒤로 맞춰짐 (시간 동기화): 이번 판은 건너뜀
             self.loop_seen = now
@@ -112,4 +116,6 @@ class LoopWatch:
     def was_frozen(self, seconds: float, now: float | None = None) -> bool:
         """방금 seconds 초쯤 시간이 건너뛴 것이 PC 전체가 멈춘 것(절전)이었나. 아니면 프로그램 안에서 루프만 멈춘 것."""
         now = time.time() if now is None else now
+        if now - self.thread_seen >= max(10.0, seconds * 0.5):
+            return True                   # 감시 스레드가 아직 한 번도 못 돌았다 = 방금까지 PC 전체가 멈춰 있었다 (루프가 먼저 깨어난 경우)
         return any(now - t <= max(60.0, seconds) and g >= seconds * 0.5 for t, g in self.frozen)

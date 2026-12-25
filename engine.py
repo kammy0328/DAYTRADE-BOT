@@ -2675,9 +2675,15 @@ class Engine:
                + (f" · 단타 운용 몫 {fmt_money(self.market, reserve)} 남김" if reserve > 0 else "") + ")"
                + (" 입금되면 오늘 장중에 자동으로 삽니다." if when == "지금" else ""))
         old = sv.st.get("cash") or {}
-        sv.st["cash"] = {"day": day, "deposit": dep, "need": need, "bp": bp, "msg": msg}
+        same_day = old.get("day") == day
+        told = float(old.get("told") or 0.0) if same_day else 0.0          # 오늘 이미 알린 금액
+        moved = same_day and abs(float(old.get("bp") or 0.0) - bp) >= 1000  # 계좌 돈이 바뀜 (일부만 입금 등)
+        # 같은 날에는 한 번만 알린다. 다시 알리는 것은 필요한 돈이 눈에 띄게 늘었거나(2,000원·5% 이상) 계좌 돈이 바뀌어 금액이 달라졌을 때뿐.
+        # 12-25: 5분마다 다시 보게 되면서, 호가가 조금 움직여 올림 경계(19,000 ↔ 20,000원)를 넘나들 때마다 알림이 갈 수 있었다
+        fire = (not same_day) or told <= 0 or dep >= told + max(2000.0, told * 0.05) or (moved and dep != told)
+        sv.st["cash"] = {"day": day, "deposit": dep, "need": need, "bp": bp, "msg": msg, "told": dep if fire else told}
         sv.save()
-        if old.get("day") != day or old.get("deposit") != dep:      # 같은 날 같은 금액은 한 번만 알림
+        if fire:
             self.log("warn", msg, "save")
             self.notifier.fire("SAVE_CASH", msg, 0)
 
@@ -2909,6 +2915,7 @@ class Engine:
                 if sv.st.get("cash"):                 # 다 샀으면 입금 안내는 지운다
                     sv.st["cash"] = None
                 sv.skip(day, note)
+            self.__dict__["_sv_month_at"] = 0.0       # 오늘 차례가 끝났으니 이번 달 계획·다음 매수 예상을 바로 다시 계산
         except Exception as e:  # noqa: BLE001
             log.exception("saver: %r", e)
             sv.skip(day, f"오류로 오늘은 건너뜀: {e!r}")

@@ -88,7 +88,15 @@ jobs:
         env:
           HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
+          # 안내 문구: 기록만 남긴 '매일 점검' 커밋 대신 실제로 바뀐 내용의 제목 (tools/build_notes.py). 실패하면 마지막 커밋 제목
           $notes = (($env:HEAD_MSG -split "`n") | Select-Object -First 1)
+          try {
+            python tools/build_notes.py notes.txt
+            if ($LASTEXITCODE -eq 0 -and (Test-Path notes.txt)) {
+              $n2 = [System.IO.File]::ReadAllText((Resolve-Path notes.txt).Path, [System.Text.Encoding]::UTF8).Trim()
+              if ($n2) { $notes = $n2 }
+            }
+          } catch { Write-Host "build_notes failed: $_" }
           if (-not $notes) { $notes = "" }
           New-Item -ItemType Directory -Force pub | Out-Null
           Copy-Item DaytradeBot-Setup.exe, DaytradeBot.exe pub\

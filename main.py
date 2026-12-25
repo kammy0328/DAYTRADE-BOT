@@ -2081,8 +2081,9 @@ class Runner:
                 return False
         if getattr(tg, "resolver", None) is None:
             tg.resolver = self._tg_resolve
-        ok = bool(await tg.propose(self._update_text(), self._tg_update_accept, self._tg_update_later, "나중에", key="upd",
-                                   accept_label="지금 업데이트"))
+        # 버튼은 누르는 순간의 최신 버전을 설치하므로 오래 살려 둔다 (기본 하루 → 7일. 다음 날 다시 알릴 때까지 '지난 제안'이 되지 않게)
+        ok = bool(await tg.propose(self._update_text(), self._tg_update_accept, self._tg_update_later, "나중에",
+                                   ttl_s=7 * 86400, key="upd", accept_label="지금 업데이트"))
         if ok:
             self._upd_told_save(ver, time.time())
             logging.getLogger("main").info("새 버전 v%s 을 텔레그램으로 알렸습니다 (지금 업데이트 버튼)", ver)
