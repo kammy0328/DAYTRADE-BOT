@@ -75,13 +75,26 @@ def test_same_results_in_worker_as_in_process(ds, monkeypatch):
     w = ds.__dict__.get("_worker")
     assert w is not None and w.alive() and w.days_done == len(days)
     assert there == here and len(holds) == len(days)               # 하루 끝날 때마다 busy 를 본다
+    assert w.mem_max > 10                                          # 작업 프로세스가 자기 메모리를 알려 온다
     assert sum(v["trades"] for v in here.values()) >= 2, "거래가 나지 않아 대조가 의미 없음"
     again = at._replay_blocking("KR", {**OV, "strategy.max_entries_per_symbol": 3}, ds, days[:1])
     assert ds.__dict__["_worker"] is w and w.days_done == len(days) + 1          # 같은 작업 프로세스를 이어 쓴다
     assert set(again) == {days[0].isoformat()}
     proc = w.proc
-    at.release_dataset(ds)
+    import logging
+    seen = []
+    h = logging.Handler()
+    h.emit = lambda rec: seen.append(rec.getMessage())
+    at.log.addHandler(h)
+    old_level = at.log.level
+    at.log.setLevel(logging.INFO)
+    try:
+        at.release_dataset(ds)
+    finally:
+        at.log.removeHandler(h)
+        at.log.setLevel(old_level)
     assert proc.poll() is not None and "_worker" not in ds.__dict__               # 묶음을 놓으면 작업 프로세스도 꺼진다
+    assert any("리플레이 작업 프로세스를 껐습니다" in m and "계산한 날 3개" in m and "MB" in m for m in seen), seen
 
 
 def test_stop_between_days_propagates(ds, monkeypatch):

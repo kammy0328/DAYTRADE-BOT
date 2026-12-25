@@ -48,6 +48,15 @@ def _one_day(market: str, ov: dict, lane: str, ds, day) -> dict:
     return asyncio.run(go())
 
 
+def _memory_mb() -> float | None:
+    """이 작업 프로세스가 지금 쓰는 메모리. 부모가 받아 두었다가 끌 때 기록에 남긴다 (본 프로그램의 '프로그램 상태' 줄에는 안 잡히므로)."""
+    try:
+        from core.vitals import memory_mb
+        return memory_mb()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _lower_priority() -> None:
     if sys.platform != "win32":
         return
@@ -97,7 +106,7 @@ def serve() -> int:
                         continue
                     try:
                         res = _one_day(msg["market"], msg["ov"], msg.get("lane", ""), ds, msg["day"])
-                        conn.send({"ok": True, "res": res})
+                        conn.send({"ok": True, "res": res, "mem": _memory_mb()})
                     except Exception as e:  # noqa: BLE001
                         conn.send({"ok": False, "err": f"{type(e).__name__}: {e}"[:300], "tb": traceback.format_exc()[-1500:]})
                 elif op == "bye":
@@ -143,6 +152,7 @@ class ReplayWorker:
         self._listener = None
         self._addr_file: str | None = None
         self.days_done = 0
+        self.mem_max = 0.0             # 작업 프로세스가 알려 온 메모리(MB)의 최댓값
 
     # -- 띄우기
     def start(self) -> "ReplayWorker":
@@ -226,9 +236,11 @@ class ReplayWorker:
         self._ask({"op": "init", "ds": ds}, timeout)
 
     def day(self, market: str, ov: dict, lane: str, day, timeout: float = DAY_TIMEOUT_S) -> dict:
-        r = self._ask({"op": "day", "market": market, "ov": ov, "lane": lane, "day": day}, timeout)["res"]
+        r = self._ask({"op": "day", "market": market, "ov": ov, "lane": lane, "day": day}, timeout)
         self.days_done += 1
-        return r
+        if r.get("mem"):
+            self.mem_max = max(self.mem_max, float(r["mem"]))
+        return r["res"]
 
     # -- 끄기
     def _kill(self) -> None:

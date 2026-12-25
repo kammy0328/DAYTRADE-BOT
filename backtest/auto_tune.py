@@ -1072,6 +1072,9 @@ def release_dataset(ds) -> None:
         w = ds.__dict__.pop("_worker", None)
         if w is not None:
             w.close()
+            # 본 프로그램의 '프로그램 상태' 줄에는 작업 프로세스의 메모리가 잡히지 않는다 → 끌 때 한 줄로 남긴다
+            log.info("리플레이 작업 프로세스를 껐습니다 (계산한 날 %d개 · 메모리 최대 %s)", w.days_done,
+                     f"{w.mem_max:,.0f}MB" if w.mem_max else "모름")
     except Exception:  # noqa: BLE001
         first_warn(log, "리플레이 작업 프로세스를 닫지 못했습니다")
     try:
@@ -1151,6 +1154,7 @@ def _worker_for(ds):
         w = rw.ReplayWorker().start()
         w.init(ds)
         ds.__dict__["_worker"] = w
+        log.info("리플레이 작업 프로세스를 띄웠습니다 (pid %s)", getattr(w.proc, "pid", "?"))
         return w
     except rw.WorkerError as e:
         _WORKER_FAILS[0] += 1
