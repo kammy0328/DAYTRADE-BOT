@@ -60,6 +60,23 @@ def handle_count() -> int | None:
         return None
 
 
+TASKS_MANY = 300        # 작업이 이보다 많으면 어떤 작업이 많은지도 같이 적는다
+
+
+def task_names(top: int = 4) -> list[tuple[str, int]]:
+    """지금 살아 있는 작업을 하는 일(코루틴 이름)별로 센 것, 많은 순.
+    12-26: PC 에서 켠 지 10분 만에 작업이 3,937개였는데(빌드 서버 데모는 200개대) 숫자만으로는 무엇인지 알 수 없었다."""
+    from collections import Counter
+    c: Counter = Counter()
+    try:
+        for t in asyncio.all_tasks():
+            co = t.get_coro()
+            c[getattr(co, "__qualname__", None) or type(co).__name__] += 1
+    except RuntimeError:
+        return []
+    return c.most_common(top)
+
+
 def snapshot(loop_watch=None) -> dict:
     """지금 상태. 루프 안에서 부른다 (작업 수는 지금 도는 루프 기준)."""
     from core import tasks
@@ -70,6 +87,7 @@ def snapshot(loop_watch=None) -> dict:
     lag = loop_watch.take_max_lag() if loop_watch is not None and hasattr(loop_watch, "take_max_lag") else None
     return {"mem_mb": memory_mb(), "handles": handle_count(), "threads": threading.active_count(),
             "tasks": n_tasks, "bg": tasks.pending(), "lag_max": lag,
+            "top": task_names() if n_tasks >= TASKS_MANY else [],
             "stalls": getattr(loop_watch, "stalls", None) if loop_watch is not None else None}
 
 
@@ -80,7 +98,9 @@ def line(s: dict) -> str:
     if s.get("handles") is not None:
         parts.append(f"핸들 {s['handles']:,}개")
     parts.append(f"스레드 {s.get('threads', 0)}개")
-    parts.append(f"작업 {s.get('tasks', 0)}개" + (f" (던져 둔 것 {s['bg']}개)" if s.get("bg") else ""))
+    parts.append(f"작업 {s.get('tasks', 0):,}개" + (f" (던져 둔 것 {s['bg']}개)" if s.get("bg") else ""))
+    if s.get("top"):
+        parts.append("많은 작업: " + ", ".join(f"{name} {n:,}개" for name, n in s["top"]))
     if s.get("lag_max") is not None:
         parts.append(f"루프 지연 최대 {s['lag_max']:.1f}초")
     if s.get("stalls"):

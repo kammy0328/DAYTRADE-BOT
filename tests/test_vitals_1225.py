@@ -80,3 +80,32 @@ def test_startup_delay_is_shortened_only_for_demo_smoke(monkeypatch):
     for mode in ("paper", "live"):
         r.settings = types.SimpleNamespace(mode=mode)
         assert r._startup_delay(180) == 180.0 and r._startup_delay(600) == 600.0
+
+
+async def test_status_line_names_the_most_common_tasks_when_many(monkeypatch):
+    """12-26: PC 에서 '작업 3,937개'라고만 나와 무엇이 많은지 알 수 없었다. 많을 때는 하는 일별로 센 것을 같이 적는다."""
+    import asyncio
+    from core import vitals
+
+    async def waiter(ev):
+        await ev.wait()
+
+    async def other(ev):
+        await ev.wait()
+    ev = asyncio.Event()
+    ts = [asyncio.ensure_future(waiter(ev)) for _ in range(7)] + [asyncio.ensure_future(other(ev)) for _ in range(2)]
+    await asyncio.sleep(0)
+    try:
+        names = dict(vitals.task_names(top=5))
+        assert names[waiter.__qualname__] == 7 and names[other.__qualname__] == 2
+        monkeypatch.setattr(vitals, "TASKS_MANY", 5)
+        s = vitals.snapshot()
+        assert s["top"][0] == (waiter.__qualname__, 7)
+        text = vitals.line(s)
+        assert "많은 작업: " in text and f"{waiter.__qualname__} 7개" in text
+        monkeypatch.setattr(vitals, "TASKS_MANY", 10_000)          # 적을 때는 예전처럼 숫자만
+        assert "많은 작업" not in vitals.line(vitals.snapshot())
+        assert "작업 3,937개" in vitals.line({"tasks": 3937, "threads": 1})
+    finally:
+        ev.set()
+        await asyncio.gather(*ts)
