@@ -18,14 +18,45 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from core.repeat_log import first_warn
 from core.tasks import spawn
 
 log = logging.getLogger("ui")
 STATIC = Path(__file__).resolve().parent / "static"
 
 
+def _finite(o, path: str = "", found: list | None = None):
+    """nan · inf 를 None 으로 바꾼 사본. found 에는 그 값이 있던 자리를 5개까지 적는다."""
+    if isinstance(o, float):
+        if o != o or o in (float("inf"), float("-inf")):
+            if found is not None and len(found) < 5:
+                found.append(path or "(값)")
+            return None
+        return o
+    if isinstance(o, dict):
+        return {k: _finite(v, f"{path}.{k}" if path else str(k), found) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_finite(v, f"{path}[{i}]", found) for i, v in enumerate(o)]
+    return o
+
+
 def _dumps(o) -> str:
-    return json.dumps(o, ensure_ascii=False, default=str)
+    """화면으로 보내는 JSON. nan · inf 는 JSON 에 없는 값이라 그대로 나가면 브라우저가 응답 전체를 읽지 못해 그 화면이 비어 버린다
+    (12-25: 기본 json.dumps 는 NaN 을 그대로 쓴다). 그런 값이 있으면 빈 값(null)으로 바꾸고, 어디에 있었는지 기록한다."""
+    try:
+        return json.dumps(o, ensure_ascii=False, default=str, allow_nan=False)
+    except ValueError:
+        found: list = []
+        clean = _finite(o, "", found)
+        if found:
+            first_warn(log, "화면으로 보내는 값에 숫자가 아닌 값(nan·inf)이 있어 빈 값으로 바꿨습니다: %s", ", ".join(found),
+                       key="nan:" + found[0], every_s=3600)
+        return json.dumps(clean, ensure_ascii=False, default=str, allow_nan=False)
+
+
+def _jr(data=None, **kw) -> web.Response:
+    """web.json_response 와 같되 위의 _dumps 로 쓴다."""
+    return web.json_response(data, dumps=_dumps, **kw)
 
 
 # 사용자가 할 수 있는 것: 킬스위치 켜기/끄기, 포지션 종료(전체/종목), 차트 종목 선택
@@ -284,9 +315,9 @@ class UIServer:
             if not self._auth(req):
                 return web.Response(status=403)
             if not self.gate.unlocked:
-                return web.json_response({"locked": True}, status=423)
+                return _jr({"locked": True}, status=423)
             if not self.engines and p != "/api/markets":
-                return web.json_response({"starting": True}, status=503)
+                return _jr({"starting": True}, status=503)
         return await handler(req)
 
     async def jserr(self, req: web.Request) -> web.Response:
@@ -302,7 +333,7 @@ class UIServer:
             self._jserr_n = n + 1
             log.warning("화면 오류 [%s %s] %s", str(b.get("where", ""))[:20], str(b.get("view", ""))[:30],
                         str(b.get("msg", ""))[:600].replace("\n", " | "))
-        return web.json_response({"ok": True})
+        return _jr({"ok": True})
 
     async def report(self, req: web.Request) -> web.Response:
         """그날 매매 보고서 (HTML). 날짜를 안 주면 오늘."""
@@ -320,32 +351,32 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_window is None:
-            return web.json_response({"windowed": False})
+            return _jr({"windowed": False})
         action = ""
         if req.method == "POST":
             action = str((await req.json()).get("action", ""))
-        return web.json_response(self.on_window(action))
+        return _jr(self.on_window(action))
 
     async def update(self, req: web.Request) -> web.Response:
         if self.on_update is None:
-            return web.json_response({"available": False})
-        return web.json_response(await self.on_update(req.method == "POST", req.query.get("refresh") == "1",
+            return _jr({"available": False})
+        return _jr(await self.on_update(req.method == "POST", req.query.get("refresh") == "1",
                                                       req.query.get("now") == "1", req.query.get("force") == "1"))
 
     async def market_mode(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_market_mode is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
         body = await req.json()
-        return web.json_response(await self.on_market_mode(str(body.get("market", "US")), bool(body.get("paper"))))
+        return _jr(await self.on_market_mode(str(body.get("market", "US")), bool(body.get("paper"))))
 
     async def live_lock_api(self, req: web.Request) -> web.Response:
         """실거래 잠금: 상태(GET) · 켜기/끄기(POST {on, confirm}). 끄기는 확인 문구가 맞아야 한다."""
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_live_lock is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
         body = {}
         if req.method == "POST":
             try:
@@ -353,49 +384,49 @@ class UIServer:
             except ValueError:
                 body = None
             if not isinstance(body, dict) or "on" not in body:
-                return web.json_response({"ok": False, "msg": "잘못된 요청"})
-        return web.json_response(await self.on_live_lock(body))
+                return _jr({"ok": False, "msg": "잘못된 요청"})
+        return _jr(await self.on_live_lock(body))
 
     async def telegram(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_telegram is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 텔레그램을 설정할 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 텔레그램을 설정할 수 없습니다"})
         body = await req.json() if req.method == "POST" else {"action": "status"}
-        return web.json_response(await self.on_telegram(body))
+        return _jr(await self.on_telegram(body))
 
     async def pc(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_pc is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
         try:
             body = await req.json() if req.method == "POST" else {"action": "status"}
         except ValueError:
             body = {"action": "status"}
-        return web.json_response(await self.on_pc(body if isinstance(body, dict) else {"action": "status"}))
+        return _jr(await self.on_pc(body if isinstance(body, dict) else {"action": "status"}))
 
     async def intel(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_intel is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 설정할 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 설정할 수 없습니다"})
         body = await req.json() if req.method == "POST" else {"action": "status"}
-        return web.json_response(await self.on_intel(body))
+        return _jr(await self.on_intel(body))
 
     async def allowed_ip(self, req: web.Request) -> web.Response:
         """설정 > 토스 허용 IP: 지금 값·이 PC 공인 IP 보기 / 바꾸기."""
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_allowed_ip is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
         body = await req.json() if req.method == "POST" else {"action": "status"}
-        return web.json_response(await self.on_allowed_ip(body))
+        return _jr(await self.on_allowed_ip(body))
 
     async def auth_status(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
-        return web.json_response(self.gate.status())
+        return _jr(self.gate.status())
 
     async def auth_setup(self, req: web.Request) -> web.Response:
         if not self._auth(req):
@@ -403,14 +434,14 @@ class UIServer:
         body = await req.json()
         pw, pw2 = str(body.get("password", "")), str(body.get("password2", ""))
         if self.gate.store is None and pw != pw2:            # 암호는 Windows 암호화를 못 쓰는 PC 에서만
-            return web.json_response({"ok": False, "msg": "두 암호가 다릅니다"})
-        return web.json_response(await self.gate.setup(pw, body.get("fields") or {}))
+            return _jr({"ok": False, "msg": "두 암호가 다릅니다"})
+        return _jr(await self.gate.setup(pw, body.get("fields") or {}))
 
     async def auth_unlock(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
         body = await req.json()
-        return web.json_response(await self.gate.unlock(str(body.get("password", ""))))
+        return _jr(await self.gate.unlock(str(body.get("password", ""))))
 
     def _auth(self, req: web.Request) -> bool:
         return req.query.get("t") == self.token or req.headers.get("X-UI-Token") == self.token
@@ -450,7 +481,7 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_review is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
         return web.Response(text=_dumps(await self.on_review(True)), content_type="application/json")
 
     async def explore_api(self, req: web.Request) -> web.Response:
@@ -458,7 +489,7 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         if getattr(self, "on_explore", None) is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
         try:
             body = await req.json()
         except ValueError:
@@ -471,7 +502,7 @@ class UIServer:
             return web.Response(status=403)
         hub = getattr(self, "crypto", None)
         if hub is None:
-            return web.json_response({"ok": False, "msg": "아직 준비 중입니다"})
+            return _jr({"ok": False, "msg": "아직 준비 중입니다"})
         if req.method == "GET":
             ln = hub.spot if req.query.get("k") == "spot" else hub.fut
             return web.Response(text=_dumps(ln.view()), content_type="application/json")
@@ -480,21 +511,21 @@ class UIServer:
         act = body.get("action")
         if act == "retune":
             spawn(hub.retune(force=True))
-            return web.json_response({"ok": True, "msg": "다시 계산을 시작했습니다 (처음엔 기록을 받느라 몇 분)"})
+            return _jr({"ok": True, "msg": "다시 계산을 시작했습니다 (처음엔 기록을 받느라 몇 분)"})
         if act == "reset":
-            return web.json_response(ln.reset_paper())
+            return _jr(ln.reset_paper())
         if act == "share":
             try:
                 v = float(body.get("value"))
             except (TypeError, ValueError):
-                return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
+                return _jr({"ok": False, "msg": "숫자를 넣으세요"})
             if not 0.01 <= v <= 0.5:
-                return web.json_response({"ok": False, "msg": "1% ~ 50% 사이로 넣으세요"})
+                return _jr({"ok": False, "msg": "1% ~ 50% 사이로 넣으세요"})
             ln.st["share"], ln.st["capital"] = v, 0.0
             ln.ensure_capital()
             ln.save()
-            return web.json_response({"ok": True})
-        return web.json_response({"ok": False, "msg": "알 수 없는 요청"})
+            return _jr({"ok": True})
+        return _jr({"ok": False, "msg": "알 수 없는 요청"})
 
     async def advice_api(self, req: web.Request) -> web.Response:
         """대시보드 '자산 배분 판단': 보기(GET) · 보유 현금 넣기 · 다시 판단(POST)."""
@@ -502,7 +533,7 @@ class UIServer:
             return web.Response(status=403)
         fn = getattr(self, "on_advice", None)
         if fn is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 쓸 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 쓸 수 없습니다"})
         body = await req.json() if req.method == "POST" else {}
         res = await fn(body)
         if req.method == "GET":
@@ -515,21 +546,21 @@ class UIServer:
             return web.Response(status=403)
         pl = getattr(self, "penny", None)
         if pl is None:
-            return web.json_response({"ok": False, "msg": "토스 연결 뒤에 켜집니다"})
+            return _jr({"ok": False, "msg": "토스 연결 뒤에 켜집니다"})
         if req.method == "GET":
             return web.Response(text=_dumps({m: pl.view(m) for m in ("KR", "US")}), content_type="application/json")
         body = await req.json()
         try:
             share = float(body.get("share"))
         except (TypeError, ValueError):
-            return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
+            return _jr({"ok": False, "msg": "숫자를 넣으세요"})
         m = str(body.get("m") or "KR").upper().replace("_N", "")
         if m not in ("KR", "US"):
-            return web.json_response({"ok": False, "msg": "시장을 알 수 없습니다"})
+            return _jr({"ok": False, "msg": "시장을 알 수 없습니다"})
         r = pl.set_share(m, share)
         if r.get("ok"):
             spawn(pl.ensure())
-        return web.json_response(r)
+        return _jr(r)
 
     async def trend_api(self, req: web.Request) -> web.Response:
         """중기 추세 (국내·미국): 상태 (GET) · 총자산 중 쓸 몫 (POST {m, share})."""
@@ -537,7 +568,7 @@ class UIServer:
             return web.Response(status=403)
         tr = getattr(self, "trend", None)
         if tr is None:
-            return web.json_response({"ok": False, "msg": "토스 연결 뒤에 켜집니다"})
+            return _jr({"ok": False, "msg": "토스 연결 뒤에 켜집니다"})
         ov = getattr(self, "overnight", None)
         if req.method == "GET":
             d = {m: tr.view(m) for m in ("KR", "US")}
@@ -552,17 +583,17 @@ class UIServer:
         tgt = ov if key == "ON" else getattr(self, "overnight_kq", None) if key == "ONQ" else None
         if tgt is not None:
             try:
-                return web.json_response(tgt.set_share(float(body.get("share"))))
+                return _jr(tgt.set_share(float(body.get("share"))))
             except (TypeError, ValueError):
-                return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
+                return _jr({"ok": False, "msg": "숫자를 넣으세요"})
         try:
             share = float(body.get("share"))
         except (TypeError, ValueError):
-            return web.json_response({"ok": False, "msg": "숫자를 넣으세요"})
+            return _jr({"ok": False, "msg": "숫자를 넣으세요"})
         m = str(body.get("m") or "KR").upper()
         if m not in ("KR", "US"):
-            return web.json_response({"ok": False, "msg": "시장을 알 수 없습니다"})
-        return web.json_response(tr.set_share(m, share))
+            return _jr({"ok": False, "msg": "시장을 알 수 없습니다"})
+        return _jr(tr.set_share(m, share))
 
     async def upbit_api(self, req: web.Request) -> web.Response:
         """설정 > 업비트: 상태 · 키 저장(Windows 암호화) · 연결 확인."""
@@ -571,25 +602,25 @@ class UIServer:
         hub = getattr(self, "crypto", None)
         if req.method == "GET" or hub is None:
             up = getattr(hub, "upbit", None)
-            return web.json_response({"ok": True, "ready": bool(up and up.ready), "verified": bool(hub and hub.upbit_ok),
+            return _jr({"ok": True, "ready": bool(up and up.ready), "verified": bool(hub and hub.upbit_ok),
                                       "access": (up.access[:4] + "…") if up and up.access else ""})
         body = await req.json()
         if body.get("action") == "test":
-            return web.json_response(await hub.check_upbit())
+            return _jr(await hub.check_upbit())
         a, sct = str(body.get("access") or "").strip(), str(body.get("secret") or "").strip()
         if not (20 <= len(a) <= 100 and 20 <= len(sct) <= 100) or any(ch.isspace() for ch in a + sct):
-            return web.json_response({"ok": False, "msg": "키 형식이 이상합니다 (공백 없이 그대로 붙여 넣으세요)"})
+            return _jr({"ok": False, "msg": "키 형식이 이상합니다 (공백 없이 그대로 붙여 넣으세요)"})
         r = await self.gate.save_keys({"upbit_access_key": a, "upbit_secret_key": sct}, str(body.get("password") or ""))
         if not r["ok"]:
-            return web.json_response(r)
+            return _jr(r)
         hub.set_keys(a, sct)
-        return web.json_response(await hub.check_upbit())
+        return _jr(await hub.check_upbit())
 
     async def ask_api(self, req: web.Request) -> web.Response:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_ask is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 할 수 없습니다"})
         try:
             body = await req.json()
         except Exception:  # noqa: BLE001
@@ -610,14 +641,14 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         if self.on_paper is None:
-            return web.json_response({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
+            return _jr({"ok": False, "msg": "이 실행에서는 바꿀 수 없습니다"})
         if req.method == "POST":
             body = await req.json()
-            return web.json_response(await self.on_paper(str(body.get("market", "")), bool(body.get("on"))))
+            return _jr(await self.on_paper(str(body.get("market", "")), bool(body.get("on"))))
         out = {}
         for m in (*self.engines.keys(), "COIN"):
             out[m] = await self.on_paper(m, None)
-        return web.json_response(out)
+        return _jr(out)
 
     async def index(self, req: web.Request) -> web.StreamResponse:
         if not self._auth(req):
@@ -653,22 +684,22 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         if self.coin is None:
-            return web.json_response({"status": "준비 중"})
+            return _jr({"status": "준비 중"})
         if req.method == "POST":
             body = await req.json()
             futs = [f for f in (self.coin_fut, self.coin_fut_eth) if f]
             if body.get("reset"):                      # 코인 페이퍼 기록 초기화 (김프 헤지 + 선물)
                 n = sum(x.reset()["n"] for x in [self.coin, *futs])
                 logging.getLogger("coin").warning("코인 페이퍼 기록을 초기화했습니다 (%d건)", n)
-                return web.json_response({"ok": True, "n": n})
+                return _jr({"ok": True, "n": n})
             try:
                 v = float(body.get("notional"))
             except (TypeError, ValueError):
-                return web.json_response({"ok": False, "msg": "숫자를 입력하세요"})
+                return _jr({"ok": False, "msg": "숫자를 입력하세요"})
             if body.get("which") == "fut" and futs:
                 res = [f.set_notional(v) for f in futs]          # BTC·ETH 같은 금액
-                return web.json_response(res[0])
-            return web.json_response(self.coin.set_notional(v))
+                return _jr(res[0])
+            return _jr(self.coin.set_notional(v))
         snap = self.coin.snapshot()
         snap["fut"] = self.coin_fut.snapshot() if self.coin_fut else None
         snap["futs"] = [f.snapshot() for f in (self.coin_fut, self.coin_fut_eth) if f]
@@ -696,25 +727,25 @@ class UIServer:
         if not self._auth(req):
             return web.Response(status=403)
         if self.alloc is None:
-            return web.json_response({"ok": False, "msg": "준비 중"})
+            return _jr({"ok": False, "msg": "준비 중"})
         body = await req.json()
         key = str(body.get("key", ""))
         if body.get("dismiss"):
-            return web.json_response(self.alloc.dismiss(key, float(body.get("days", 3))))
+            return _jr(self.alloc.dismiss(key, float(body.get("days", 3))))
         if body.get("decline"):
-            return web.json_response(self.alloc.decline(key))
+            return _jr(self.alloc.decline(key))
         if "auto" in body:
-            return web.json_response({**self.alloc.set_auto(bool(body["auto"])), **self.alloc.view()})
+            return _jr({**self.alloc.set_auto(bool(body["auto"])), **self.alloc.view()})
         if body.get("applied"):
             item = next((i for i in self.alloc.items if i["key"] == key), None)
             sweep = ((item or {}).get("action") or {}).get("sweep")
             if sweep is not None:
                 self.alloc.mark_swept("KR", float(sweep))
             self.alloc.items = [i for i in self.alloc.items if i["key"] != key]
-            return web.json_response({"ok": True})
+            return _jr({"ok": True})
         if body.get("refresh") and self.engines:
             self.alloc.check(self.engines, self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f])
-        return web.json_response({"ok": True, **self.alloc.view()})
+        return _jr({"ok": True, **self.alloc.view()})
 
     async def snapshot(self, req: web.Request) -> web.Response:
         if not self._auth(req):
@@ -728,7 +759,7 @@ class UIServer:
         body = await req.json()
         cmd = body.get("cmd", "")
         if cmd not in ALLOWED_CMDS:
-            return web.json_response({"ok": False, "msg": "지원하지 않는 명령"})
+            return _jr({"ok": False, "msg": "지원하지 않는 명령"})
         if body.get("market") == "all":      # 킬스위치·포지션 종료는 국내·미국 동시에
             eng = list(self.engines.values())
             if cmd == "close_all":           # 실제 계좌 보유 정리: 실거래로 올라간 동전주 탭도 같이

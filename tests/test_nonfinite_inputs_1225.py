@@ -43,3 +43,21 @@ async def test_engine_capital_rejects_non_finite(bad, settings, tmp_path, monkey
     r = e.set_capital(float(bad))
     assert r["ok"] is False and e.s.risk.capital == before and math.isfinite(e.s.risk.capital)
     assert not (tmp_path / ".env").exists()                    # 거절한 값으로 설정 파일을 건드리지 않는다
+
+
+def test_ui_json_never_carries_nan(caplog):
+    """화면 응답에 nan · inf 가 섞여도 브라우저가 읽을 수 있는 JSON 이 나가고, 어디에 있었는지 기록에 남는다."""
+    import logging
+    from core import repeat_log
+    from ui.server import _dumps, _jr
+    getattr(repeat_log, "_SEEN", {}).clear() if hasattr(repeat_log, "_SEEN") else None
+    data = {"ok": True, "pnl": float("nan"), "rows": [{"px": 1.5, "chg": float("inf")}, {"px": float("-inf")}], "name": "제주항공"}
+    with caplog.at_level(logging.WARNING, logger="ui"):
+        text = _dumps(data)
+    back = json.loads(text, parse_constant=lambda c: pytest.fail(f"JSON 에 {c} 가 있음"))
+    assert back == {"ok": True, "pnl": None, "rows": [{"px": 1.5, "chg": None}, {"px": None}], "name": "제주항공"}
+    assert "제주항공" in text                                            # 한글은 그대로
+    assert any("pnl" in r.getMessage() and "rows[0].chg" in r.getMessage() for r in caplog.records)
+    assert json.loads(_dumps({"a": 1.0, "b": [2, 3.5], "c": None})) == {"a": 1.0, "b": [2, 3.5], "c": None}
+    body = _jr({"v": float("nan")}).text
+    assert json.loads(body, parse_constant=lambda c: pytest.fail(c)) == {"v": None}
