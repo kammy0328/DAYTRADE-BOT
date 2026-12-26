@@ -1,0 +1,13 @@
+{
+  "version": "1.1.188",
+  "sha": "8dc9240a9a83737b554e0e5378765ce773f7a968",
+  "setup": "DaytradeBot-Setup.exe",
+  "sha256": "b53dcffdb20d4b27f2a823fbe5f2b1f1203718240559b813a82169787b5023cf",
+  "size": 24725365,
+  "code_hash": "0727742fe426a3b74b94dbb8e839f87ece2d7d8732e4c369c0d57e2882c05d46",
+  "ui_zip": "ui.zip",
+  "ui_sha256": "a9fceeaf8b97b50c496701f8679c682d60fa3079a68900fb2fbd23560d238275",
+  "exe": "DaytradeBot.exe",
+  "built_at": "2026-12-26T22:09:41Z",
+  "notes": "분봉 0개인 날도 두 번 연달아 0개면 20시간 건너뛰기 (국내 묶음마다 703번 다시 받던 것) / Claude 답이 잘렸을 때 블록 종류와 출력 토큰 수를 기록에 남기기 / 연구 노트: 12-27 점검 (주말 · 1.1.187 · 분봉 0개인 날 건너뛰기 · Claude 잘림 기록)"
+}
