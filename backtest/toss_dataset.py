@@ -278,6 +278,11 @@ def _bar(c: dict) -> dict:
 # 영영 건너뛰지는 않는다: 하루에 한 번쯤은 다시 받아 보므로, 받다가 일부만 들어온 날이 있어도 스스로 채워진다.
 THIN_RETRY_S = 20 * 3600
 _THIN_LOGGED: dict = {}                    # (시장, 본 계산/동전주) → 마지막으로 기록에 남긴 때 (monotonic)
+# 12-27: (캐시 DB, 종목, 날짜) → 장이 끝난 뒤 받아 봤는데 봉이 0개였던 때 (time.time). 12-26 PC(1.1.187) 에서 국내는 묶음마다
+# '받아도 봉 0개 703' 이었다: 봉이 0개인 날은 '그대로'로 적지 않아서 묶음마다 703번(약 70초)을 다시 받았다.
+# 처음 받은 날도 받기 전 봉 수가 0 이라 한 번만 보고는 '두 번 본 뒤에만 믿음'을 지킬 수 없다 → 0개였던 것을 프로그램 안에
+# 기억해 두고, THIN_RETRY_S 안에 한 번 더 0개면 그때 적는다 (다시 켜면 기억이 지워져 두 번 더 받아 볼 뿐).
+_ZERO_SEEN: dict = {}
 
 
 def _missing_days(store, need: list, skip: set | None = None) -> tuple[dict, int]:
@@ -463,6 +468,16 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
             # 다시 받아 봤는데 늘어난 봉이 없는 날(그리고 봉이 하나라도 있는 날)만 '그대로'로 적는다 → THIN_RETRY_S 동안 건너뜀.
             # 처음 받은 날·봉이 늘어난 날은 적지 않는다: 다음에 한 번 더 받아 보고 그대로일 때 적는다 (두 번 본 뒤에만 믿음)
             same = [(s, d.isoformat(), _time.time(), now_n[d]) for d in clean if now_n[d] == had[d] and now_n[d] > 0]
+            now_t = _time.time()
+            for d in clean:
+                zk = (cache_path, s, d.isoformat())
+                if now_n[d] != 0:
+                    _ZERO_SEEN.pop(zk, None)                  # 봉이 들어온 날은 잊는다
+                elif now_t - _ZERO_SEEN.get(zk, -1e18) < THIN_RETRY_S:
+                    same.append((s, d.isoformat(), now_t, 0))  # 두 번 연달아 0개 → '그대로'로 적는다
+                    _ZERO_SEEN.pop(zk, None)
+                else:
+                    _ZERO_SEEN[zk] = now_t                    # 처음 0개: 기억만 하고 다음에 한 번 더 받아 본다
             if same:
                 try:
                     db.mark_tried(same)
