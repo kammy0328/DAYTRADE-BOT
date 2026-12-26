@@ -131,7 +131,11 @@ class Claude:
                         if out is None:
                             cut = data.get("stop_reason") == "max_tokens"
                             self.last_error = "답이 길어 중간에 잘림" if cut else "답을 JSON 으로 읽지 못함"
-                            log.warning("Claude %s: %s · 답 앞부분 %r", purpose or "ask_json", self.last_error, text[:200])
+                            # 12-27: 글이 한 글자도 없이 잘린 적이 있다 (12-26 review · 12-27 candidates) → 토큰이 어느 블록에
+                            # 쓰였는지 알 수 있게 블록 종류와 출력 토큰 수를 함께 남긴다 (동작은 그대로)
+                            kinds = ",".join(str(c.get("type")) for c in blocks) or "없음"
+                            log.warning("Claude %s: %s · 답 앞부분 %r · 블록 %s · 출력 %s/%s 토큰", purpose or "ask_json",
+                                        self.last_error, text[:200], kinds, usage.get("output_tokens"), body["max_tokens"])
                             if cut and attempt < 2:
                                 body["max_tokens"] = int(body["max_tokens"] * 2)
                                 continue
