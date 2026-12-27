@@ -283,6 +283,9 @@ _THIN_LOGGED: dict = {}                    # (시장, 본 계산/동전주) → 
 # 처음 받은 날도 받기 전 봉 수가 0 이라 한 번만 보고는 '두 번 본 뒤에만 믿음'을 지킬 수 없다 → 0개였던 것을 프로그램 안에
 # 기억해 두고, THIN_RETRY_S 안에 한 번 더 0개면 그때 적는다 (다시 켜면 기억이 지워져 두 번 더 받아 볼 뿐).
 _ZERO_SEEN: dict = {}
+# 12-28: 두 번 0개로 확인돼 '그대로'로 적은 날. 예전에는 적을 때 _ZERO_SEEN 에서 지워, 20시간 표시가 끝나 다시 받아도 0개면 처음 본 날처럼
+# 한 번 더 받아야 했다 (12-28 06:01 PC 기록 '받아도 봉 0개 703 · 그중 0개는 그대로'). 확인된 날은 다시 0개면 바로 다시 적는다 (얇은 날과 같음).
+_ZERO_OK: set = set()
 
 
 def _missing_days(store, need: list, skip: set | None = None) -> tuple[dict, int]:
@@ -473,9 +476,11 @@ async def build_from_toss(settings, market: str, n_days: int, top_n: int = 150, 
                 zk = (cache_path, s, d.isoformat())
                 if now_n[d] != 0:
                     _ZERO_SEEN.pop(zk, None)                  # 봉이 들어온 날은 잊는다
-                elif now_t - _ZERO_SEEN.get(zk, -1e18) < THIN_RETRY_S:
-                    same.append((s, d.isoformat(), now_t, 0))  # 두 번 연달아 0개 → '그대로'로 적는다
+                    _ZERO_OK.discard(zk)
+                elif zk in _ZERO_OK or now_t - _ZERO_SEEN.get(zk, -1e18) < THIN_RETRY_S:
+                    same.append((s, d.isoformat(), now_t, 0))  # 두 번 연달아 0개(또는 이미 확인된 날) → '그대로'로 적는다
                     _ZERO_SEEN.pop(zk, None)
+                    _ZERO_OK.add(zk)
                 else:
                     _ZERO_SEEN[zk] = now_t                    # 처음 0개: 기억만 하고 다음에 한 번 더 받아 본다
             if same:
