@@ -135,7 +135,11 @@ class TossClient(MarketDataClient, TradingClient):
         self.retry_429 = 0                     # 한도 초과로 기다린 횟수
         self._market_hours_fns: list[Callable[[], bool]] = []
         self._hours_by_mk: dict[str, Callable[[], bool]] = {}
-        self._stale_streak = 0                 # 받을 게 없어 '끊김'으로 다시 붙은 횟수 (체결이 오면 0)
+        self._stale_streak = 0                 # 받을 게 없어 '끊김'으로 다시 붙은 횟수 (0~4). 체결이 촘촘히 오면 한 단계씩 줄어든다
+        self._dense_from = 0.0                 # 체결이 촘촘한지 세는 1분 창의 시작 (monotonic)
+        self._dense_n = 0                      # 그 창 안에 온 체결 수
+        self.drop_reason = ""                  # 지금 연결이 끝난 까닭 (끝날 때 채운다)
+        self.last_drop = ""                    # 바로 앞 연결이 끝난 까닭 (다시 붙었을 때 엔진이 기록에 남긴다)
         self._buy_ids = set()                  # 이 실행에서 낸 매수 주문번호 (실거래 잠금 중 정정을 막는 데 씀)
 
     def register(self, market: str, *, on_tick=None, on_order_update=None, on_conditional_update=None,
@@ -187,6 +191,53 @@ class TossClient(MarketDataClient, TradingClient):
         if not self._market_hours_fns:
             return self._is_market_hours()
         return any(f() for f in self._market_hours_fns)
+
+    def _any_open(self) -> bool:
+        """지금 열려 있는 시장이 하나라도 있나 (구독 종목이 있든 없든)."""
+        if not self._hours_by_mk:
+            return self._any_market_hours()
+        for fn in self._hours_by_mk.values():
+            try:
+                if fn():
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
+    # 12-29 미국장: 본 감시 종목이 비고 거래가 뜸한 동전주 1~2개만 구독된 밤, 실시간 연결이 5시간 반 동안 426번 다시 붙었다.
+    # 체결이 하나 오면 바로 원래 기준(8초)으로 돌아갔기 때문: 체결 하나 → 8초 조용 → '끊김' → 다시 붙음 → 체결 하나 → …
+    # 이제 체결이 촘촘히 올 때만(1분 안에 DENSE_TICKS 건) 한 단계씩 원래 기준으로 돌아간다. 장이 닫히면 0 으로.
+    DENSE_TICKS = 200
+    DENSE_WINDOW_S = 60.0
+    STALE_MAX = 4                              # 기준은 8초 × 2^0~4 = 8 · 16 · 32 · 64 · 128초
+
+    def _tick_seen(self, now: float | None = None) -> None:
+        if not self._stale_streak:
+            return
+        now = time.monotonic() if now is None else now
+        if now - self._dense_from > self.DENSE_WINDOW_S:
+            self._dense_from, self._dense_n = now, 0
+        self._dense_n += 1
+        if self._dense_n >= self.DENSE_TICKS:
+            self._stale_streak -= 1
+            self._dense_from, self._dense_n = now, 0
+
+    def _stale_now(self, now: float) -> bool:
+        """지금 '시세가 끊겼다'고 보고 다시 붙을 것인가 (감시 루프가 1초마다 부른다)."""
+        if not self._any_open():
+            self._stale_streak = 0             # 장이 닫히면 다음 장은 원래 기준(8초)부터
+            return False
+        idle = now - self.conn.last_msg_mono
+        # 12-11: 미국장 중 미국 감시 종목이 비고 국내(닫힌 장) 종목만 구독돼 체결이 안 오자 8초마다 다시 붙기를
+        # 1시간 넘게 반복했다 → 열린 시장에 구독 종목이 있을 때만 끊김으로 보고, 다시 붙어도 조용하면 기다리는 시간을 늘린다
+        limit = self.api.ws_stale_s * (2 ** min(self._stale_streak, self.STALE_MAX))
+        if self._ticks_expected() and idle > limit:
+            self.conn.last_error = f"stale {idle:.0f}s"
+            self.drop_reason = f"체결·응답이 {idle:.0f}초 동안 없음 (기준 {limit:.0f}초)"
+            self._stale_streak = min(self._stale_streak + 1, self.STALE_MAX)
+            self._dense_from, self._dense_n = now, 0
+            return True
+        return False
 
     def _ticks_expected(self) -> bool:
         """지금 열린 시장에 구독 종목이 있나 (체결이 와야 정상인 상태)."""
@@ -764,6 +815,7 @@ class TossClient(MarketDataClient, TradingClient):
             self._had_connection = True
             self._force_reconnect.clear()
             self._declare_evt.set()
+            self.last_drop, self.drop_reason = self.drop_reason, ""
             tasks = [asyncio.create_task(self._ws_pinger()), asyncio.create_task(self._ws_declarer()),
                      asyncio.create_task(self._ws_reader()), asyncio.create_task(self._ws_watchdog(token_v))]
             if not first:
@@ -775,6 +827,8 @@ class TossClient(MarketDataClient, TradingClient):
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for t in pending:
                 t.cancel()
+            if not self.drop_reason:
+                self.drop_reason = "연결이 끊김"
             try:
                 await self._ws.close()
             except Exception:
@@ -816,22 +870,19 @@ class TossClient(MarketDataClient, TradingClient):
         while True:
             await asyncio.sleep(1.0)
             if self._force_reconnect.is_set():
+                self.drop_reason = "다시 연결 요청"
                 return
             if self._token_version != token_v:
+                self.drop_reason = "접근 토큰이 바뀜"
                 return  # 토큰이 바뀌면 이전 연결은 곧 auth-revoked → 선제 재연결
-            idle = time.monotonic() - self.conn.last_msg_mono
-            # 12-11: 미국장 중 미국 감시 종목이 비고 국내(닫힌 장) 종목만 구독돼 체결이 안 오자 8초마다 다시 붙기를
-            # 1시간 넘게 반복했다 → 열린 시장에 구독 종목이 있을 때만 끊김으로 보고, 다시 붙어도 조용하면 기다리는 시간을 늘린다
-            limit = self.api.ws_stale_s * (2 ** min(self._stale_streak, 4))
-            if self._ticks_expected() and idle > limit:
-                self.conn.last_error = f"stale {idle:.0f}s"
-                self._stale_streak += 1
+            if self._stale_now(time.monotonic()):
                 return
 
     async def _ws_reader(self) -> None:
         async for msg in self._ws:
             if msg.type != aiohttp.WSMsgType.TEXT:
                 if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    self.drop_reason = "서버가 연결을 닫음"
                     return
                 continue
             self.conn.last_msg_mono = time.monotonic()
@@ -843,6 +894,7 @@ class TossClient(MarketDataClient, TradingClient):
             if frame.get("type") == "error":
                 code = (frame.get("error") or {}).get("code")
                 if code in ("auth-revoked", "server-shutdown"):
+                    self.drop_reason = f"서버 알림 {code}"
                     if code == "auth-revoked":
                         await self._safe_refresh()
                     return
@@ -855,7 +907,7 @@ class TossClient(MarketDataClient, TradingClient):
             data = frame.get("data") or {}
             if topic.startswith("trade:kr:") or topic.startswith("trade:us:"):
                 mk = "KR" if topic.startswith("trade:kr:") else "US"
-                self._stale_streak = 0
+                self._tick_seen()
                 cb = self._h(mk, "tick", self.on_tick)
                 sym = topic[9:]
                 fol = [f["tick"] for f in self._followers.values()

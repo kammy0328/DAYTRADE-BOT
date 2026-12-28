@@ -1950,7 +1950,8 @@ class Engine:
                 p.catastrophe_id = None
 
     async def _on_ws_reconnected(self) -> None:
-        self.log("warn", "WebSocket 재연결 — 구독 재등록 및 주문 상태 재동기화", "ws")
+        why = getattr(self.md, "last_drop", "")
+        self.log("warn", "WebSocket 재연결 — 구독 재등록 및 주문 상태 재동기화" + (f" (까닭: {why})" if why else ""), "ws")
         for o in self.om.active_orders():
             await self.om._refresh(o)
         await self.rec.run()

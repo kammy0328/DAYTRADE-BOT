@@ -30,4 +30,5 @@ async def test_watchdog_backs_off_when_reconnects_stay_quiet():
         await asyncio.wait_for(c._ws_watchdog(c._token_version), 5)
         assert c._stale_streak == want
     c.handle_frame({"type": "message", "topic": "trade:us:THIN", "data": {"price": "1", "volume": "1"}})
-    assert c._stale_streak == 0                    # 체결이 오면 원래 기준으로
+    # 12-29: 예전에는 체결 하나로 바로 원래 기준(8초)으로 돌아가, 거래가 뜸한 종목만 구독된 밤에 다시 붙기를 되풀이했다
+    assert c._stale_streak == 3                    # 체결 하나로는 그대로 (tests/test_ws_sparse_ticks_1229.py)
