@@ -47,6 +47,31 @@ class SymbolSeries:
         self.ema9: float | None = None        # 확정 1분봉 종가 EMA
         self.ema20: float | None = None
         self._last_dir = 0                    # 틱 규칙: 직전 가격 변화 방향
+        # 12-29: 미국은 실시간 체결이 전체 거래량의 6~37% 만 와서 RVOL 이 장 내내 낮게 나왔다 (리플레이는 분봉 = 전체 거래량).
+        # 순위의 하루 누적 거래량(전체)으로 정규장 누적 거래량을 맞춘다. 맞춘 값이 없으면 예전처럼 cum_vol 을 쓴다.
+        self.vol_anchor: tuple | None = None  # (날짜, 기준점의 순위 하루 거래량, 기준점의 정규장 봉 거래량)
+        self.ext_vol: float | None = None     # 마지막 스캔 때 맞춘 정규장 누적 거래량
+        self.ext_cum_at = 0.0                 # 그때의 cum_vol (그 뒤 실시간 체결분을 더하려고)
+
+    def note_day_volume(self, now: datetime, day_vol: float, open_at: datetime) -> None:
+        """순위의 하루 누적 거래량(프리마켓 포함, 전체 거래량)을 받아 정규장 누적 거래량을 맞춘다.
+
+        장 시작 뒤 처음 불릴 때 '정규장 봉 거래량'과 '순위 거래량'을 기준점으로 잡고, 그 뒤로는 순위 거래량이 늘어난 만큼 더한다.
+        기준점의 정규장 봉은 시드(REST 분봉 = 전체 거래량)라 정확하고, 장 시작 직후 첫 스캔이면 실시간 체결이 1분 남짓 섞일 뿐이다.
+        프리마켓 거래량은 빠진다 (리플레이도 정규장 봉만 쓴다)."""
+        if now < open_at or not day_vol or day_vol <= 0:
+            return
+        if self.vol_anchor is None or self.vol_anchor[0] != now.date():
+            reg = sum(b.volume for b in self.bars1 if b.start >= open_at)
+            c = self.cur1
+            if c is not None and c.start >= open_at:
+                reg += c.volume
+            self.vol_anchor = (now.date(), float(day_vol), reg)
+        _, r0, c0 = self.vol_anchor
+        if day_vol < r0:
+            return                             # 순위 값이 잠깐 뒤로 간 경우: 지난 값 유지
+        self.ext_vol = c0 + (float(day_vol) - r0)
+        self.ext_cum_at = self.cum_vol
 
     @property
     def vwap(self) -> float:
@@ -60,7 +85,10 @@ class SymbolSeries:
         if not keys:
             return None
         base = self.hist_cum[max(keys)]
-        return self.cum_vol / base if base > 0 else None
+        cum = self.cum_vol
+        if self.ext_vol is not None and self.vol_anchor is not None and self.vol_anchor[0] == now.date():
+            cum = self.ext_vol + max(0.0, self.cum_vol - self.ext_cum_at)   # 마지막 스캔 뒤 실시간분은 그대로 더한다
+        return cum / base if base > 0 else None
 
     def today_open(self, now: datetime, open_hm: str) -> float | None:
         """오늘 정규장 첫 1분봉 시가 (아직 없으면 None)."""

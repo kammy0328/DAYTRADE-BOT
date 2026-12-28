@@ -214,6 +214,12 @@ class Scanner:
         pool: list[float] = []                      # 등락률 조건까지 통과한 후보의 가격 (운용 금액으로 몇 개나 살 수 있는지 안내용)
         forced_set = set(self.forced() or []) if self.forced else set()
         stats: dict[str, int] = {}
+        tvp = getattr(self.md, "tick_volume_partial", None)
+        partial_ticks = bool(tvp(self.s.market)) if callable(tvp) else False
+        open_at = None
+        if partial_ticks:
+            oh, om = (int(x) for x in self.s.profile.open_hm.split(":"))
+            open_at = now.replace(hour=oh, minute=om, second=0, microsecond=0)
         for r in ranks:
             info = self.info.get(r.symbol)
             rj = static_reject(info, r.last_price, r.amount, self.sc)
@@ -230,6 +236,8 @@ class Scanner:
             ser = self.candles.series.get(r.symbol)
             w = WatchItem(r.symbol, info.name, r.last_price, r.change_rate, r.amount, r.rank)
             if ser is not None and ser.seeded:
+                if partial_ticks and r.volume:
+                    ser.note_day_volume(now, r.volume, open_at)   # 12-29: 미국 실시간 체결은 일부만 온다 → 순위 거래량으로 맞춤
                 w.rvol = ser.rvol(now)
                 w.vwap = ser.vwap
             reason = ""

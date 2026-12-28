@@ -519,6 +519,11 @@ class TossClient(MarketDataClient, TradingClient):
                                   params={"count": max(1, min(100, count))})
         return parse_investor(res)
 
+    def tick_volume_partial(self, market: str) -> bool:
+        # 12-29: 12-24·12-28 미국 일지에서 실시간 체결로 잡힌 거래량은 순위의 하루 누적 거래량 증가분의 6~37% 뿐이었다
+        # (국내는 해당 없음). 그래서 미국 RVOL 이 장 내내 낮게 나와 신호가 'RVOL 부족'으로 막혔다.
+        return market == "US"
+
     async def get_rankings(self, kind: str = "MARKET_TRADING_AMOUNT", count: int = 100,
                            exclude_caution: bool = True, market: str = "KR") -> list[RankingItem]:
         res = await self._request("GET", "/api/v1/rankings", "RANKING", params={

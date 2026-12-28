@@ -98,6 +98,10 @@ class MarketDataClient(abc.ABC):
     async def start(self) -> None: ...
     async def close(self) -> None: ...
 
+    def tick_volume_partial(self, market: str) -> bool:
+        """실시간 체결 스트림이 그 시장 전체 거래량의 일부만 보내는지 (그러면 스캐너가 순위 거래량으로 RVOL 을 맞춘다)."""
+        return False
+
     @abc.abstractmethod
     async def get_candles_1m(self, symbol: str, count: int = 200, before: datetime | None = None) -> list[dict]:
         """[{t: datetime, o,h,l,c,v}] 오래된 순"""
