@@ -276,19 +276,24 @@ def window(exe: Path) -> int:
     for tray in (False, True):
         label = "트레이로 시작" if tray else "창으로 시작"
         r = Run(exe, PORT + (2 if tray else 1), ["--tray"] if tray else [])
+        shown_s = 0.0
         try:
             up = r.wait_up()
             time.sleep(15)                           # 창·엔진이 준비되고, --tray 면 트레이로 숨을 시간
             trayed = TRAYED in r.logs()[0]
             code, took = r.again() if up and r.alive() else (None, 0.0)
-            time.sleep(2)
+            # 12-29 (빌드 194): 기록을 2초만 기다려 한 번 실패로 나왔다 (앞뒤 빌드는 통과). 늦은 것과 멈춘 것을 가르려고 12초까지 본다
+            t0 = time.time()
+            while time.time() - t0 < 12 and SHOWN not in r.logs()[0]:
+                time.sleep(0.5)
+            shown_s = time.time() - t0
             alive = r.alive()
         finally:
             r.stop()
         bot_log, crash_log = r.logs()
         issues = judge(alive, up, bot_log, crash_log, r.engines) + judge_again(alive, code, took, bot_log, tray, trayed)
         r.tail(18)
-        print(f"[smoke] {label}: 두 번째 실행 코드 {code}, {took:.1f}초" + (f", 트레이로 숨음: {'예' if trayed else '아니오'}" if tray else ""))
+        print(f"[smoke] {label}: 두 번째 실행 코드 {code}, {took:.1f}초, 창이 나오기까지 {shown_s:.1f}초" + (f", 트레이로 숨음: {'예' if trayed else '아니오'}" if tray else ""))
         for i in issues:
             print(f"[smoke] {label} 실패: " + i)
         print(f"[smoke] {label} " + ("통과" if not issues else "실패"))
