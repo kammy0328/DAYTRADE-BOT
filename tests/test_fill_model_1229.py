@@ -94,6 +94,19 @@ async def test_replay_fill_at_placement_is_limited_by_volume(settings, clock):
     assert b.orders[o].filled == 3
 
 
+async def test_replay_rest_of_a_crossing_order_fills_near_the_market_not_at_the_cap(settings, clock):
+    b, _ = _broker(settings, clock, participation=0.3)
+    _tick(b, clock, 10_000, vol=10)
+    buy = await _place(b, Side.BUY, 10_200, qty=100)                 # 상한은 넉넉한 지정가
+    _tick(b, clock, 10_020, vol=100_000)
+    assert b.orders[buy].filled == 100
+    assert abs(_px(b, buy) - (3 * 10_005 + 97 * 10_025) / 100) < 1e-6  # 나머지도 시세 + 반 틱 (10,200 이 아님)
+    _tick(b, clock, 10_020, vol=10)
+    sell = await _place(b, Side.SELL, 9_800, qty=100)
+    _tick(b, clock, 10_000, vol=100_000)
+    assert abs(_px(b, sell) - (3 * 10_015 + 97 * 9_995) / 100) < 1e-6
+
+
 def test_stage_count_restarts_when_the_fill_model_changes(tmp_path):
     from execution.paper_stage import DEFAULT_SINCE, market_stage, note_fill_model, start_day
     from storage.logger_db import LoggerDB

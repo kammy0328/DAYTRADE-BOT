@@ -12,6 +12,8 @@ TradingClient 인터페이스가 실계좌와 같아서 주문/리스크 로직�
 - 시장가: 현재가 ± 슬리피지 틱으로 전량 체결
 - 부분 체결: 틱 거래량 × 참여율 만큼만 체결 → 부분체결/잔량처리 로직이 실제로 검증됨
 
+예전 리플레이는 접수 순간 1주만 체결하고 나머지를 '다음 가격'에 채웠는데, 오르는 봉의 다음 가격은 그 1분의 최저가였다
+(12-29 에 PC 분봉 13일로 비교: 인버스 28건 합계 +1.3% → 반 틱씩 불리하게 하면 -0.4%).
 예전 모델(1)은 매도호가 1,282원에 낸 매수를 매수호가 1,281원에, 1,276원 매도를 다음 체결가 1,277원에 쳐줬다.
 12-09~12-14 에 실거래와 가상 매매가 같은 신호로 산 13건: 실거래가 매수 평균 0.71틱 · 매도 0.27틱 불리, 건당 -0.078%p,
 가상보다 나았던 건은 0건. 하루 여러 번 도는 인버스 ETF 에서는 이것이 수익의 큰 부분이었다.
@@ -48,6 +50,7 @@ class _PO:
     commission: float = 0.0
     tax: float = 0.0
     created: datetime | None = None
+    crossing: bool = False   # 접수 순간 상대 호가에 닿아 일부 체결된 지정가 (나머지도 그때그때 상대 호가에 산다/판다)
 
     @property
     def remaining(self) -> int:
@@ -135,7 +138,9 @@ class PaperBroker(TradingClient):
             else:                               # 기다리던 지정가: 지나가면 내 지정가에 체결
                 lim = po.price or 0
                 through = t.price < lim if po.side == Side.BUY else t.price > lim
-                if through:
+                if po.crossing and (through or t.price == lim):
+                    px, q = self._half_worse(t.price, lim, po), min(po.remaining, avail)
+                elif through:
                     px, q = lim, (po.remaining if self.through_full else min(po.remaining, avail))
                 elif t.price == lim:
                     px, q = lim, min(po.remaining, max(1, avail // 2))
@@ -147,6 +152,12 @@ class PaperBroker(TradingClient):
     def _penalty(self, po: _PO, px: float) -> float:
         pen = int(getattr(self._risk, "fill_penalty_ticks", 0) or 0)
         return add_ticks(px, pen if po.side == Side.BUY else -pen, sec_of(po.symbol)) if pen else px
+
+    @staticmethod
+    def _half_worse(price: float, lim: float, po: _PO) -> float:
+        """호가를 모를 때 상대 호가 어림: 마지막 가격에서 반 틱 불리하게 (지정가보다 나쁘게는 아님)."""
+        half = tick_size(price, sec_of(po.symbol)) * 0.5
+        return min(lim, price + half) if po.side == Side.BUY else max(lim, price - half)
 
     def _at_placement(self, po: _PO) -> None:
         """접수 순간: 시장가이거나 상대 호가에 닿는 지정가면 바로 체결."""
@@ -172,9 +183,9 @@ class PaperBroker(TradingClient):
             else:                               # 리플레이: 호가를 모르므로 반 틱
                 if (lim < last) if buy else (lim > last):
                     return
-                half = tick_size(last, sec) * 0.5
-                px = min(lim, last + half) if buy else last - half
+                px = self._half_worse(last, lim, po)
                 q = min(q, max(1, int(self._vol.get(sym, 0.0) * self.participation)))
+                po.crossing = True
         self._fill(po, q, self._penalty(po, px))
 
     def _fill(self, po: _PO, q: int, px: float) -> None:
