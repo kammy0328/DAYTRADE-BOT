@@ -3,11 +3,18 @@
 토스증권은 모의투자 환경이 없으므로, 실시간 시세(토스 WS 또는 데모 시세)를 받아 주문을 가상으로 체결한다.
 TradingClient 인터페이스가 실계좌와 같아서 주문/리스크 로직을 그대로 검증할 수 있다.
 
-체결 모델 (보수적)
-- 지정가 매수: 체결가가 지정가 '미만'으로 거래되거나, 접수 시점에 이미 시장가보다 높은 지정가(marketable)면 체결
+체결 모델 2 (12-29)
+- 접수 순간 바로 체결될 지정가면 '상대 호가'에 체결한다 (매수는 매도호가, 매도는 매수호가).
+  실시간: 주문 직전에 받은 호가(note_book), 없으면 마지막 체결이 어느 쪽에서 났는지로 어림 (올라서 체결 = 매도호가 쪽)
+  리플레이: 분봉에는 호가가 없으므로 마지막 가격에서 반 틱 불리하게 (사고파는 왕복에 한 틱 = 호가 차이 하나)
+- 기다리는 지정가는 가격이 지나가도 '내 지정가'에 체결된다 (더 좋은 가격으로 쳐주지 않는다).
   같은 가격 거래는 대기열 순번을 알 수 없으므로 체결량의 절반만 인정
-- 시장가: 다음 틱 가격 ± 슬리피지 틱으로 전량 체결
+- 시장가: 현재가 ± 슬리피지 틱으로 전량 체결
 - 부분 체결: 틱 거래량 × 참여율 만큼만 체결 → 부분체결/잔량처리 로직이 실제로 검증됨
+
+예전 모델(1)은 매도호가 1,282원에 낸 매수를 매수호가 1,281원에, 1,276원 매도를 다음 체결가 1,277원에 쳐줬다.
+12-09~12-14 에 실거래와 가상 매매가 같은 신호로 산 13건: 실거래가 매수 평균 0.71틱 · 매도 0.27틱 불리, 건당 -0.078%p,
+가상보다 나았던 건은 0건. 하루 여러 번 도는 인버스 ETF 에서는 이것이 수익의 큰 부분이었다.
 - 수수료: 체결금액 × 수수료율, 매도 시 거래세
 """
 from __future__ import annotations
@@ -20,7 +27,10 @@ from datetime import datetime
 from broker.base_client import BrokerError, Holding, TradingClient
 from core.models import BrokerOrderUpdate, OrderType, Side, Tick
 from core.market import sec_of
-from core.ticks import add_ticks
+from core.ticks import add_ticks, tick_size
+
+FILL_MODEL = 2            # 가상 체결 계산 방식. 바뀌면 가상 성적(단계)·체결 보정 기록을 새로 센다
+BOOK_FRESH_S = 3.0        # 주문 직전 호가를 이 시간까지만 믿는다
 
 
 @dataclass
@@ -38,7 +48,6 @@ class _PO:
     commission: float = 0.0
     tax: float = 0.0
     created: datetime | None = None
-    fresh: bool = True  # 접수 직후 첫 틱 (marketable 판정)
 
     @property
     def remaining(self) -> int:
@@ -73,6 +82,9 @@ class PaperBroker(TradingClient):
         self.orders: dict[str, _PO] = {}
         self.holdings: dict[str, _Hold] = {}
         self.last: dict[str, float] = {}
+        self._dir: dict[str, int] = {}          # 마지막으로 가격이 움직인 방향 (+1 = 매도호가 쪽 체결, -1 = 매수호가 쪽)
+        self._vol: dict[str, float] = {}        # 마지막 틱 거래량 (리플레이: 접수 순간 얼마나 체결될 수 있나)
+        self._books: dict[str, tuple] = {}      # 종목 → (매도호가, 매수호가, 받은 시각)
         self.conditionals: dict[str, dict] = {}
         self.halted: set[str] = set()  # VI 등 단일가 (데모 시뮬레이션)
         self._ids = itertools.count(1)
@@ -95,8 +107,17 @@ class PaperBroker(TradingClient):
             self.conditionals[c["id"]] = c
 
     # ------------------------------------------------------------------ market feed
+    def note_book(self, symbol: str, ask: float, bid: float) -> None:
+        """주문 직전에 받은 최우선 호가 (주문 관리자가 알려 준다)."""
+        if ask and bid and ask >= bid > 0:
+            self._books[symbol] = (float(ask), float(bid), self.clock.now())
+
     def on_market_tick(self, t: Tick) -> None:
+        prev = self.last.get(t.symbol)
+        if prev is not None and t.price != prev:
+            self._dir[t.symbol] = 1 if t.price > prev else -1
         self.last[t.symbol] = t.price
+        self._vol[t.symbol] = t.volume
         if t.symbol in self.halted:
             return
         self._check_conditionals(t)
@@ -111,30 +132,50 @@ class PaperBroker(TradingClient):
             if po.order_type == OrderType.MARKET:
                 px = add_ticks(t.price, self.slip if po.side == Side.BUY else -self.slip, sec_of(t.symbol))
                 q = po.remaining
-            else:
+            else:                               # 기다리던 지정가: 지나가면 내 지정가에 체결
                 lim = po.price or 0
-                if po.side == Side.BUY:
-                    if self.through_full and t.price < lim:
-                        px, q = min(lim, t.price), po.remaining
-                    elif t.price < lim or (po.fresh and t.price <= lim):
-                        px, q = min(lim, t.price), min(po.remaining, avail)
-                    elif t.price == lim:
-                        px, q = lim, min(po.remaining, max(1, avail // 2))
-                else:
-                    if self.through_full and t.price > lim:
-                        px, q = max(lim, t.price), po.remaining
-                    elif t.price > lim or (po.fresh and t.price >= lim):
-                        px, q = max(lim, t.price), min(po.remaining, avail)
-                    elif t.price == lim:
-                        px, q = lim, min(po.remaining, max(1, avail // 2))
-            po.fresh = False
-            pen = int(getattr(self._risk, "fill_penalty_ticks", 0) or 0)
-            if px and pen:
-                px = add_ticks(px, pen if po.side == Side.BUY else -pen, sec_of(t.symbol))
+                through = t.price < lim if po.side == Side.BUY else t.price > lim
+                if through:
+                    px, q = lim, (po.remaining if self.through_full else min(po.remaining, avail))
+                elif t.price == lim:
+                    px, q = lim, min(po.remaining, max(1, avail // 2))
             if px and q > 0:
                 if po.order_type != OrderType.MARKET:
                     avail -= q
-                self._fill(po, q, px)
+                self._fill(po, q, self._penalty(po, px))
+
+    def _penalty(self, po: _PO, px: float) -> float:
+        pen = int(getattr(self._risk, "fill_penalty_ticks", 0) or 0)
+        return add_ticks(px, pen if po.side == Side.BUY else -pen, sec_of(po.symbol)) if pen else px
+
+    def _at_placement(self, po: _PO) -> None:
+        """접수 순간: 시장가이거나 상대 호가에 닿는 지정가면 바로 체결."""
+        sym = po.symbol
+        last = self.last.get(sym)
+        if last is None or sym in self.halted:
+            return
+        sec, buy, q = sec_of(sym), po.side == Side.BUY, po.remaining
+        if po.order_type == OrderType.MARKET:
+            px = add_ticks(last, self.slip if buy else -self.slip, sec)
+        else:
+            lim = po.price or 0
+            bk = self._books.get(sym)
+            if bk and (self.clock.now() - bk[2]).total_seconds() > BOOK_FRESH_S:
+                bk = None
+            if bk or self.through_full:
+                d = self._dir.get(sym, 0)
+                opp = (bk[0] if buy else bk[1]) if bk else \
+                    (last if d == (1 if buy else -1) else add_ticks(last, 1 if buy else -1, sec))
+                if (lim < opp) if buy else (lim > opp):
+                    return                      # 상대 호가에 닿지 않음 → 기다린다
+                px = opp
+            else:                               # 리플레이: 호가를 모르므로 반 틱
+                if (lim < last) if buy else (lim > last):
+                    return
+                half = tick_size(last, sec) * 0.5
+                px = min(lim, last + half) if buy else last - half
+                q = min(q, max(1, int(self._vol.get(sym, 0.0) * self.participation)))
+        self._fill(po, q, self._penalty(po, px))
 
     def _fill(self, po: _PO, q: int, px: float) -> None:
         amt = q * px
@@ -202,9 +243,7 @@ class PaperBroker(TradingClient):
         po = _PO(bid, client_id, symbol, side, int(qty), order_type, price, created=self.clock.now())
         self.orders[bid] = po
         self._emit(po, "PENDING")
-        if symbol in self.last and symbol not in self.halted:
-            # 접수 즉시 현재가로 marketable 여부 판정
-            self.on_market_tick(Tick(symbol, self.last[symbol], 0, self.clock.now()))
+        self._at_placement(po)
         return bid
 
     async def modify_order(self, broker_id, qty, order_type, price, symbol=None) -> str:
@@ -225,8 +264,7 @@ class PaperBroker(TradingClient):
                   price if order_type == OrderType.LIMIT else None, created=self.clock.now())
         self.orders[bid] = npo
         self._emit(npo, "PENDING")
-        if po.symbol in self.last and po.symbol not in self.halted:
-            self.on_market_tick(Tick(po.symbol, self.last[po.symbol], 0, self.clock.now()))
+        self._at_placement(npo)
         return bid
 
     async def cancel_order(self, broker_id) -> None:

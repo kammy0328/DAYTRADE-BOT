@@ -79,6 +79,7 @@ async def test_exit_limit_unfilled_reprices_then_converts_to_market(rig):
     for k in range(2):
         rig.clock.advance(1.6)
         rig.last["A"] = 9_900
+        rig.paper.last["A"] = 9_800     # 실제 시세는 이미 정정 가격(9,900 아래 한두 틱)보다 낮다 → 정정해도 바로 체결되지 않음
         await rig.om.manage()
         await drain()
         rig.tick("A", 9_800, 100)   # 정정 가격보다 낮아 여전히 미체결

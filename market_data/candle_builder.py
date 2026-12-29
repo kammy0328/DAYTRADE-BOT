@@ -3,6 +3,10 @@
 - 현재봉(미완성)과 확정봉을 구분한다. 새 분의 첫 틱이 오거나, 분 경계 + grace 초가 지나면 확정.
 - 장중 구독을 시작한 종목은 REST 분봉으로 오늘 데이터를 먼저 채운다(seed).
 - RVOL = 오늘 누적 거래량 / 과거 N일 '같은 시각까지' 누적 거래량 평균.
+- 정규장이 열리기 전 봉(국내 08시대 넥스트레이드, 미국 프리마켓)은 차트에만 쓰고 VWAP·RVOL·EMA·ATR·고점 돌파에는 넣지 않는다.
+  12-29 PC 일지: 08시대 거래량이 오늘 쪽에만 들어가고 과거 평균(09:00~)에는 없어, RVOL 이 09:01 에 125배·43배로 시작했다.
+  12-28 로보티즈는 09:25 에 앱 RVOL 4.75 · VWAP 이격 +1.24% 로 샀지만, 정규장만 보면 2.03 · +1.67% 라 두 조건 모두 미달이었다
+  (리플레이는 정규장 봉만 써서 이 신호가 없었다 → 가상 매매와 리플레이가 서로 다른 종목을 샀다).
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ class SymbolSeries:
         self.symbol = symbol
         self.bars1: deque[Candle] = deque(maxlen=max_bars)
         self.bars5: deque[Candle] = deque(maxlen=max_bars)
+        self.pre1: deque[Candle] = deque(maxlen=max_bars)     # 정규장 전 1분봉 (차트에만)
         self.cur1: Candle | None = None
         self.cur5: Candle | None = None
         self.cum_vol = 0.0
@@ -52,6 +57,9 @@ class SymbolSeries:
         self.vol_anchor: tuple | None = None  # (날짜, 기준점의 순위 하루 거래량, 기준점의 정규장 봉 거래량)
         self.ext_vol: float | None = None     # 마지막 스캔 때 맞춘 정규장 누적 거래량
         self.ext_cum_at = 0.0                 # 그때의 cum_vol (그 뒤 실시간 체결분을 더하려고)
+        self.part_start: datetime | None = None   # 감시를 시작한 1분 (중간부터 받아 거래량이 모자란 봉)
+        self.full_upto: datetime | None = None    # 이 봉까지는 토스 분봉(전체 거래량)
+        self.filled = False                       # 감시를 시작한 뒤에도 토스 분봉으로 맞추고 있나 (fill_bars)
 
     def note_day_volume(self, now: datetime, day_vol: float, open_at: datetime) -> None:
         """순위의 하루 누적 거래량(프리마켓 포함, 전체 거래량)을 받아 정규장 누적 거래량을 맞춘다.
@@ -80,13 +88,16 @@ class SymbolSeries:
     def rvol(self, now: datetime) -> float | None:
         if not self.hist_cum:
             return None
+        # 과거 같은 '시각까지': 끝난 분은 다, 지금 분은 지난 초만큼만 (12-29: 지금 분을 통째로 넣으면 09:05 에 오늘 5분 ÷ 과거 6분이 된다)
         mod = now.hour * 60 + now.minute
-        keys = [k for k in self.hist_cum if k <= mod]
-        if not keys:
-            return None
-        base = self.hist_cum[max(keys)]
+        done = [k for k in self.hist_cum if k < mod]
+        base = self.hist_cum[max(done)] if done else 0.0
+        cur = self.hist_cum.get(mod)
+        if cur is not None:
+            base += max(0.0, cur - base) * now.second / 60
         cum = self.cum_vol
-        if self.ext_vol is not None and self.vol_anchor is not None and self.vol_anchor[0] == now.date():
+        exact = self.filled and (now - self.full_upto).total_seconds() < 130      # 방금 끝난 봉까지 토스 분봉으로 맞춰 둠
+        if not exact and self.ext_vol is not None and self.vol_anchor is not None and self.vol_anchor[0] == now.date():
             cum = self.ext_vol + max(0.0, self.cum_vol - self.ext_cum_at)   # 마지막 스캔 뒤 실시간분은 그대로 더한다
         return cum / base if base > 0 else None
 
@@ -160,6 +171,7 @@ def _update_ema(s: "SymbolSeries", close: float) -> None:
 class CandleBuilder:
     def __init__(self, grace_s: float = 2.0):
         self.series: dict[str, SymbolSeries] = {}
+        self.open_at: Callable[[datetime], datetime] | None = None   # 그 시각이 속한 날의 정규장 시작 (엔진이 넣음, 없으면 구분 안 함)
         self.grace_s = grace_s
         self.on_close: list[Callable[[str, Candle], None]] = []  # 1분봉 확정 콜백
         self.on_close5: list[Callable[[str, Candle], None]] = []
@@ -169,6 +181,9 @@ class CandleBuilder:
         if s is None:
             s = self.series[symbol] = SymbolSeries(symbol)
         return s
+
+    def _is_pre(self, ts: datetime) -> bool:
+        return self.open_at is not None and ts < self.open_at(ts)
 
     def drop(self, symbol: str) -> None:
         self.series.pop(symbol, None)
@@ -182,14 +197,20 @@ class CandleBuilder:
         cur_min = floor_time(now, 1)
         s.bars1.clear()
         s.bars5.clear()
+        s.pre1.clear()
         s.ema9 = s.ema20 = None
         s.cum_vol = s.cum_amt = 0.0
+        s.part_start, s.full_upto, s.filled = cur_min, cur_min - timedelta(minutes=1), False
         b5: Candle | None = None
         for b in bars:
             t = b["t"]
             if t.date() != now.date() or t >= cur_min:
                 continue
             c = Candle(symbol, t, 1, b["o"], b["h"], b["l"], b["c"], b["v"], b["v"] * (b["h"] + b["l"] + b["c"]) / 3, True)
+            if self._is_pre(t):
+                s.pre1.append(c)
+                s.last_price = c.close
+                continue
             s.bars1.append(c)
             _update_ema(s, c.close)
             s.cum_vol += c.volume
@@ -214,6 +235,36 @@ class CandleBuilder:
                 b5.closed = True
                 s.bars5.append(b5)
         s.seeded = True
+
+    def fill_bars(self, symbol: str, rows: list[dict], upto: datetime) -> bool:
+        """토스 1분봉(전체 거래량)으로 upto 봉까지의 확정봉을 맞춘다. upto 봉이 rows 에 없으면 아무것도 바꾸지 않고 False.
+        체결강도(오르며·내리며 체결된 양의 비율)는 분봉에 없으므로 실시간 것을 그대로 둔다."""
+        s = self.series.get(symbol)
+        if s is None or not any(r["t"] == upto and r["v"] > 0 for r in rows):
+            return False
+        have = {b.start: b for b in s.bars1}
+        for r in rows:
+            t = r["t"]
+            if t > upto or t.date() != upto.date() or self._is_pre(t) or (s.cur1 is not None and t >= s.cur1.start):
+                continue
+            c = have.get(t)
+            if c is None:
+                c = have[t] = Candle(symbol, t, 1, 0.0, 0.0, 0.0, 0.0, closed=True)
+            c.open, c.high, c.low, c.close = r["o"], r["h"], r["l"], r["c"]
+            c.volume, c.amount = r["v"], r["v"] * (r["h"] + r["l"] + r["c"]) / 3
+            s.day_high = max(s.day_high, c.high) if s.day_high else c.high
+            s.day_low = min(s.day_low, c.low) if s.day_low else c.low
+        s.bars1 = deque((have[t] for t in sorted(have)), maxlen=s.bars1.maxlen)
+        s.ema9 = s.ema20 = None
+        for b in s.bars1:
+            _update_ema(s, b.close)
+        live = s.cur1 if s.cur1 is not None and not self._is_pre(s.cur1.start) else None
+        old = s.cum_vol
+        s.cum_vol = sum(b.volume for b in s.bars1) + (live.volume if live else 0.0)
+        s.cum_amt = sum(b.amount for b in s.bars1) + (live.amount if live else 0.0)
+        s.ext_cum_at += s.cum_vol - old          # 순위로 맞춘 누적 거래량(ext_vol)에 같은 양을 두 번 더하지 않게
+        s.full_upto, s.filled = upto, True
+        return True
 
     def set_history_profile(self, symbol: str, days: list[list[dict]]) -> None:
         """과거 N일 1분봉 목록 → 분(minute_of_day)별 평균 누적 거래량."""
@@ -243,11 +294,12 @@ class CandleBuilder:
                 s._last_dir = 1
             elif p < s.last_price:
                 s._last_dir = -1
+        pre = self._is_pre(ts)
         if s.cur1 is None:
             s.cur1 = Candle(t.symbol, m1, 1, p, p, p, p)
-        if s.cur5 is None:
+        if s.cur5 is None and not pre:
             s.cur5 = Candle(t.symbol, m5, 5, p, p, p, p)
-        for c in (s.cur1, s.cur5):
+        for c in ((s.cur1,) if pre else (s.cur1, s.cur5)):
             c.high = max(c.high, p)
             c.low = min(c.low, p)
             c.close = p
@@ -257,13 +309,14 @@ class CandleBuilder:
                 c.up_vol += v
             elif s._last_dir < 0:
                 c.down_vol += v
-        s.cum_vol += v
-        s.cum_amt += p * v
         s.last_price = p
         s.last_tick_ts = ts
         s.last_tick_mono = mono
-        s.day_high = max(s.day_high, p) if s.day_high else p
-        s.day_low = min(s.day_low, p) if s.day_low else p
+        if not pre:
+            s.cum_vol += v
+            s.cum_amt += p * v
+            s.day_high = max(s.day_high, p) if s.day_high else p
+            s.day_low = min(s.day_low, p) if s.day_low else p
         s.recent.append((ts, p))
 
     def on_timer(self, now: datetime) -> None:
@@ -280,8 +333,11 @@ class CandleBuilder:
         if c is None:
             return
         c.closed = True
-        s.bars1.append(c)
-        _update_ema(s, c.close)
+        if self._is_pre(c.start):
+            s.pre1.append(c)                    # 차트·일지에는 남기고 지표에는 넣지 않는다
+        else:
+            s.bars1.append(c)
+            _update_ema(s, c.close)
         for cb in self.on_close:
             cb(s.symbol, c)
 
@@ -311,10 +367,15 @@ class CandleBuilder:
         s = self.series.get(symbol)
         if not s:
             return {"symbol": symbol, "bars": [], "vwap": None}
-        allb = list(s.bars1) + ([s.cur1] if s.cur1 else [])
+        allb = list(s.pre1) + list(s.bars1) + ([s.cur1] if s.cur1 else [])
         cv = ca = 0.0
         bars = []
+        was_pre = False
         for b in allb:
+            pre = self._is_pre(b.start)
+            if was_pre and not pre:
+                cv = ca = 0.0                   # VWAP 선은 정규장부터 다시 (매매 판단에 쓰는 값과 같게)
+            was_pre = pre
             cv += b.volume
             ca += b.amount
             d = b.to_dict()

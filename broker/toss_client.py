@@ -29,6 +29,7 @@ from broker.base_client import (BrokerError, ConnState, Holding, MarketDataClien
                                 TradingClient, Warning_)
 from broker.rate_limiter import RateLimiter
 from core.alert_gate import AlertGate
+from core.bar_label import to_raw, to_start
 from core.clock import kst_now
 from core.live_lock import CODE as LOCK_CODE, MSG as LOCK_MSG, SAVER_PREFIX, live_lock
 from core.market import MARKETS, market_of, sec_of
@@ -136,6 +137,8 @@ class TossClient(MarketDataClient, TradingClient):
         self._market_hours_fns: list[Callable[[], bool]] = []
         self._hours_by_mk: dict[str, Callable[[], bool]] = {}
         self._stale_streak = 0                 # 받을 게 없어 '끊김'으로 다시 붙은 횟수 (0~4). 체결이 촘촘히 오면 한 단계씩 줄어든다
+        self._full_jobs: dict = {}             # 막 끝난 1분봉 조회 (종목, 시각) → 작업. 엔진 여럿이 같이 쓴다
+        self._expect_from: float | None = None  # 체결이 와야 하는 상태(열린 시장 + 구독 종목)가 시작된 때 (monotonic)
         self._dense_from = 0.0                 # 체결이 촘촘한지 세는 1분 창의 시작 (monotonic)
         self._dense_n = 0                      # 그 창 안에 온 체결 수
         self.drop_reason = ""                  # 지금 연결이 끝난 까닭 (끝날 때 채운다)
@@ -226,12 +229,20 @@ class TossClient(MarketDataClient, TradingClient):
         """지금 '시세가 끊겼다'고 보고 다시 붙을 것인가 (감시 루프가 1초마다 부른다)."""
         if not self._any_open():
             self._stale_streak = 0             # 장이 닫히면 다음 장은 원래 기준(8초)부터
+            self._expect_from = None
             return False
-        idle = now - self.conn.last_msg_mono
+        if not self._ticks_expected():
+            self._expect_from = None
+            return False
+        # 12-28 · 12-29 PC 기록: 09:00:00 에 매번 다시 붙었다 (까닭: 23초 동안 없음). 개장 전에는 조용한 게 정상인데 그 시간까지
+        # 세었기 때문 → 체결이 와야 하는 상태가 된 때부터만 센다 (감시 종목이 비었다가 생긴 때도 같다)
+        if self._expect_from is None:
+            self._expect_from = now
+        idle = now - max(self.conn.last_msg_mono, self._expect_from)
         # 12-11: 미국장 중 미국 감시 종목이 비고 국내(닫힌 장) 종목만 구독돼 체결이 안 오자 8초마다 다시 붙기를
         # 1시간 넘게 반복했다 → 열린 시장에 구독 종목이 있을 때만 끊김으로 보고, 다시 붙어도 조용하면 기다리는 시간을 늘린다
         limit = self.api.ws_stale_s * (2 ** min(self._stale_streak, self.STALE_MAX))
-        if self._ticks_expected() and idle > limit:
+        if idle > limit:
             self.conn.last_error = f"stale {idle:.0f}s"
             self.drop_reason = f"체결·응답이 {idle:.0f}초 동안 없음 (기준 {limit:.0f}초)"
             self._stale_streak = min(self._stale_streak + 1, self.STALE_MAX)
@@ -347,9 +358,15 @@ class TossClient(MarketDataClient, TradingClient):
             self._session = None
 
     # ------------------------------------------------------------------ auth
-    async def ensure_token(self, force: bool = False) -> str:
+    async def ensure_token(self, force: bool = False, min_left: float | None = None) -> str:
+        """min_left: 남은 시간이 이 초보다 짧을 때만 새로 받는다 (장 시작 전 미리 갱신용). 잠금을 얻은 뒤 다시 보므로 엔진 여럿이
+        같은 순간에 불러도 한 번만 발급한다. 12-28 23:10: 엔진 셋이 각자 '8시간 안 남음'을 본 뒤 차례로 강제 발급해 2초에 세 번 바뀌었고,
+        먼저 받은 토큰으로 나가던 장 운영 정보 조회가 token-revoked 로 실패했다."""
         async with self._token_lock:
-            if not force and self._token and time.time() < self._token_exp - self.api.token_refresh_margin_s:
+            if min_left is not None and self._token and self._token_exp - time.time() >= min_left:
+                return self._token
+            if min_left is None and not force and self._token \
+                    and time.time() < self._token_exp - self.api.token_refresh_margin_s:
                 return self._token
             if not self.secrets.client_id or not self.secrets.client_secret:
                 raise BrokerError(0, "missing-credentials", ".env 에 TOSS_CLIENT_ID / TOSS_CLIENT_SECRET 을 설정하세요")
@@ -478,11 +495,33 @@ class TossClient(MarketDataClient, TradingClient):
 
     # ------------------------------------------------------------------ market data
     async def get_candles_1m(self, symbol: str, count: int = 200, before: datetime | None = None) -> list[dict]:
+        """1분봉. t 는 봉이 '시작한' 시각 (토스가 주는 끝 시각을 바꿈: core/bar_label.py). before 도 시작 시각이고 그 봉까지 포함한다."""
         params = {"symbol": symbol, "interval": "1m", "count": min(200, count)}
         if before:
-            params["before"] = before.isoformat()
+            params["before"] = to_raw(before).isoformat()
         res = await self._request("GET", "/api/v1/candles", "MARKET_DATA_CHART", params=params)
-        return _candles(res, MARKETS[market_of(symbol)].tz)
+        return _minute(_candles(res, MARKETS[market_of(symbol)].tz))
+
+    async def full_bars(self, symbol: str, start: datetime, count: int = 10) -> list[dict]:
+        """start 에 시작해 방금 끝난 1분봉까지의 분봉 (전체 거래량). 여러 엔진이 같은 순간 물어도 토스에는 한 번만 묻는다.
+        막 끝난 봉이 아직 안 올라왔으면 잠깐 뒤 다시 본다 (두 번까지). 그래도 없으면 있는 것만 돌려준다."""
+        key = (symbol, start, max(10, count))
+        t = self._full_jobs.get(key)
+        if t is None:
+            async def job():
+                rows: list[dict] = []
+                for wait in (0.0, 0.5, 0.9):
+                    if wait:
+                        await asyncio.sleep(wait)
+                    rows = await self.get_candles_1m(symbol, key[2])
+                    if any(r["t"] == start for r in rows):
+                        break
+                return rows
+            for k in [k for k, v in self._full_jobs.items() if v.done()][:-50]:
+                self._full_jobs.pop(k, None)
+            t = self._full_jobs[key] = asyncio.ensure_future(job())
+            t.add_done_callback(lambda f: f.cancelled() or f.exception())     # 기다리던 쪽이 먼저 포기했어도 오류를 거둬 둔다
+        return await asyncio.shield(t)
 
     async def get_daily_candles(self, symbol: str, count: int = 2) -> list[dict]:
         res = await self._request("GET", "/api/v1/candles", "MARKET_DATA_CHART",
@@ -585,7 +624,7 @@ class TossClient(MarketDataClient, TradingClient):
     async def get_index_candles_1m(self, symbol: str, count: int = 200) -> list[dict]:
         res = await self._request("GET", f"/api/v1/market-indicators/{symbol}/candles", "MARKET_INDICATOR_CHART",
                                   params={"interval": "1m", "count": count})
-        return _candles(res)
+        return _minute(_candles(res))
 
     async def get_index_daily(self, symbol: str, count: int = 3) -> list[dict]:
         res = await self._request("GET", f"/api/v1/market-indicators/{symbol}/candles", "MARKET_INDICATOR_CHART",
@@ -963,6 +1002,13 @@ class TossClient(MarketDataClient, TradingClient):
             if code == "rate-limit-exceeded":
                 loop = asyncio.get_event_loop()
                 loop.call_later(1.1, self._declare_evt.set)
+
+
+def _minute(cs: list[dict]) -> list[dict]:
+    """1분봉의 시각을 끝 → 시작으로."""
+    for c in cs:
+        c["t"] = to_start(c["t"])
+    return cs
 
 
 def _candles(res, tz=None) -> list[dict]:

@@ -24,6 +24,8 @@ from array import array
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
 
+from core.bar_label import to_raw, to_start
+
 PREV_DAYS = 5          # 그날 계산이 읽는 앞의 날 수 (scanner.rvol_lookback_days). 설정이 더 크면 replay_day 가 늘린다
 PREV_BARS = 400        # 앞의 봉 수: 분봉 조회는 한 번에 200개, 장 초반 준비가 두 번 이어 받는다
 CAP_BARS = 2_500_000   # 메모리에 두는 봉 수 상한 (재 보니 봉 하나 77바이트 → 약 190MB). 최근 10거래일 구간(약 200만 봉)을 올려 둔 채 여러 조합을 돌릴 수 있다
@@ -185,9 +187,9 @@ class BarStore:
             pass
 
     def span(self, day: date) -> tuple[str, str]:
-        """그날 정규장 구간 (toss_dataset._day_span 과 같은 글자)."""
+        """그날 정규장 구간 (toss_dataset._day_span 과 같은 봉들). 캐시의 시각은 봉이 끝난 때라 1분 뒤 글자다 (core/bar_label.py)."""
         start = datetime.combine(day, datetime.min.time(), tzinfo=self._tz).replace(hour=self._oh, minute=self._om)
-        return start.isoformat(), (start + timedelta(minutes=391)).isoformat()
+        return to_raw(start).isoformat(), to_raw(start + timedelta(minutes=391)).isoformat()
 
     def forget(self, symbol: str) -> None:
         """그 종목의 분봉을 새로 받아 캐시가 바뀌었을 때."""
@@ -243,7 +245,7 @@ class BarStore:
                         continue                              # 값이 빈 줄은 쓰지 않는다
                     t = tsc.get(r[0])
                     if t is None:
-                        t = tsc[r[0]] = datetime.fromisoformat(r[0])
+                        t = tsc[r[0]] = to_start(datetime.fromisoformat(r[0]))
                     ts.append(t)
                     o.append(r[1]); h.append(r[2]); l.append(r[3]); c.append(r[4]); v.append(r[5])
                 if ts:

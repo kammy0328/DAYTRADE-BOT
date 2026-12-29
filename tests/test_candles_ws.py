@@ -64,7 +64,8 @@ def test_seed_and_rvol():
     assert s.cum_vol == 300
     hist = [[{"t": T(9, i), "v": 50} for i in range(0, 4)]]
     cb.set_history_profile("A", hist)
-    assert abs(s.rvol(now) - 300 / 200) < 1e-9   # 09:03 기준 과거 누적 200
+    assert abs(s.rvol(now) - 300 / (150 + 50 * 20 / 60)) < 1e-9   # 과거 09:03:20 까지: 끝난 3분 150 + 지금 분의 20초만큼
+    assert abs(s.rvol(T(9, 3, 0)) - 300 / 150) < 1e-9             # 봉이 막 끝난 때: 같은 3분끼리
 
 
 # ---------------------------------------------------------------- 호가단위

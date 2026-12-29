@@ -153,6 +153,9 @@ class OrderManager:
                     self._log("info", f"{self.name_of(sym)} 매도호가 {fmt_px(sym, ask)} 가 신호가보다 너무 높아 진입 안 함")
                     return None
                 price = ask                             # 최우선 매도호가 지정가 (바로 체결, 추가 틱 안 냄)
+                note = getattr(self.broker, "note_book", None)
+                if callable(note):                      # 가상 체결은 이 호가에 맞춰 체결시킨다 (실거래 브로커에는 없음)
+                    note(sym, ask, bid)
             o = Order(new_client_id("en"), sym, Side.BUY, qty, OrderType.LIMIT, float(price), Purpose.ENTRY,
                       self.clock.now())
             self._register(o)

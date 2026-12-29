@@ -1859,14 +1859,16 @@ class Runner:
     def _paper_stage_all(self) -> dict:
         """시장별 가상매매 단계 (실거래 옆 페이퍼, 전체가 페이퍼면 그 엔진)."""
         from engine import PAPER_CAPITAL
-        from execution.paper_stage import DEFAULT_SINCE, market_stage
+        from execution import shadow_compare as sc
+        from execution.paper_stage import DEFAULT_SINCE, gate, market_stage
         out = {}
         for m, e in (getattr(self, "engines", {}) or {}).items():
             pe = (getattr(self, "paper_engines", {}) or {}).get(m) or (e if e.mode == "paper" else None)
             if pe is None:
                 continue
             try:
-                out[m] = {"label": e.prof.label, **market_stage(pe.db, PAPER_CAPITAL.get(m, 0.0), DEFAULT_SINCE)}
+                r = {"label": e.prof.label, **market_stage(pe.db, PAPER_CAPITAL.get(m, 0.0), DEFAULT_SINCE)}
+                out[m] = gate(r, sc.summary(sc.load(m), "paper"))
             except Exception:  # noqa: BLE001
                 first_warn(logging.getLogger("main"), "가상매매 단계 계산 실패 %s", m)
         self.paper_stage = out
@@ -3223,13 +3225,15 @@ class Runner:
         e.peer = live
         e.others_busy = live.others_busy
         today = _dt.now(_tz(_td(hours=9))).date().isoformat()
-        if e.db.kv_get("cand_name") != ch["name"]:          # 후보가 바뀌면 그날부터 새로 비교
+        from broker.paper_broker import FILL_MODEL
+        if e.db.kv_get("cand_name") != ch["name"] or e.db.kv_get("cand_model") != FILL_MODEL:   # 후보나 체결 방식이 바뀌면 새로 비교
             e.db.kv_set("cand_name", ch["name"])
+            e.db.kv_set("cand_model", FILL_MODEL)
             e.db.kv_set("cand_since", today)
         e.cand = {"name": ch["name"], "label": ch["label"], "since": e.db.kv_get("cand_since", today),
                   "replay_score": ch["score"], "replay_days": ch["days"], "active_label": ch["active_label"],
-                  "active_score": ch["active_score"]}
-        e.db.kv_set("cand_info", {k: ch.get(k) for k in ("name", "label", "score", "days", "active_label", "active_score")})
+                  "active_score": ch["active_score"], "fresh": ch.get("fresh")}
+        e.db.kv_set("cand_info", {k: ch.get(k) for k in ("name", "label", "score", "days", "active_label", "active_score", "fresh")})
         pa = self.paper_engines.get(m)
         if pa is not None and abs(e.s.risk.capital - pa.s.risk.capital) > 1e-6:
             e._set_shadow_capital(pa.s.risk.capital)            # 지금 전략 페이퍼와 같은 금액으로 비교
@@ -3239,8 +3243,10 @@ class Runner:
         self.cand_engines[m] = e
         self.ui.cand = self.cand_engines
         if ch["days"]:
-            logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (리플레이 %d일 %+.2f%%, 지금 전략 %s %+.2f%%)", m,
-                                              ch["label"], ch["days"], ch["score"] * 100, ch["active_label"], ch["active_score"] * 100)
+            fr = ch.get("fresh") or {}
+            ftxt = f" · 처음 보는 {fr['n']}일 {fr['sum'] * 100:+.2f}% vs {fr['base'] * 100:+.2f}%" if fr.get("n") else ""
+            logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (리플레이 %d일 %+.2f%%, 지금 전략 %s %+.2f%%%s)", m,
+                                              ch["label"], ch["days"], ch["score"] * 100, ch["active_label"], ch["active_score"] * 100, ftxt)
         else:
             logging.getLogger("main").warning("%s 후보 전략 페이퍼를 켰습니다: %s (지난번 후보를 이어서, 자동 판단 표 다시 계산 중)",
                                               m, ch["label"])

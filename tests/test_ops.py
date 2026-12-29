@@ -90,7 +90,7 @@ def test_fill_penalty_worsens_paper_fills(settings, clock):
     po = _PO("x", "cx", "005930", Side.BUY, 1, OrderType.LIMIT, 10_010)
     r.paper.orders["x"] = po
     r.tick("005930", 10_000, 100)
-    assert fills and fills[0] == 10_020                                     # 10,000 + 2틱(10원)
+    assert fills and fills[0] == 10_030              # 기다리던 10,010 지정가에 체결(더 싸게 쳐주지 않음) + 보정 2틱(10원씩)
 
 
 # ---------------------------------------------------------------- 실제 vs 리플레이 비교·보정

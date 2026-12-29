@@ -71,12 +71,36 @@ def evaluate(trades: list[tuple[str, float]], capital: float) -> dict:
             "first_day": days[0] if days else None, "last_day": days[-1] if days else None}
 
 
+def start_day(con: sqlite3.Connection, since: str) -> str:
+    """성적을 세기 시작하는 날 (execution/paper_stage.start_day 와 같음): 가상 체결 방식이 바뀌면 그 뒤로 새로 센다."""
+    try:
+        r = con.execute("SELECT value FROM kv WHERE key='paper:fill_model'").fetchone()
+        s = str((json.loads(r["value"]) or {}).get("since") or "") if r else ""
+    except (sqlite3.Error, TypeError, ValueError, AttributeError):
+        s = ""
+    return max(since, s)
+
+
+def compare(data: Path, market: str) -> dict | None:
+    """가상(페이퍼) vs 같은 날 리플레이, 최근 20일 합계 (%). 앱이 shadow_compare_<시장>.json 에 남긴 것."""
+    try:
+        rows = [r for r in json.loads((data / f"shadow_compare_{market.lower()}.json").read_text(encoding="utf-8"))["rows"]
+                if r["who"] == "paper"][-20:]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not rows:
+        return None
+    return {"n": len(rows), "act_pct": round(sum(r["act"] for r in rows) * 100, 2),
+            "rep_pct": round(sum(r["rep"] for r in rows) * 100, 2)}
+
+
 def check_market(data: Path, market: str, since: str) -> dict:
     path = data / DBS[market]
     if not path.exists():
         return {"market": market, "error": "DB 없음"}
     con = _connect_ro(path)
     try:
+        since = start_day(con, since)
         rows = con.execute("SELECT day, net FROM trades WHERE mode='paper' AND day >= ? "
                            "ORDER BY day, COALESCE(exit_time, ''), id", (since,)).fetchall()
         cap = _capital(con, market)
@@ -84,7 +108,12 @@ def check_market(data: Path, market: str, since: str) -> dict:
     finally:
         con.close()
     out = evaluate([(r["day"], float(r["net"] or 0)) for r in rows], cap)
-    out.update(market=market, live_orders=int(live))
+    out.update(market=market, live_orders=int(live), since=since)
+    c = compare(data, market)
+    if c:
+        out["compare"] = c
+        if out["stage"] == STAGE_STABLE and c["n"] >= 10 and c["rep_pct"] <= 0:      # 앱과 같은 보류 (paper_stage.gate)
+            out["stage"], out["hold"] = STAGE_PROFIT, "같은 날 리플레이 합계가 플러스가 아니라 보류"
     return out
 
 
@@ -101,7 +130,11 @@ def main(argv: list[str] | None = None) -> int:
             continue
         print(f"{r['market']}: 단계 {r['stage']} | 거래일 {r['days']} · {r['trades']}건 | 수익률 {r['return_pct']:+.2f}% "
               f"(앞 {r['first_half_pct']:+.2f}% / 뒤 {r['second_half_pct']:+.2f}%) | 최대 낙폭 {r['mdd_pct']:.2f}% "
-              f"| 실거래 주문 {r['live_orders']}건")
+              f"| 실거래 주문 {r['live_orders']}건 | {r['since']}~")
+        if r.get("compare"):
+            c = r["compare"]
+            print(f"   같은 날 리플레이와 비교 {c['n']}일: 가상 {c['act_pct']:+.2f}% vs 리플레이 {c['rep_pct']:+.2f}%"
+                  + (f" · {r['hold']}" if r.get("hold") else ""))
     if a.json:
         Path(a.json).write_text(json.dumps({"since": a.since, "markets": res}, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0

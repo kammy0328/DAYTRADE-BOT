@@ -65,7 +65,8 @@ def _next_key(day: str) -> str:
     return _add_days(day, 1)
 UNIVERSE_WIDE = 250    # 리플레이용으로 받는 종목 수 (후보 성적은 상위 150 기준, u250_* 만 250 전부)
 CHUNK_DAYS = 8         # 이만큼 계산할 때마다 저장 (업데이트·재시작 때 잃는 계산을 줄임)
-MATRIX_VERSION = 8     # 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
+MATRIX_VERSION = 9     # 9: 가상 체결 모델 2 (사고파는 왕복에 호가 한 틱. 예전엔 마지막 가격에 그대로 체결돼 실거래보다 건당 0.08%p 후했음)
+#    + 토스 1분봉 시각을 '시작'으로 바로잡음 (core/bar_label.py) + RVOL 을 과거 같은 '초까지'와 비교, 8: 경제 일정 규칙을 리플레이에 반영 + 규칙 끈 후보, 3: 국내 하락장 인버스(보유) 반영, 4: 국내 거래량 기준 4배·미국 오전 후보 추가, 5: 국내 급등 허용(등락 20%) 후보, 6: 인버스 신중 후보, 7: 국내 지수 분봉 대용(예전 표는 지수 가격 0 을 급락으로 읽어 0건)
 # v2: 1.1.17~1.1.20 은 리플레이 엔진이 '정지' 상태로 시작해 거래 0회로 기록됨 → 다시 계산
 
 MARKET_V = {"US": 2}    # 시장별 추가 버전 (그 시장 표만 새로 계산). US 1: 12-09 인버스(SH) 기본으로 켬 · 2: 12-10 다시 끔
@@ -203,6 +204,10 @@ def calibrate_from_paper(market: str, db, day: str) -> dict | None:
     from execution.insights import MATCH_S, _t
     path = DATA_DIR / f"exec_calib_{market.lower()}.json"
     cal = _read_calib(path)
+    from broker.paper_broker import FILL_MODEL
+    if cal.get("fill_model") != FILL_MODEL:          # 예전 체결 방식으로 잰 차이는 새 방식의 보정에 쓰지 않는다
+        cal["fill_model"], cal["paper_history"], cal["paper_n"] = FILL_MODEL, [], 0
+        cal.pop("paper_pen", None)
     used = int(cal.get("penalty_ticks", 0) or 0)
     replay = int(cal.get("replay_pen", cal.get("penalty_ticks", 0)) or 0)   # 예전 파일: 그때 값은 리플레이 비교로 정한 것
     rows = db._query("""SELECT mode, symbol, entry_time, entry_price, exit_price FROM trades
@@ -259,7 +264,8 @@ def live_params(ov: dict) -> dict:
 
 
 def challenger(market: str) -> dict | None:
-    """후보 전략 페이퍼에 쓸 전략: 자동 판단 성적표에서 지금 쓰는 전략을 뺀 최근 성적 1등.
+    """후보 전략 페이퍼에 쓸 전략: 자동 판단 성적표에서 지금 쓰는 전략을 뺀 것 중, 만든 뒤 '처음 보는 날짜'에서도
+    지금 전략 이상인 후보의 1등 (12-29: 예전에는 과거 합계 1등이라 이미 본 날짜에 맞춘 후보를 돌렸다. backtest/born.py).
     리플레이(과거 시세 재생)로만 보던 후보를 실시간 시세로 지금 전략과 나란히 돌려 본다. 표가 없으면 None."""
     from backtest.walkforward import candidates
     try:
@@ -297,7 +303,7 @@ def challenger(market: str) -> dict | None:
     if body.get("computing") or any(not full(mat.get(c, {})) for c in cands if c not in CHALLENGER_SKIP and c in mat):
         return cached()
     act_live = live_params(cands.get(act, {}))
-    best, score = None, float("-inf")
+    rows: dict[str, dict] = {}
     for name, row in mat.items():
         if name == act or name not in cands or name in CHALLENGER_SKIP or not full(row):
             continue
@@ -305,14 +311,15 @@ def challenger(market: str) -> dict | None:
             continue
         if "scanner.replay_top" in cands[name]:        # 12-09 저녁: 검증용(u250_*)은 실전에선 다른 후보와 같은 전략 → 후보 페이퍼 자리에 안 씀
             continue
-        v = sum(row.get(d, 0.0) for d in days)
-        if v > score:
-            best, score = name, v
+        rows[name] = row
+    from backtest.born import born_dates, choose
+    best, fresh = choose(rows, mat.get(act, {}), days, born_dates(market, rows, days[-1]), (cached() or {}).get("name"))
     if best is None:
         return cached()
+    score = sum(mat[best].get(d, 0.0) for d in days)
     base = sum(mat.get(act, {}).get(d, 0.0) for d in days)
     out = {"name": best, "label": label(best), "params": cands[best], "score": score, "days": len(days),
-           "active": act, "active_label": label(act), "active_score": base}
+           "active": act, "active_label": label(act), "active_score": base, "fresh": fresh}
     # 지금 전략과 이 후보 둘 다 같은 날들로 다 계산된 결과는 기억해 둔다 (다시 계산하는 동안에도 후보 페이퍼가 이어지게).
     # 예전엔 모든 후보가 다 끝났을 때만 기억해서, 후보가 많은 미국은 새로 계산하는 동안 후보가 아예 없었다
     try:
@@ -509,6 +516,7 @@ class AutoTuner:
     def compare_today(self, day: str, pick: str | None, actual_pct: float, actual_trades: int,
                       live_slip: dict, live: bool) -> dict | None:
         """오늘 실제(페이퍼/실거래) 결과 vs 같은 날 리플레이. 실거래면 체결 차이로 리플레이 보정값을 갱신."""
+        from broker.paper_broker import FILL_MODEL
         name = pick or DEFAULT
         body = self._read()
         ret = body.get("matrix", {}).get(name, {}).get(day)
@@ -518,7 +526,7 @@ class AutoTuner:
         rep = {"day": day, "pick": name, "label": label(name), "actual_pct": round(actual_pct, 5),
                "replay_pct": round(ret, 5), "gap": round(actual_pct - ret, 5), "actual_trades": actual_trades,
                "replay_trades": det.get("trades"), "live_slip": live_slip, "replay_slip": det.get("slip"),
-               "mode": "live" if live else "paper", "pen_used": int(body.get("penalty", 0))}
+               "mode": "live" if live else "paper", "pen_used": int(body.get("penalty", 0)), "fm": FILL_MODEL}
         try:
             hist = json.loads(self.calib_path.read_text(encoding="utf-8")).get("history", [])
         except (OSError, ValueError):
@@ -528,7 +536,7 @@ class AutoTuner:
         pen = self.penalty_ticks()
         need = []      # 리플레이가 실제만큼 불리하려면 필요한 틱 = 그때 쓰던 보정 + (실제 - 리플레이)
         for h in hist:
-            if h.get("mode") != "live":
+            if h.get("mode") != "live" or h.get("fm") != FILL_MODEL:      # 예전 체결 방식의 리플레이와 잰 차이는 뺀다
                 continue
             ls, rs = h.get("live_slip") or {}, h.get("replay_slip") or {}
             for k in ("entry", "exit"):
@@ -751,7 +759,7 @@ class AutoTuner:
             return False
         try:
             from backtest import explore
-            return explore.done_today(self.market) < explore.DAY_MAX and not self._explore_stop_now()
+            return explore.wants(self.market) and not self._explore_stop_now()
         except Exception:  # noqa: BLE001
             return False
 

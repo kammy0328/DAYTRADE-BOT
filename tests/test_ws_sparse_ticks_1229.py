@@ -118,6 +118,8 @@ def test_sparse_ticks_never_count_as_dense():
 
 def test_limit_returns_to_normal_when_the_market_closes():
     c, state = _client()
+    c.conn.last_msg_mono = 0.0
+    assert not c._stale_now(500.0)                       # 체결이 와야 하는 상태가 된 때(500)부터 센다
     for _ in range(7):
         c.conn.last_msg_mono = 0.0
         assert c._stale_now(1000.0)

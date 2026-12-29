@@ -186,6 +186,7 @@ class Engine:
             self.trading.on_order_update = self.om.on_broker_update
             self.trading.on_conditional_update = self._on_conditional
         self.candles.on_close.append(self._on_bar_close)
+        self.candles.open_at = self._regular_open          # 정규장 전 봉은 지표에 넣지 않는다 (리플레이와 같은 기준)
         self.scanner.on_watch_changed = self._on_watch_changed
         self.om.on_entry_filled = self._entry_filled
         self.om.on_exit_filled = lambda sym: (self._schedule_cat_sync(sym), self._refresh_chart_marks(sym))
@@ -576,6 +577,8 @@ class Engine:
                 self.log("info", "최근 성적: " + ", ".join(f"{n} {v:+.2f}%" for n, v in res["ranking"]))
             if traded_day:
                 self._compare(traded_day, traded_pick, *actual)
+            if not getattr(self.s, "lane", ""):
+                self._guard("가상 매매 비교", self._compare_shadows)
             self._profile_dirty = True
             if not self.pf.positions and not self._is_market_hours():
                 self.reload_profile()
@@ -711,6 +714,7 @@ class Engine:
                 log.warning("인수 거래 분리 실패 %r", e)
         self._guard("실거래 비용 다시 계산", self._backfill_costs)
         self._guard("페이퍼 상태 점검", self._check_shadow_cash)
+        self._guard("가상 체결 방식 표시", self._mark_fill_model)
         try:
             await self.md.start()
             if self.trading is not self.md:
@@ -1017,8 +1021,10 @@ class Engine:
         # 토큰: 장중(약 7시간)에 만료되지 않도록 장 시작 전에 미리 갱신
         if isinstance(self.md, TossClient) and not self.shadow and self.md.token_expires_in() < 8 * 3600:
             try:
-                await self.md.ensure_token(force=True)
-                self.log("info", "장 시작 전 접근 토큰 갱신 완료")
+                v0 = getattr(self.md, "_token_version", None)
+                await self.md.ensure_token(min_left=8 * 3600)
+                if getattr(self.md, "_token_version", None) != v0:
+                    self.log("info", "장 시작 전 접근 토큰 갱신 완료")
             except BrokerError as e:
                 if e.ip_blocked or self.md.ip_blocked:       # 허용 IP 차단: 이미 따로 알렸다 (기록만)
                     self.log("warn", f"토큰 갱신 실패: {e.code} (허용 IP 차단)", "alert")
@@ -1139,6 +1145,46 @@ class Engine:
                      atr_pct=(atr / last) if atr and last else None)
         return f
 
+    def _regular_open(self, ts: datetime) -> datetime:
+        """ts 가 속한 날의 정규장 시작 (개장이 늦춰진 날은 그 시각). 틱마다 부르므로 날짜·개장 시각이 같으면 기억한 값을 쓴다."""
+        t = ts.astimezone(self.tz)
+        key = (t.date(), self.schedule.open_t)
+        c = self.__dict__.get("_open_cache")
+        if c is None or c[0] != key:
+            c = self.__dict__["_open_cache"] = (key, datetime.combine(key[0], key[1], tzinfo=self.tz))
+        return c[1]
+
+    def _mark_fill_model(self) -> None:
+        """가상 체결 계산 방식이 바뀐 뒤 처음 켜졌으면, 다음에 온전히 도는 거래일부터 가상매매 성적(단계)을 새로 센다."""
+        if not self.interactive or self.mode != "paper" or not isinstance(self.trading, PaperBroker):
+            return
+        from broker.paper_broker import FILL_MODEL
+        from execution.paper_stage import note_fill_model
+        now = self.clock.now().astimezone(self.tz)
+        first = now.date() if now.time().replace(tzinfo=None) < self.schedule.open_t else now.date() + timedelta(days=1)
+        if note_fill_model(self.db, FILL_MODEL, first.isoformat()):
+            self.log("info", f"가상 체결을 실거래에 맞게 바꿨습니다 (매수는 매도호가, 매도는 매수호가). 가상매매 성적은 {first.isoformat()} 부터 새로 셉니다", "risk")
+
+    def _note_session(self, ph: Phase, now: datetime) -> None:
+        """가상 매매 엔진: 매매 시간 시작과 장 마감에 그날 전략을 적어 둔다 (같은 날 리플레이와 비교하려고. execution/shadow_compare.py)."""
+        if not self.interactive or self.mode != "paper" or getattr(self.s, "lane", "") or ph not in (Phase.TRADING, Phase.AFTER):
+            return
+        from execution.shadow_compare import note_session
+        start = self.schedule.at(now, "no_entry_until")
+        note_session(self.db, self.day.isoformat(), self.s.wf_pick or self._default_pick(), float(self.s.risk.capital or 0),
+                     late=ph == Phase.TRADING and now > start + timedelta(minutes=10), end=ph == Phase.AFTER)
+
+    def _compare_shadows(self) -> None:
+        """자동 판단이 그날 칸을 채운 뒤: 페이퍼·후보 페이퍼를 같은 날 리플레이와 비교해 기록한다."""
+        from execution import shadow_compare as sc
+        who = {("cand" if e.variant == "cand" else "paper"): e for e in (getattr(self, "_shadows", None) or [])}
+        if self.mode == "paper" and not self.shadow:
+            who["paper"] = self
+        if not who:
+            return
+        for r in sc.update(self.market, who, self.tuner._read()):
+            self.log("info", sc.line(r, sc.summary(sc.load(self.market), r["who"])), "auto")
+
     def _journal_minute(self) -> None:
         """1분마다 감시 종목표와 시장 필터 상태 기록."""
         if not self.journal.enabled or self.phase in (Phase.CLOSED, Phase.AFTER):
@@ -1156,7 +1202,45 @@ class Engine:
             reg = {"lock": self.regime.lock_reason}
         self.journal.write(now, "regime", **reg)
 
+    FULL_BAR_WAIT_S = 2.5                 # 막 끝난 봉의 전체 거래량을 이만큼만 기다린다
+
     def _on_bar_close(self, symbol: str, bar: Candle) -> None:
+        """1분봉 확정. 실시간 체결로 만든 봉의 거래량이 모자라면 토스 분봉으로 맞춘 뒤 판단한다.
+        12-29 PC 기록: 미국은 실시간 체결이 전체 거래량의 15% 만 와서, 신호봉 '거래량 3배' 조건이 진짜 17번 중 0번 맞았고
+        (가짜 53번) VWAP 도 0.4%p 어긋났다. 국내는 95% 가 오지만 감시를 막 시작한 1분은 중간부터라 모자란다."""
+        ser = self.candles.series.get(symbol)
+        if (ser is not None and ser.seeded and not self.candles._is_pre(bar.start) and callable(getattr(self.md, "full_bars", None))
+                and (self._partial_ticks() or bar.start == ser.part_start)
+                and (symbol in self.scanner.watch or symbol in self.pf.positions)):
+            spawn(self._close_full(symbol, bar, ser))
+        else:
+            self._bar_closed(symbol, bar)
+
+    def _partial_ticks(self) -> bool:
+        f = getattr(self.md, "tick_volume_partial", None)
+        return bool(f(self.market)) if callable(f) else False
+
+    async def _close_full(self, symbol: str, bar: Candle, ser) -> None:
+        live_v = bar.volume
+        ok = False
+        try:
+            n = 10 if ser.full_upto is None else min(200, int((bar.start - ser.full_upto).total_seconds() // 60) + 3)
+            rows = await asyncio.wait_for(self.md.full_bars(symbol, bar.start, n), self.FULL_BAR_WAIT_S)
+            ok = self.candles.series.get(symbol) is ser and self.candles.fill_bars(symbol, rows, bar.start)
+        except (BrokerError, asyncio.TimeoutError):
+            pass
+        except Exception:  # noqa: BLE001 — 거래량을 못 맞춰도 봉 처리(청산 규칙 포함)는 이어 간다
+            log.warning("분봉 거래량 맞추기 오류 %s", symbol, exc_info=True)
+        st = self.__dict__.setdefault("full_stats", {"day": self.day, "ok": 0, "miss": 0, "live": 0.0, "full": 0.0})
+        if st["day"] != self.day:
+            st.update(day=self.day, ok=0, miss=0, live=0.0, full=0.0)
+        st["ok" if ok else "miss"] += 1
+        if ok:
+            st["live"] += live_v
+            st["full"] += bar.volume
+        self._bar_closed(symbol, bar)
+
+    def _bar_closed(self, symbol: str, bar: Candle) -> None:
         if self.selected == symbol:
             self.events.publish("chart", self.chart(symbol))
         if self.journal.enabled and (symbol in self.scanner.watch or symbol in self.pf.positions):
@@ -1855,7 +1939,10 @@ class Engine:
             regime_block = "" if self.regime.strong() else "지수 ETF 는 상승장(강세)에서만 매수"
         else:
             regime_block = f"시장 필터: {self.regime.lock_reason}" if self.regime.locked else ""
-        block = (self.risk.entry_block(sym, self.phase, self.om.active_order(sym) is not None)
+        # 12-29: 실거래 잠금·관망 중에는 '거래량 부족'처럼 원래 안 살 신호까지 모두 '실거래 잠금'으로 적혀, 놓친 신호 통계와 주간 AI 진단이
+        # 잠금 탓으로 잘못 읽었다 (12-24: 5건 모두 RVOL 1.8 이하). 신호 자체의 까닭을 먼저 보고, 그것이 없을 때만 잠금·관망을 적는다
+        active = self.om.active_order(sym) is not None
+        block = (self.risk.entry_block(sym, self.phase, active, skip_hold=True)
                  or self.scanner.entry_block_reason(sym, now)
                  or ("" if inv else self._rank_block(sym))
                  or regime_block
@@ -1865,6 +1952,8 @@ class Engine:
         if not block:
             await self.scanner.refresh_warnings(sym, force=True)
             block = self.scanner.entry_block_reason(sym, self.clock.now())
+        if not block:                                         # 마지막에 잠금·관망까지 다시 (여기를 지나야만 산다)
+            block = self.risk.entry_block(sym, self.phase, self.om.active_order(sym) is not None)
         payload = {"ts": now.isoformat(), "symbol": sym, "name": name, "price": sig.price, "reason": sig.reason,
                    "blocked": block}
         feats = self._features(sym)
@@ -2063,6 +2152,7 @@ class Engine:
                 self.log("info", "개장이 가까워 전략 비교를 멈춥니다. 오늘은 기존 전략으로 매매하고 장 마감 뒤 이어서 계산합니다", "auto")
             if ph == Phase.PREOPEN and prev == Phase.CLOSED:
                 await self._preopen_tasks()
+            self._guard("가상 매매 하루 표시", lambda: self._note_session(ph, now))
             until = None
             if ph in (Phase.OPENING, Phase.TRADING) and self.om.protect_until is None and self.s.execution.open_protect_min > 0:
                 # 개장 시각 기준 (중간에 프로그램을 켜도 남은 보호 시간만큼)
@@ -2125,6 +2215,10 @@ class Engine:
                 self.log("info", format_report(rep).replace("\n", " | "), "report")
                 if self.s.notify.daily_report:
                     self.notifier.fire("REPORT", format_report(rep), throttle_s=0)
+            st = self.__dict__.get("full_stats")
+            if st and st["day"] == self.day and not again and st["ok"] + st["miss"]:
+                self.log("info", f"분봉 거래량 맞춤: {st['ok']}개 (못 받음 {st['miss']}개) · 실시간 체결은 전체의 "
+                                 f"{st['live'] / st['full']:.0%}" if st["full"] else f"분봉 거래량 맞춤: 못 받음 {st['miss']}개", "data")
             if self.journal.enabled and self.pf.trades:
                 from storage.day_report import write_day_report
                 path = write_day_report(self)
@@ -3249,7 +3343,7 @@ class Engine:
         self.risk.paused_until, self.risk.pause_reason = None, ""
         self._kill_handled = False
         self._cat_ids.clear(); self._entry_meta.clear()
-        res = self.db.reset_mode(keep_kv=(("saver",) if keep_saver else ()) + ("shadow_running", "shadow_capital"))
+        res = self.db.reset_mode(keep_kv=(("saver",) if keep_saver else ()) + ("shadow_running", "shadow_capital", "fill_model"))
         if self.saver is not None and not keep_saver:
             self.saver.reset()
             self.saver.configure(on=False)
@@ -3698,7 +3792,7 @@ class Engine:
             return
         try:
             rows = await self.md.get_candles_1m(sym, 200)
-            rows2 = await self.md.get_candles_1m(sym, 200, before=rows[0]["t"]) if rows else []
+            rows2 = await self.md.get_candles_1m(sym, 200, before=rows[0]["t"] - timedelta(minutes=1)) if rows else []
         except Exception:  # noqa: BLE001
             return
         rows = rows2 + rows

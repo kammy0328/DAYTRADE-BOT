@@ -3227,7 +3227,8 @@
       return `<div class="cand-row"><b>${m === "US" ? "미국" : "국내"}</b>`
         + `<span>후보 <i>${escapeHtml(v.label || "")}</i> <b class="${cls(v.b_ret)}">${pct(v.b_ret)}</b> <small>${v.b_n}회</small></span>`
         + `<span>지금 <i>${escapeHtml(v.active_label || "")}</i> <b class="${cls(v.a_ret)}">${pct(v.a_ret)}</b> <small>${v.a_n}회</small></span>`
-        + `<span class="muted">${v.since.slice(5).replace("-", "/")}부터 ${v.days}일 · 차이 <b class="${cls(better)}">${pp(better)}</b> · 리플레이 ${v.replay_days}일 후보 ${pct(v.replay_score)} vs 지금 ${pct(v.active_score)}</span></div>`;
+        + `<span class="muted">${v.since.slice(5).replace("-", "/")}부터 ${v.days}일 · 차이 <b class="${cls(better)}">${pp(better)}</b> · 리플레이 ${v.replay_days}일 후보 ${pct(v.replay_score)} vs 지금 ${pct(v.active_score)}`
+        + (v.fresh && v.fresh.n ? ` · 처음 보는 ${v.fresh.n}일 <b class="${cls(v.fresh.sum - v.fresh.base)}">${pct(v.fresh.sum)}</b> vs ${pct(v.fresh.base)}` : "") + `</span></div>`;
     }).join("");
   }
   // 주간 AI 진단 · 손절 뒤 60분 · 시간대별 · 자동 제외 · 경제 일정
@@ -3264,7 +3265,7 @@
     $("#nxRows").innerHTML = rows.map((r) => `<div class="nx-row${r.busy ? " busy" : ""}"><b>${escapeHtml(r.k)}</b><span>${escapeHtml(r.t)}</span></div>`).join("");
   }
   // 조합 탐색: 시험한 수 · 통과 · 앞으로 검증 · 감도(값 하나만 바꿨을 때)
-  const XP_ST = { nb: "이웃 확인 중", wait: "자리 대기", promoted: "앞으로 검증 중", spike: "한 점만 좋음", fwdfail: "새 날짜에서 실패",
+  const XP_ST = { nb: "이웃 확인 중", wait: "새 날짜 줄", dup: "같은 매매", promoted: "앞으로 검증 중", spike: "한 점만 좋음", fwdfail: "새 날짜에서 실패",
     done: "교체 조건 미달", nbdone: "이웃 조합" };
   const ppx = (v) => (v == null ? "-" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}%p`);
   const XPW = {};                                  // 조합 탐색 진행 막대: 항목별 마지막 길이 (다시 그릴 때 거기서부터 채움)
@@ -3299,12 +3300,17 @@
         + ((lk.blocked || []).length ? ` · 쉬는 기간 ${lk.blocked.map((b) => b + "일").join(", ")}` : "") + `</li></ul>` : "";
       const prom = (x.promoted || []).map((p) => `<li class="${p.ok ? "ok" : ""}">${p.ok ? "✓ " : ""}<b>${escapeHtml(p.label)}</b> · 올린 뒤 ${p.fwd_n}/${p.need}거래일 `
         + `<span class="${cls(p.fwd_sum - p.fwd_base)}">${pct(p.fwd_sum)}</span> vs 기본 ${pct(p.fwd_base)}</li>`).join("");
+      const pl = x.pool || {};
+      const pool = pl.n || pl.retest ? `<p class="muted">새 날짜 줄: 과거 성적을 통과한 조합 ${pl.n || 0}개를 매일 새 거래일로 확인 중`
+        + (pl.judged ? ` · ${pl.need}일 넘게 본 ${pl.judged}개 중 <b>${pl.ok}</b>개가 기본보다 나음` : "")
+        + (pl.retest ? ` · 새 체결 방식으로 다시 확인할 것 ${pl.retest}개` : "") + `</p>` : "";
       const top = (x.top || []).map((t) => `<li><b>${escapeHtml(t.label)}</b> · 기본 대비 <span class="${cls(t.gap)}">${ppx(t.gap)}</span>`
         + ` <small>${XP_ST[t.st] || ""}</small></li>`).join("");
       const sens = (x.sens || []).slice(0, 5).map((t) => `<li>${escapeHtml(t.label)} <span class="${cls(t.d10)}">${ppx(t.d10)}</span></li>`).join("");
       const ev = (x.events || []).slice(0, 3).map((e) => `<li>${escapeHtml(e.text)}</li>`).join("");
       return `<div class="rv-m"><h3>${mkLabel(m)}</h3>${head}${prog}${lkHtml}`
         + (prom ? `<p class="xp-h">앞으로 검증 (새 날짜에서 기본 이상이어야 고름)</p><ul>${prom}</ul>` : "")
+        + pool
         + (top ? `<p class="xp-h">기본보다 나은 조합 (전체 기간)</p><ul>${top}</ul>` : "")
         + (sens ? `<p class="xp-h">값 하나만 바꿨을 때 (지금 전략 대비 · 최근 10거래일)</p><ul>${sens}</ul>` : "")
         + (ev ? `<p class="xp-h">최근 일</p><ul>${ev}</ul>` : "")

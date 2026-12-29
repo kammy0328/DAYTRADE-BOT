@@ -148,9 +148,11 @@ class RiskManager:
     def locked(self) -> bool:
         return self.live_lock is not None and bool(self.live_lock())
 
-    def entry_block(self, symbol: str, phase: Phase, has_active_order: bool) -> str:
+    def entry_block(self, symbol: str, phase: Phase, has_active_order: bool, skip_hold: bool = False) -> str:
+        """새로 사지 못하는 까닭 ('' 이면 살 수 있음). skip_hold: 실거래 잠금·관망은 빼고 본다 (신호 자체에 다른 막힘이 있는지 먼저
+        알아볼 때만. 이것으로 매수를 허용하지 않는다 → 호출한 쪽이 끝에 skip_hold 없이 다시 확인)."""
         now = self.clock.now()
-        if self.locked():
+        if self.locked() and not skip_hold:
             return LOCK_REASON
         if not self.armed:
             return "실거래 대기"
@@ -158,7 +160,7 @@ class RiskManager:
             return "킬 스위치"
         if self.manual_pause:
             return "정지됨 (사용자)"
-        if self.auto_hold:
+        if self.auto_hold and not skip_hold:
             return self.auto_hold
         if self.avail_capital is not None and self.avail_capital <= 0:
             return "토스 주문가능금액 없음"

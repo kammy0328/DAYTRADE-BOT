@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from core.bar_label import iso_to_raw, iso_to_start
 from core.models import ExitReason, Order, Trade
 
 SCHEMA = """
@@ -208,9 +209,12 @@ class LoggerDB:
                               FROM trades WHERE mode=? ORDER BY exit_time DESC LIMIT ?""", (self.mode, limit))
 
     # ---------- 캔들 캐시 ----------
+    # 1분봉은 토스가 준 시각(봉이 끝난 때) 그대로 저장돼 있고, 앱은 시작 시각을 쓴다 → 여기서 바꾼다 (core/bar_label.py)
     def cache_candles(self, symbol: str, interval: str, rows: list[tuple]) -> None:
         if not rows:
             return
+        if interval == "1m":
+            rows = [(iso_to_raw(r[0]), *r[1:]) for r in rows]
         with self._lock:
             self._conn.executemany(
                 "INSERT OR REPLACE INTO candles_cache(symbol,interval,ts,o,h,l,c,v) VALUES(?,?,?,?,?,?,?,?)",
@@ -247,8 +251,11 @@ class LoggerDB:
             return cur.rowcount or 0
 
     def cached_candles(self, symbol: str, interval: str, start_iso: str, end_iso: str) -> list[dict]:
-        return self._query("""SELECT ts,o,h,l,c,v FROM candles_cache WHERE symbol=? AND interval=? AND ts>=? AND ts<?
-                              ORDER BY ts""", (symbol, interval, start_iso, end_iso))
+        q = "SELECT ts,o,h,l,c,v FROM candles_cache WHERE symbol=? AND interval=? AND ts>=? AND ts<? ORDER BY ts"
+        if interval != "1m":
+            return self._query(q, (symbol, interval, start_iso, end_iso))
+        rows = self._query(q, (symbol, interval, iso_to_raw(start_iso), iso_to_raw(end_iso)))
+        return [{**dict(r), "ts": iso_to_start(r["ts"])} for r in rows]
 
     # ---------- 리포트 ----------
     def daily_report(self, day: str, capital: float) -> dict:

@@ -15,6 +15,10 @@
 앞으로 검증: 올린 날 뒤로 새 거래일이 5일 이상 쌓이고 그동안 합계가 기본 이상이어야 실제로 고를 수 있다.
       20일이 지나도 기본보다 못하면 내린다. 수백 개를 시험하면 몇 개는 운으로 좋아 보이므로, 고른 뒤 처음 보는 날짜에서
       다시 확인하는 것이 가장 정직한 검증이다.
+새 날짜 줄 (12-29): 올릴 자리(3개)가 없어 기다리는 조합도 매일 새 거래일을 계산해 둔다. PC 기록: 12-11 에 올린 세 조합이 12-28 까지
+      자리를 차지했는데 시장마다 셋 중 둘 이상이 기본보다 못했고, 뒤에서 국내 16개 · 미국 68개가 검증도 못 받고 기다렸다.
+      → 자리가 나면 '과거 우위'가 아니라 새 날짜 성적이 가장 나은 것을 올리고, 올린 지 10일이 됐는데 기본보다 못한 조합은 줄에 더 나은
+      것이 있으면 자리를 내준다. 새 날짜 성적으로 골라 올린 것이므로, 올린 뒤에 또 새 거래일 5일을 처음부터 통과해야 쓸 수 있다.
 """
 from __future__ import annotations
 
@@ -36,6 +40,11 @@ STAGE1 = 10            # 먼저 돌리는 최근 거래일 (= auto_tune.RECENT_D
 MAX_PROMOTED = 3       # 한 시장에 동시에 올려 둘 조합 (매일 새 날짜를 계산하므로 너무 많으면 PC 부담)
 FWD_MIN = 5            # 올린 뒤 새 거래일이 이만큼 쌓이고, 그동안 기본 이상이어야 고를 수 있음
 FWD_DROP = 20          # 올린 뒤 이만큼 지나도 그동안 기본보다 못하면 내림
+FWD_EARLY = 10         # 올린 뒤 이만큼 지났는데 기본보다 못하고, 새 날짜 줄에 통과한 조합이 있으면 자리를 내준다
+POOL_MAX = 120         # 새 날짜 줄에 두는 조합 (시장별). 하루 계산 한 번이 4~6초라 120개면 하루 10분 안팎
+POOL_MIN_TRADES = 3    # 줄에서 '통과'로 보려면 새 날짜에 이만큼은 거래했어야 (아예 안 사서 안 잃은 것은 우위가 아님)
+TWIN_CORR = 0.98       # 날짜별 성적이 이만큼 같이 움직이면 사실상 같은 조합 → 자리 하나만
+SEEN_DAYS = 45         # 기록에서 밀려난 조합도 이 기간 안에는 다시 시험하지 않는다
 NB_MAX = 6             # 이웃(값 하나만 한 칸 옮긴 조합) 확인 수
 NB_MIN = 4
 NB_SHARE = 0.6
@@ -62,7 +71,7 @@ def path_for(market: str):
 
 def _empty(market: str) -> dict:
     return {"v": EXPLORE_V, "mv": 0, "pen": 0, "market": market, "combos": {}, "promoted": {}, "queue": [],
-            "events": [], "anchor": "", "status": ""}
+            "events": [], "anchor": "", "status": "", "retest": [], "seen": {}}
 
 
 def load(market: str) -> dict:
@@ -100,8 +109,13 @@ def rows(market: str, pen: int, mv: int) -> dict[str, tuple[dict, dict]]:
     b = peek(market)
     if b.get("pen", 0) != pen or b.get("mv") != mv:
         return {}
-    return {k: (dict(b["combos"][k].get("row", {})), dict(b["combos"][k].get("tr", {})))
+    return {k: (_full_row(b["combos"][k]), {**b["combos"][k].get("tr", {}), **b["combos"][k].get("ftr", {})})
             for k in b.get("promoted", {}) if k in b.get("combos", {})}
+
+
+def _full_row(c: dict) -> dict:
+    """탐색 때 계산한 날 + 새 날짜 줄에서 계산한 날."""
+    return {**c.get("row", {}), **c.get("frow", {})}
 
 
 def inject(tuner) -> list[str]:
@@ -109,7 +123,8 @@ def inject(tuner) -> list[str]:
     from backtest.auto_tune import mver
     body = tuner._read()
     b = load(tuner.market)
-    if not body or body.get("v") != mver(tuner.market) or b.get("pen", 0) != body.get("penalty", 0):
+    if (not body or body.get("v") != mver(tuner.market) or b.get("mv") != body.get("v")
+            or b.get("pen", 0) != body.get("penalty", 0)):
         return []
     mat, det = body.get("matrix", {}), body.get("detail", {})
     added = []
@@ -117,8 +132,9 @@ def inject(tuner) -> list[str]:
         c = b["combos"].get(k)
         if c is None or k in mat or not c.get("row"):
             continue
-        mat[k] = dict(c["row"])
-        det[k] = {d: {"trades": c.get("tr", {}).get(d, 0), "slip": None} for d in c["row"]}
+        row, tr = _full_row(c), {**c.get("tr", {}), **c.get("ftr", {})}
+        mat[k] = row
+        det[k] = {d: {"trades": tr.get(d, 0), "slip": None} for d in row}
         added.append(k)
     if added:
         tuner.save(mat, det, body.get("penalty", 0))
@@ -127,11 +143,24 @@ def inject(tuner) -> list[str]:
 
 def save(market: str, body: dict) -> None:
     c = body.get("combos", {})
-    if len(c) > KEEP:          # 오래된 탈락 기록부터 지운다 (올린 조합·이웃 확인 중인 조합은 남김)
+    if len(c) > KEEP:
+        # 10일에서 걸러진 것 → 전체 기간에서 못한 것 순으로 지운다 (올린 조합·이웃 확인 중·새 날짜 줄·지금 감도 표는 남김).
+        # 12-29 PC 기록: 미국이 800개에 닿은 뒤 '오래된 것부터' 지우자, 12-11 에 맨 처음 시험한 감도 조합이 '안 해 본 것'이 되어
+        # 12-28~29 에 32개를 다시 시험했다 (감도는 늘 맨 앞 순서라, 기록에 있으면 다시 나올 수 없다)
+        # → 지운 조합의 이름과 때를 'seen' 에 남겨 SEEN_DAYS 동안 다시 고르지 않는다
         keep = set(body.get("promoted", {})) | {k for k, v in c.items() if v.get("st") in ("nb", "wait")}
-        old = sorted((k for k in c if k not in keep), key=lambda k: c[k].get("t", 0))
-        for k in old[:len(c) - KEEP]:
-            c.pop(k, None)
+        keep |= {x for v in c.values() if v.get("st") == "nb" for x in v.get("nbs") or []}
+        keep |= {k for k, v in c.items() if v.get("anchor") and v.get("anchor") == body.get("anchor")}
+
+        def order(k: str) -> tuple:
+            v = c[k]
+            early = v.get("st") in ("r10", "error", "dup")
+            return (0 if early else 1, v.get("t", 0) if early else (v.get("gap") if v.get("gap") is not None else -9.0))
+        seen = body.setdefault("seen", {})
+        for k in sorted((k for k in c if k not in keep), key=order)[:len(c) - KEEP]:
+            seen[k] = int(c.pop(k).get("t", 0) or 0)
+        cut = time.time() - SEEN_DAYS * 86400
+        body["seen"] = {k: t for k, t in seen.items() if t >= cut}
     p = path_for(market)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
@@ -529,15 +558,23 @@ def _novel_combo(market: str, rng: random.Random, cov: dict[str, list[int]]) -> 
 
 
 def next_combo(market: str, body: dict, known: set[str], seed: int | None = None) -> tuple[dict, str, str] | None:
-    """다음에 시험할 조합: (설정, 출처, 부모). 이웃 확인 → 감도 → 무작위·주변 순."""
+    """다음에 시험할 조합: (설정, 출처, 부모). 이웃 확인 → 다시 확인(계산 방식이 바뀐 뒤) → 감도 → 무작위·주변 순."""
     combos = body["combos"]
+    known = known | set(body.get("seen", {}))          # 기록에서 밀려났지만 얼마 전에 시험한 것
     while body.get("queue"):
         q = body["queue"][0]
         k = canon(market, q["ov"])[0]
-        if k in known or (k in combos and combos[k].get("st") != "r10"):
+        if (k in known and k not in body.get("seen", {})) or (k in combos and combos[k].get("st") != "r10"):
             body["queue"].pop(0)                  # 이미 전체 기간 성적이 있음
             continue
         return q["ov"], "nb", q.get("parent", "")   # 처음이거나 최근 10일에서 걸러졌던 것 → 전체 기간으로
+    while body.get("retest"):                     # 예전 계산 방식에서 통과했던 조합부터
+        q = body["retest"][0]
+        k = canon(market, q["ov"])[0]
+        if k in known or k in combos:
+            body["retest"].pop(0)
+            continue
+        return q["ov"], "retest", ""
     name, aov = anchor(market)
     for c in _sweep(market, aov):
         k = canon(market, c)[0]
@@ -636,20 +673,90 @@ def forward(market: str, k: str, mat: dict, keys: list[str]) -> dict:
     return {"ok": len(fwd) >= FWD_MIN and fs >= bs - 1e-12, "n": len(fwd), "since": since, "sum": fs, "base": bs}
 
 
+def _since(c: dict) -> str:
+    """이 조합을 고르는 데 쓴 마지막 날짜. 그 뒤의 날이 '처음 보는 날짜'다."""
+    return c.get("last") or max(c.get("row") or {"": 0})
+
+
+def pool_forward(c: dict, base: dict, keys: list[str]) -> dict:
+    """새 날짜 줄에 있는 조합의 '처음 보는 날짜' 성적 vs 같은 날 기본."""
+    row, since = c.get("frow", {}), _since(c)
+    days = [d for d in keys if d > since]
+    got = [d for d in days if d in row]
+    fs, bs = _sum(row, got), _sum(base, got)
+    tr = sum(c.get("ftr", {}).get(d, 0) for d in got)
+    return {"n": len(got), "sum": fs, "base": bs, "trades": tr, "since": since,
+            "ok": len(got) == len(days) and len(got) >= FWD_MIN and tr >= POOL_MIN_TRADES and fs > bs}
+
+
+def pool_todo(body: dict, keys: list[str]) -> list[tuple[str, list[str]]]:
+    """새 날짜 줄에서 아직 계산하지 않은 (조합, 날짜들). 과거 우위가 큰 것부터."""
+    out = []
+    for k, c in body["combos"].items():
+        if c.get("st") == "wait":
+            todo = [d for d in keys if d > _since(c) and d not in c.get("frow", {})]
+            if todo:
+                out.append((k, todo))
+    out.sort(key=lambda x: -(body["combos"][x[0]].get("gap") or 0))
+    return out
+
+
+def wants(market: str) -> bool:
+    """오늘 탐색할 것이 남았나: 하루 몫이 남았거나, 새 날짜 줄에 조합이 있거나 (줄은 하루 몫과 상관없이 매일 계산)."""
+    b = load(market)
+    return done_today(market, b) < DAY_MAX or any(c.get("st") == "wait" for c in b["combos"].values())
+
+
+def _corr(a: dict, b: dict) -> float:
+    ds = [d for d in a if d in b]
+    if len(ds) < 8:
+        return 0.0
+    x, y = [a[d] for d in ds], [b[d] for d in ds]
+    mx, my = sum(x) / len(x), sum(y) / len(y)
+    vx, vy = sum((v - mx) ** 2 for v in x), sum((v - my) ** 2 for v in y)
+    if vx <= 0 or vy <= 0:
+        return 1.0 if vx == vy == 0 else 0.0
+    return sum((p - mx) * (q - my) for p, q in zip(x, y)) / (vx * vy) ** 0.5
+
+
+def _twin_of(body: dict, k: str, others) -> str | None:
+    """날짜별 성적이 사실상 같은 조합 (값만 다르고 매매는 같음: 예 '손실 한도 -1.5%'가 한 번도 걸리지 않은 경우)."""
+    row = _full_row(body["combos"][k])
+    for o in others:
+        c = body["combos"].get(o)
+        if o != k and c is not None and _corr(row, _full_row(c)) >= TWIN_CORR:
+            return o
+    return None
+
+
 def maintain(market: str, mat: dict, keys: list[str]) -> list[str]:
     """매일 자동 판단 뒤: 앞으로 검증에 실패한 조합은 내리고, 빈자리에 기다리던 조합을 올린다."""
     body = load(market)
     if not body.get("promoted") and not any(c.get("st") == "wait" for c in body["combos"].values()):
         return []
+    out = _rotate(market, body, mat, keys)
+    save(market, body)
+    return out
+
+
+def _rotate(market: str, body: dict, mat: dict, keys: list[str]) -> list[str]:
+    """올린 조합 점검 → 자리 비우기 → 새 날짜 줄에서 올리기. 바뀐 일(알림 문구)을 돌려준다."""
     out = []
+    base = mat.get("mom_base", {})
+    combos = body["combos"]
+    ready = {k: f for k, c in combos.items() if c.get("st") == "wait" and (f := pool_forward(c, base, keys))["ok"]}
     for k in list(body.get("promoted", {})):
-        f = forward(market, k, mat, keys)
         info = body["promoted"][k]
-        info["fwd"] = {"n": f["n"], "sum": f["sum"], "base": f["base"], "ok": f["ok"]}
-        if f["n"] >= FWD_DROP and f["sum"] < f["base"]:
+        since = info.get("since", "")
+        fwd = [d for d in keys if d > since and d in mat.get(k, {})]
+        f = {"n": len(fwd), "sum": _sum(mat.get(k, {}), fwd), "base": _sum(base, fwd)}
+        f["ok"] = f["n"] >= FWD_MIN and f["sum"] >= f["base"] - 1e-12
+        info["fwd"] = dict(f)
+        early = f["n"] >= FWD_EARLY and f["sum"] < f["base"] and bool(ready)
+        if early or (f["n"] >= FWD_DROP and f["sum"] < f["base"]):
             body["promoted"].pop(k)
-            if k in body["combos"]:
-                body["combos"][k]["st"] = "fwdfail"
+            if k in combos:
+                combos[k]["st"] = "fwdfail"
             msg = (f"'{info.get('label')}' 내림: 올린 뒤 {f['n']}거래일 {f['sum'] * 100:+.2f}% < 기본 {f['base'] * 100:+.2f}% "
                    "(처음 보는 날짜에서 못 이김)")
             _event(body, msg)
@@ -660,26 +767,73 @@ def maintain(market: str, mat: dict, keys: list[str]) -> list[str]:
                    f"{f['base'] * 100:+.2f}% → 자동 판단이 고를 수 있음")
             _event(body, msg)
             out.append(msg)
-    _fill_slots(market, body, keys)
-    save(market, body)
+    for k, c in combos.items():                       # 줄에서도 20거래일 동안 기본을 못 이긴 것은 뺀다
+        if c.get("st") == "wait":
+            f = pool_forward(c, base, keys)
+            c["fwd"] = {x: f[x] for x in ("n", "sum", "base", "trades", "ok")}
+            if f["n"] >= FWD_DROP and f["sum"] <= f["base"]:
+                c["st"] = "fwdfail"
+    over = [k for k, c in combos.items() if c.get("st") == "wait"]
+    if len(over) > POOL_MAX:                           # 너무 길어지면 새 날짜 성적(없으면 과거 우위)이 못한 것부터 뺀다
+        def worth(k: str) -> tuple:
+            f = combos[k].get("fwd") or {}
+            return (0, f["sum"] - f["base"]) if f.get("n", 0) >= FWD_MIN else (1, combos[k].get("gap") or 0.0)
+        for k in sorted(over, key=worth)[:len(over) - POOL_MAX]:
+            combos[k]["st"] = "done"
+    _fill_slots(market, body, keys, base)
     return out
 
 
-def _fill_slots(market: str, body: dict, keys: list[str]) -> None:
-    waits = sorted((k for k, c in body["combos"].items() if c.get("st") == "wait"),
-                   key=lambda k: -(body["combos"][k].get("gap") or 0))
-    while waits and len(body.get("promoted", {})) < MAX_PROMOTED:
-        k = waits.pop(0)
-        _promote(market, body, k, keys)
+def _edge(f: dict) -> float:
+    """새 날짜 하루 평균 우위. 날이 적을수록 0 쪽으로 당긴다 (며칠 운으로 1등이 되지 않게)."""
+    return (f["sum"] - f["base"]) / (f["n"] + 10)
 
 
-def _promote(market: str, body: dict, k: str, keys: list[str]) -> None:
+def _fill_slots(market: str, body: dict, keys: list[str], base: dict) -> None:
+    """빈자리: 새 날짜 줄에서 통과한 것 중 가장 나은 것. 통과한 것이 없으면 아직 판정 전인 것 중 과거 우위 1등
+    (이미 새 날짜에서 진 것은 올리지 않는다). 사실상 같은 조합은 한 자리만."""
+    combos = body["combos"]
+    st = {k: pool_forward(c, base, keys) for k, c in combos.items() if c.get("st") == "wait"}
+    ready = sorted((k for k, f in st.items() if f["ok"]), key=lambda k: -_edge(st[k]))
+    fresh = sorted((k for k, f in st.items() if f["n"] < FWD_MIN), key=lambda k: -(combos[k].get("gap") or 0))
+    for k in ready + fresh:
+        if len(body.get("promoted", {})) >= MAX_PROMOTED:
+            return
+        if _twin_of(body, k, body.get("promoted", {})) is None:
+            _promote(market, body, k, keys, st[k] if st[k]["ok"] else None)
+
+
+def _promote(market: str, body: dict, k: str, keys: list[str], pool: dict | None = None) -> None:
     c = body["combos"][k]
     c["st"] = "promoted"
-    body.setdefault("promoted", {})[k] = {"ov": c["ov"], "label": c.get("label", ""), "since": keys[-1] if keys else "",
-                                          "at": int(time.time()), "gap": c.get("gap")}
-    _event(body, f"'{c.get('label')}' 올림: 기본보다 {c.get('gap', 0) * 100:+.2f}%p, 이웃 조합도 대부분 기본 이상 → "
-                 f"앞으로 {FWD_MIN}거래일 새 날짜에서 확인")
+    info = {"ov": c["ov"], "label": c.get("label", ""), "since": keys[-1] if keys else "", "at": int(time.time()),
+            "gap": c.get("gap")}
+    if pool:
+        info["pool"] = {x: pool[x] for x in ("n", "sum", "base", "trades")}
+    body.setdefault("promoted", {})[k] = info
+    why = (f"기다리는 동안 새 {pool['n']}거래일 {pool['sum'] * 100:+.2f}% > 기본 {pool['base'] * 100:+.2f}%" if pool
+           else f"기본보다 {(c.get('gap') or 0) * 100:+.2f}%p, 이웃 조합도 대부분 기본 이상")
+    _event(body, f"'{c.get('label')}' 올림: {why} → 앞으로 {FWD_MIN}거래일 새 날짜에서 확인")
+
+
+def _carry(market: str, old: dict) -> dict:
+    """계산 방식·체결 보정이 바뀌어 기록을 새로 시작할 때 가져갈 것: 올린 조합(새 방식으로 본 계산이 다시 계산)과,
+    통과해서 기다리던 조합(다시 확인할 목록). '처음 보는 날짜'의 시작은 그대로 둔다 (고를 때 쓴 날은 바뀌지 않으므로)."""
+    new = _empty(market)
+    for k, v in old.get("promoted", {}).items():
+        if isinstance(v.get("ov"), dict):
+            new["promoted"][k] = {x: v[x] for x in ("ov", "label", "since", "at", "gap", "pool") if x in v}
+            new["combos"][k] = {"ov": v["ov"], "label": v.get("label", ""), "src": "carry", "parent": "", "t": int(v.get("at") or 0),
+                                "row": {}, "tr": {}, "st": "promoted", "last": v.get("since", "")}
+    wait = sorted((c for c in old.get("combos", {}).values() if c.get("st") == "wait" and c.get("row")),
+                  key=lambda c: -(c.get("gap") or 0))
+    rows: list[dict] = []
+    for c in wait:
+        if any(c["row"] == r for r in rows):           # 값만 다르고 매매가 똑같던 것은 하나만
+            continue
+        rows.append(c["row"])
+        new["retest"].append({"ov": c["ov"], "last": _since(c)})
+    return new
 
 
 # ---------------------------------------------------------------------------------------------- 보기
@@ -728,8 +882,8 @@ def view(market: str) -> dict:
     combos = b["combos"]
     today = datetime.now().strftime("%Y-%m-%d")
     n_today = sum(1 for c in combos.values() if datetime.fromtimestamp(c.get("t", 0)).strftime("%Y-%m-%d") == today)
-    full = [c for c in combos.values() if c.get("st") not in ("r10", "run", "error")]
-    passed = [c for c in combos.values() if c.get("st") in ("nb", "wait", "promoted", "spike", "fwdfail")]
+    full = [c for c in combos.values() if c.get("st") not in ("r10", "run", "error") and c.get("row")]
+    passed = [c for c in combos.values() if c.get("st") in ("nb", "wait", "promoted", "spike", "fwdfail", "dup")]
     best = []
     for k in top(market, b, n=5):
         c = combos[k]
@@ -741,9 +895,13 @@ def view(market: str) -> dict:
         prom.append({"key": k, "label": v.get("label", ""), "since": v.get("since", ""), "gap": v.get("gap"),
                      "fwd_n": fw.get("n", 0), "fwd_sum": fw.get("sum", 0.0), "fwd_base": fw.get("base", 0.0),
                      "ok": bool(fw.get("ok")), "need": FWD_MIN})
+    line = [c.get("fwd") or {} for c in combos.values() if c.get("st") == "wait"]
+    judged = [f for f in line if f.get("n", 0) >= FWD_MIN]
+    pool = {"n": len(line), "judged": len(judged), "ok": sum(1 for f in judged if f.get("ok")), "need": FWD_MIN,
+            "retest": len(b.get("retest", []))}
     return {"n": len(combos), "today": n_today, "full": len(full), "passed": len(passed),
             "rejected10": sum(1 for c in combos.values() if c.get("st") == "r10"),
-            "errors": sum(1 for c in combos.values() if c.get("st") == "error"), "top": best, "promoted": prom,
+            "errors": sum(1 for c in combos.values() if c.get("st") == "error"), "top": best, "promoted": prom, "pool": pool,
             "sens": sensitivity(market, b), "status": b.get("status", ""), "anchor": b.get("anchor", ""),
             "events": b.get("events", [])[-6:][::-1], "progress": progress(market, b), "lookback": _lookback_view(market)}
 
@@ -815,9 +973,11 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
     pen = tuner.penalty_ticks()
     if body.get("mv") != mver(market) or body.get("pen", 0) != pen:
         keep_ev = body.get("events", [])
+        fresh = _carry(market, body)
         if body.get("combos"):
-            keep_ev.append({"t": int(time.time()), "text": "리플레이 계산 방식·체결 보정이 바뀌어 탐색 기록을 새로 시작"})
-        body = _empty(market)
+            keep_ev.append({"t": int(time.time()), "text": "리플레이 계산 방식·체결 보정이 바뀌어 탐색 기록을 새로 시작"
+                                                           f" (올린 조합 {len(fresh['promoted'])}개는 이어서, 통과했던 {len(fresh['retest'])}개는 다시 확인)"})
+        body = fresh
         body["events"] = keep_ev[-40:]
         body["mv"], body["pen"] = mver(market), pen
     mat = tuner.load()
@@ -827,7 +987,7 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
         body["status"] = "자동 판단 성적이 20거래일 쌓이면 시작합니다"
         save(market, body)
         return body["status"]
-    if done_today(market, body) >= DAY_MAX:
+    if done_today(market, body) >= DAY_MAX and not pool_todo(body, keys):
         body["status"] = f"오늘 몫 {DAY_MAX}개를 다 시험했습니다 (내일 장 마감 뒤 이어서)"
         save(market, body)
         return body["status"]
@@ -883,6 +1043,9 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
         if len(keys) < MIN_DAYS:
             body["status"] = "시세 묶음에 날짜가 모자라 다음에 다시 합니다"
             return body["status"]
+        n_pool = await _pool_update(tuner, market, body, base, keys, ds, dsd, pen, replay, stop_now, stopper)
+        if n_pool:
+            _rotate_and_inject(tuner, market, body, mat, keys)
         while n < RUN_MAX and done_today(market, body) < DAY_MAX:
             if stop_now():
                 break
@@ -895,7 +1058,7 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
             lab = describe(market, ov)
             tuner.status = f"조합 탐색 {n + 1}/{RUN_MAX} · {lab}"
             body["status"] = tuner.status
-            full = src == "nb"
+            full = src in ("nb", "retest")
             ov2 = {**ov, "risk.fill_penalty_ticks": pen} if pen else dict(ov)
             stages = [keys] if full else [keys[-STAGE1:], keys[:-STAGE1]]
             row, tr = {}, {}
@@ -919,6 +1082,8 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
                                      "row": {}, "tr": {}, "st": "error", "err": repr(e)[:200]}
                 if full and parent:
                     body["queue"] = [q for q in body["queue"] if canon(market, q["ov"])[0] != k]
+                if src == "retest":
+                    body["retest"] = body["retest"][1:]
                 save(market, body)
                 n += 1
                 continue
@@ -930,7 +1095,9 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
                  "t": int(time.time()), "row": row, "tr": tr, "st": st}
             if src == "nb":
                 c["nb_of"] = parent
-            if st == "full":
+            if src == "retest":
+                _judge_retest(body, c, base, keys)
+            elif st == "full":
                 ins = insample(row, base, keys)
                 c.update({"sum": ins["sum"], "gap": ins["sum"] - ins["base"], "conf": ins["conf"], "sc": ins["sc"],
                           "h1": ins["h1"] - ins["b1"], "h2": ins["h2"] - ins["b2"], "r10": ins["r"] - ins["br"]})
@@ -951,12 +1118,13 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
             if set(body.get("promoted", {})) - before:
                 inject(tuner)                       # 본 성적표에 바로 넣어 내일부터는 새 날짜만 계산
             n += 1
-        if not n:
+        if not n and not n_pool:
             if why["t"]:
                 body["status"] = why["t"]
                 return why["t"]
             return ""
-        body["status"] = f"조합 탐색: 이번에 {n}개 시험 (오늘 {done_today(market, body)}개 · 모두 {len(body['combos'])}개)"
+        body["status"] = (f"조합 탐색: 이번에 {n}개 시험 (오늘 {done_today(market, body)}개 · 모두 {len(body['combos'])}개)"
+                          + _pool_text(body, n_pool))
         return body["status"]
     finally:
         if ds_ready is None:                       # 이 탐색이 직접 만든 묶음이면 여기서 내려놓는다 (빌린 묶음은 빌려준 쪽이)
@@ -967,6 +1135,63 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
             _HOLDER.update(key="", what="", since=0.0)
             lock.release()
         save(market, body)
+
+
+async def _pool_update(tuner, market, body, base, keys, ds, dsd, pen, replay, stop_now, stopper) -> int:
+    """새 날짜 줄: 기다리는 조합마다 아직 안 본 새 거래일만 계산한다. 계산한 조합 수를 돌려준다."""
+    todo = pool_todo(body, keys)
+    n = 0
+    for i, (k, days) in enumerate(todo):
+        if stop_now():
+            break
+        c = body["combos"][k]
+        tuner.status = f"조합 탐색 · 새 날짜 검증 {i + 1}/{len(todo)} · {c.get('label', '')}"
+        ov = {**c["ov"], "risk.fill_penalty_ticks": pen} if pen else dict(c["ov"])
+        try:
+            per = await asyncio.to_thread(replay, market, ov, ds, [dsd[d] for d in days], busy=stopper)
+        except Stop:
+            break
+        except Exception as e:  # noqa: BLE001 — 이 조합만 빼고 다음으로
+            log.warning("조합 탐색 새 날짜 검증 오류 (%s): %s", c.get("label"), e, exc_info=True)
+            c["st"], c["err"] = "error", repr(e)[:200]
+            continue
+        frow, ftr = c.setdefault("frow", {}), c.setdefault("ftr", {})
+        for d, v in per.items():
+            frow[d] = v["ret"] if isinstance(v, dict) else v
+            ftr[d] = (v.get("trades") or 0) if isinstance(v, dict) else 0
+        n += 1
+        save(market, body)
+    return n
+
+
+def _rotate_and_inject(tuner, market: str, body: dict, mat: dict, keys: list[str]) -> None:
+    before = set(body.get("promoted", {}))
+    _rotate(market, body, mat, keys)
+    save(market, body)
+    if set(body.get("promoted", {})) - before:
+        inject(tuner)
+
+
+def _pool_text(body: dict, n_pool: int = 0) -> str:
+    fs = [c.get("fwd") or {} for c in body["combos"].values() if c.get("st") == "wait"]
+    if not fs:
+        return ""
+    judged = [f for f in fs if f.get("n", 0) >= FWD_MIN]
+    return (f" · 새 날짜 줄 {len(fs)}개" + (f" (이번에 {n_pool}개 계산)" if n_pool else "")
+            + (f", {FWD_MIN}일 넘게 본 {len(judged)}개 중 {sum(1 for f in judged if f.get('ok'))}개가 기본보다 나음" if judged else ""))
+
+
+def _judge_retest(body: dict, c: dict, base: dict, keys: list[str]) -> None:
+    """예전 계산 방식에서 통과했던 조합을 새 방식으로 다시: 고를 때 쓴 날까지만으로 교체 조건을 다시 보고, 그 뒤 날은 '새 날짜'로 둔다.
+    (그 뒤 날까지 넣고 통과시키면 처음 보는 날짜가 없어진다.) 이웃 확인은 건너뛴다: 새 날짜 성적이 대신 거른다."""
+    last = (body["retest"].pop(0) if body.get("retest") else {}).get("last", "")
+    old = [d for d in keys if d <= last] if last else list(keys)
+    ins = insample(c["row"], base, old)
+    c.update({"last": last or (keys[-1] if keys else ""), "sum": ins["sum"], "gap": ins["sum"] - ins["base"],
+              "conf": ins["conf"], "sc": ins["sc"]})
+    c["frow"] = {d: c["row"].pop(d) for d in keys if d > c["last"] and d in c["row"]}
+    c["ftr"] = {d: c["tr"].pop(d, 0) for d in c["frow"]}
+    c["st"] = "wait" if ins["ok"] else "done"
 
 
 def _check_parents(market: str, body: dict, keys: list[str], base: dict) -> None:
@@ -989,11 +1214,16 @@ def _check_parents(market: str, body: dict, keys: list[str], base: dict) -> None
         med = statistics.median(sums) if sums else -1.0
         c["nb_share"], c["nb_med"] = share, med - b
         if share >= NB_SHARE and med >= b:
-            if len(body.get("promoted", {})) < MAX_PROMOTED:
+            c["last"] = keys[-1] if keys else ""
+            row = c.get("row", {})
+            same = next((o for o, x in combos.items() if o != k and x.get("st") in ("wait", "promoted") and x.get("row") == row), None)
+            if same is not None:                       # 값만 다르고 매매가 똑같은 조합: 줄에 두 번 세우지 않는다
+                c["st"], c["dup_of"] = "dup", same
+            elif len(body.get("promoted", {})) < MAX_PROMOTED and _twin_of(body, k, body.get("promoted", {})) is None:
                 _promote(market, body, k, keys)
             else:
                 c["st"] = "wait"
-                _event(body, f"'{c.get('label')}' 통과했지만 올릴 자리가 없어 대기 (최대 {MAX_PROMOTED}개)")
+                _event(body, f"'{c.get('label')}' 통과 → 새 날짜 줄에서 매일 검증 (올린 조합은 최대 {MAX_PROMOTED}개)")
         else:
             c["st"] = "spike"
             _event(body, f"'{c.get('label')}' 이웃 조합 중 기본 이상 {share:.0%} · 한 점만 좋은 값이라 올리지 않음")
