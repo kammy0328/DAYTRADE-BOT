@@ -81,6 +81,10 @@ class SymbolSeries:
         self.ext_vol = c0 + (float(day_vol) - r0)
         self.ext_cum_at = self.cum_vol
 
+    def mark_gap(self, now: datetime) -> None:
+        """실시간 체결을 잠깐 못 받았다 (감시에서 빠졌다 돌아옴, 연결이 끊김). 이번 1분봉이 끝나면 토스 분봉으로 다시 맞춘다."""
+        self.part_start = floor_time(now, 1)
+
     @property
     def vwap(self) -> float:
         return self.cum_amt / self.cum_vol if self.cum_vol > 0 else self.last_price

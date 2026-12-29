@@ -152,8 +152,21 @@ async def test_engine_log_says_why_it_reconnected():
 
     seen = []
 
+    marked = []
+
     class Fake:
         md = Md()
+
+        class candles:                                      # noqa: N801
+            class _S:
+                def mark_gap(self, now):
+                    marked.append(now)
+            series = {"XRX": _S()}
+
+        class clock:                                        # noqa: N801
+            @staticmethod
+            def now():
+                return "지금"
 
         class om:                                          # noqa: N801
             @staticmethod
@@ -169,4 +182,5 @@ async def test_engine_log_says_why_it_reconnected():
             seen.append((level, msg, tag))
     await E.Engine._on_ws_reconnected(Fake())
     assert seen[0] == ("warn", "WebSocket 재연결 — 구독 재등록 및 주문 상태 재동기화 (까닭: 체결·응답이 9초 동안 없음 (기준 8초))", "ws")
+    assert marked == ["지금"]                                   # 끊긴 동안 빠진 체결은 봉이 끝날 때 토스 분봉으로 채운다
     assert seen[1] == "rec"

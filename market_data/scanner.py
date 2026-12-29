@@ -380,6 +380,7 @@ class Scanner:
             ser = self.candles.series.get(symbol)
             dropped = self._dropped_at.pop(symbol, None)
             if ser is not None and ser.seeded and dropped and now - dropped < timedelta(minutes=2):
+                ser.mark_gap(now)               # 빠져 있던 동안의 체결은 못 받았다 → 이번 봉이 끝날 때 토스 분봉으로 채운다
                 return                      # 잠깐 빠졌다 돌아온 종목: 기존 봉 그대로 사용
             if ser is not None:
                 self.candles.drop(symbol)   # 공백이 생겼으면 오늘 봉을 다시 시드

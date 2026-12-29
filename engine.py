@@ -2041,6 +2041,8 @@ class Engine:
     async def _on_ws_reconnected(self) -> None:
         why = getattr(self.md, "last_drop", "")
         self.log("warn", "WebSocket 재연결 — 구독 재등록 및 주문 상태 재동기화" + (f" (까닭: {why})" if why else ""), "ws")
+        for ser in list(self.candles.series.values()):       # 끊긴 동안의 체결은 못 받았다 → 이번 봉이 끝날 때 토스 분봉으로 채운다
+            ser.mark_gap(self.clock.now())
         for o in self.om.active_orders():
             await self.om._refresh(o)
         await self.rec.run()

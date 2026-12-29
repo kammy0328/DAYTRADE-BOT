@@ -158,6 +158,20 @@ async def test_engine_waits_for_full_volume_before_judging(market, partial, monk
         assert seen == [5000.0, 150.0] and asked == [_at(9, 10)]
 
 
+def test_gap_is_refilled_from_the_last_full_bar():
+    b = _us_series()                                               # 09:09 봉까지 전체 거래량
+    s = b.get("X")
+    b.on_tick(Tick("X", 110.0, 990.0, _at(9, 10, 30)))
+    b.on_timer(_at(9, 11, 2))
+    s.mark_gap(_at(9, 13, 20))                                      # 09:11~09:13 에 체결을 못 받음 (09:11 · 09:12 봉은 아예 없음)
+    b.on_tick(Tick("X", 110.0, 100.0, _at(9, 13, 40)))
+    b.on_timer(_at(9, 14, 2))
+    assert s.part_start == s.bars1[-1].start == _at(9, 13) and len(s.bars1) == 12
+    rows = [{"t": _at(9, i), "o": 110.0, "h": 110.0, "l": 110.0, "c": 110.0, "v": 1000.0} for i in range(8, 14)]
+    assert b.fill_bars("X", rows, _at(9, 13))
+    assert [x.start.minute for x in s.bars1] == list(range(14)) and s.cum_vol == 14_000
+
+
 async def test_engine_judges_with_live_bar_when_full_volume_does_not_come():
     import engine as E
     b = _us_series()

@@ -279,8 +279,6 @@ def challenger(market: str) -> dict | None:
         act = DEFAULT
     cands = candidates(market)
     days = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
-    if len(days) < 5:
-        return None
     cache = DATA_DIR / f"challenger_{market.lower()}.json"
 
     def cached():
@@ -293,6 +291,8 @@ def challenger(market: str) -> dict | None:
                 or "scanner.replay_top" in cands[nm]):
             return None
         return c
+    if len(days) < 5:                                                  # 막 다시 계산하기 시작함: 지난번에 고른 후보를 이어서
+        return cached()
     full = lambda row: all(d in row for d in days)                     # noqa: E731
     # 다시 계산하는 중(표가 일부만 찬 상태)에는 반쪽 성적으로 고르지 않고 지난번 결과를 쓴다
     # (12-09: 다시 계산 도중 지금 전략 줄이 비어 '지금 전략 +0.00%' 와 비교하던 문제)
@@ -427,6 +427,15 @@ def eta_text(sec: float | None) -> str:
     return f"약 {m // 60}시간 {m % 60:02d}분" if m >= 60 else f"약 {m}분"
 
 
+def _weekdays(since: str) -> int:
+    """since 부터 오늘까지 평일 수 (거래일 수의 위쪽 어림)."""
+    d, n = date.fromisoformat(since), 0
+    while d <= date.today():
+        n += d.weekday() < 5
+        d += timedelta(days=1)
+    return n
+
+
 class AutoTuner:
     def __init__(self, settings, client=None, dataset_builder=None):
         self.s = settings
@@ -452,8 +461,11 @@ class AutoTuner:
     def load(self) -> dict[str, dict[str, float]]:
         return self._read().get("matrix", {})
 
-    def save(self, mat: dict, detail: dict | None = None, penalty: int | None = None, computing: bool = False) -> None:
+    def save(self, mat: dict, detail: dict | None = None, penalty: int | None = None, computing: bool = False,
+             keep_from: str | None = None) -> None:
+        """keep_from: 계산 방식이 바뀌어 처음부터 다시 계산할 때, 예전 표가 시작한 날 (그날부터 채운다). None = 적힌 것을 그대로."""
         body = self._read()
+        keep_from = body.get("from", "") if keep_from is None else keep_from
         detail = detail if detail is not None else body.get("detail", {})
         keys = sorted({d for row in mat.values() for d in row})[-KEEP_DAYS:]
         keep = set(keys)
@@ -461,10 +473,11 @@ class AutoTuner:
         detail = {k: {d: v for d, v in row.items() if d in keep} for k, row in detail.items()}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # settled: 장이 끝난 날만 계산하는 버전이 쓴 표 (예전 표는 마지막 날을 한 번 다시 계산)
-        self.path.write_text(json.dumps({"market": self.market, "v": mver(self.market), "penalty": penalty if penalty is not None
-                                         else body.get("penalty", 0), "settled": True, "computing": computing,
-                                         "matrix": mat, "detail": detail},
-                                        ensure_ascii=False), encoding="utf-8")
+        out = {"market": self.market, "v": mver(self.market), "penalty": penalty if penalty is not None else body.get("penalty", 0),
+               "settled": True, "computing": computing, "from": keep_from, "matrix": mat, "detail": detail}
+        tmp = self.path.with_suffix(".tmp")                 # 쓰는 도중 꺼져도 며칠 치 계산이 든 표가 깨지지 않게
+        tmp.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.path)
 
     def session_done(self) -> bool:
         """오늘(시장 현지) 장이 끝났나: 마감 10분 뒤부터. 끝나기 전에는 오늘을 계산하지 않는다.
@@ -597,8 +610,14 @@ class AutoTuner:
             body = self._read()
             pen = self.penalty_ticks()
             mat, detail = body.get("matrix", {}), body.get("detail", {})
+            keep_from = body.get("from") or ""
             if body and (body.get("penalty", 0) != pen or body.get("v") != mver(self.market)):
-                mat, detail = {}, {}     # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산
+                # 체결 보정값이 바뀌었거나 예전 계산 방식이면 새로 계산. 12-29: 예전에는 최근 30일부터 다시 쌓아 비교 기간이
+                # 57일 → 32일로 줄었다 → 예전 표가 시작한 날부터 채운다 (꺼졌다 켜져도 이어지게 표에 적어 둔다)
+                old = sorted({d for row in mat.values() for d in row})[-LOOKBACK:]
+                keep_from = min([d for d in (old[:1] + [keep_from]) if d], default="")
+                mat, detail = {}, {}
+                self.save(mat, detail, pen, computing=True, keep_from=keep_from)
             done = self.session_done()
             drop = set() if done else {datetime.now(self.s.profile.tz).date().isoformat()}
             if mat and not body.get("settled"):
@@ -631,6 +650,10 @@ class AutoTuner:
             # → 오늘 탐색 몫이 남았으면 본 계산이 전체 기간 묶음을 받고, 끝난 뒤 그 묶음으로 탐색까지 이어서 한다
             want_x = self._explore_wanted(len(have), done)
             n = FIRST_DAYS + 2 if len(have) < MIN_DAYS else (len(window) + 2 if missing or want_x else 3)
+            if len(have) >= LOOKBACK:
+                keep_from = ""                                  # 60거래일이 다 찼다: 예전처럼 앞으로만 늘린다
+            if keep_from and (missing or len(have) < MIN_DAYS):
+                n = max(n, min(LOOKBACK, _weekdays(keep_from)) + 2)
             while self.busy is not None and self.busy():       # 시세 받기도 토스 API 를 많이 써서 장중엔 기다린다
                 self.status = "다른 시장이 장중이라 전략 계산을 잠시 멈췄습니다 (장이 끝나면 이어서)"
                 await asyncio.sleep(30)
@@ -651,7 +674,9 @@ class AutoTuner:
             if len(have) >= MIN_DAYS and window:
                 # 12-09: 시세 묶음은 여유로 2일 더 받는데, 그 오래된 날까지 계산하면 비교 기간이 재시작마다 뒤로 2일씩 늘어
                 # 다 끝난 후보도 다시 '미완료'가 됐다 (오늘 업데이트 5번에 38일 → 43일). 기간은 앞으로만(새 날짜) 늘린다
-                days = [d for d in days if d.isoformat() >= window[0]]
+                days = [d for d in days if d.isoformat() >= min(window[0], keep_from or window[0])]
+            elif keep_from:
+                days = [d for d in days if d.isoformat() >= keep_from]
             plan = {nm: [d for d in days if d.isoformat() not in mat.get(nm, {})] for nm in cands}
             left = sum(len(v) for v in plan.values())        # 남은 리플레이 날짜 수 (남은 시간 계산용)
             self.progress = {"done": 0, "total": sum(1 for v in plan.values() if v), "left_days": left, "eta_s": None,

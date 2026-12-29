@@ -246,3 +246,55 @@ def test_verdict_and_stage_gate():
 def test_old_model_comparisons_are_ignored(data_dir):
     sc.path_for("KR").write_text(json.dumps({"v": sc.FILL_MODEL - 1, "rows": [{"day": "2026-12-24", "who": "paper", "act": 1, "rep": 0}]}))
     assert sc.load("KR") == []
+
+
+# ------------------------------------------------------------------------------------------- 계산 방식이 바뀌었을 때
+async def test_recompute_keeps_the_whole_period_even_when_interrupted(data_dir, monkeypatch):
+    """12-29: 계산 방식이 바뀌면 최근 30일부터 다시 쌓아 비교 기간이 57일 → 32일로 줄던 문제."""
+    keys = _keys(70, start=date.today() - timedelta(days=97))
+    keys = [k for k in keys if k <= date.today().isoformat()]
+    old = keys[-45:]
+    (data_dir / "wf_matrix_kr.json").write_text(json.dumps({"market": "KR", "v": "옛것", "penalty": 0, "settled": True, "matrix": {
+        "mom_base": {d: 0.0 for d in old}}, "detail": {}}), encoding="utf-8")
+    asked, n_calls, stop_at = [], [0], [2]
+
+    class Quit(Exception):
+        pass
+
+    def rep(market, ov, ds, days, **kw):
+        n_calls[0] += 1
+        if n_calls[0] == stop_at[0]:
+            raise Quit                                                      # 첫 8일만 계산하고 꺼짐
+        return {d.isoformat(): {"ret": 0.001, "trades": 1, "slip": None} for d in days}
+
+    class DS:
+        def __init__(self, ks):
+            self.ks = ks
+
+        def days(self):
+            return [date.fromisoformat(k) for k in self.ks]
+
+    async def build(n, **kw):
+        asked.append(n)
+        return DS(keys[-n:])
+    monkeypatch.setattr(at, "_replay_blocking", rep)
+    monkeypatch.setattr(at, "candidates", lambda m, lane="": {"mom_base": {}, "mom_wide": {"scanner.change_max": 0.2}})
+
+    def tuner():
+        t = at.AutoTuner(cs.Settings())
+        t._dataset = build
+        monkeypatch.setattr(t, "session_done", lambda: True)
+        monkeypatch.setattr(t, "_explore_wanted", lambda *a: False)
+        return t
+    with pytest.raises(Quit):
+        await tuner().run()
+    body = json.loads((data_dir / "wf_matrix_kr.json").read_text(encoding="utf-8"))
+    assert body["from"] == old[0] and sorted(body["matrix"]["mom_base"]) == old[:8] and body["computing"]
+    stop_at[0] = -1
+    await tuner().run()                                                      # 다시 켜면 이어서
+    body = json.loads((data_dir / "wf_matrix_kr.json").read_text(encoding="utf-8"))
+    assert all(sorted(body["matrix"][k]) == old for k in ("mom_base", "mom_wide"))
+    asked.clear()
+    await tuner().run()
+    assert asked == [3]                                                      # 다 찬 뒤에는 예전처럼 새 날짜만
+    assert not list(data_dir.glob("*.tmp"))
