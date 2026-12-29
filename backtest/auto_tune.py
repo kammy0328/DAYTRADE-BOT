@@ -1196,10 +1196,22 @@ def _worker_for(ds):
         return None
 
 
-def _replay_in_worker(w, market: str, ov: dict, days: list[date], busy, on_wait, lane: str) -> dict:
-    """작업 프로세스에 하루씩 시킨다. 하루 끝날 때마다 busy 를 확인하는 자리는 예전과 같다."""
+def _replay_in_worker(w, market: str, ov: dict, days: list[date], busy, on_wait, lane: str, ds=None) -> dict:
+    """작업 프로세스에 하루씩 시킨다. 하루 끝날 때마다 busy 를 확인하는 자리는 예전과 같다.
+    12-30: busy 로 몇 시간 기다리는 사이(국내 표 계산 중 미국 개장) 작업 프로세스는 일이 없어 15분 뒤 스스로 끝난다.
+    예전엔 다음 날 계산이 '작업 프로세스가 꺼져 있음' 으로 실패해 경고·Traceback 을 남기고 묶음 전체를 본 프로세스에서
+    다시 계산했다 → 꺼져 있으면 새로 띄워 이어서 계산한다 (못 띄우면 예전처럼 실패로 올려 본 프로세스에서 계산)."""
+    from backtest.replay_worker import WorkerError
     out: dict = {}
     for d in days:
+        if ds is not None and not w.alive():
+            if ds.__dict__.get("_worker") is w:
+                ds.__dict__.pop("_worker", None)
+            w.close()
+            nw = _worker_for(ds)
+            if nw is None:
+                raise WorkerError("작업 프로세스가 꺼져 있음 (다시 띄우지 못함)")
+            w = nw
         r = w.day(market, ov, lane, d)
         out[r["day"]] = {"ret": r["ret"], "trades": r.get("trades"), "slip": r.get("slip")}
         _hold(busy, on_wait)
@@ -1216,8 +1228,9 @@ def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_
     if w is not None:
         from backtest.replay_worker import WorkerError
         try:
-            return _replay_in_worker(w, market, ov, days, busy, on_wait, lane)
+            return _replay_in_worker(w, market, ov, days, busy, on_wait, lane, ds=ds)
         except WorkerError as e:
+            w = ds.__dict__.get("_worker") or w            # 도중에 새로 띄운 작업 프로세스일 수 있다
             # 작업 프로세스가 죽었거나 그 안에서 계산이 실패함 → 여기서 다시 계산한다 (계산 자체의 오류면 같은 오류가 여기서 그대로 난다)
             from core.repeat_log import first_warn
             first_warn(log, "리플레이 작업 프로세스 실패 → 같은 프로세스에서 다시 계산 (%s)", e, key="replay-worker-run", every_s=3600)
