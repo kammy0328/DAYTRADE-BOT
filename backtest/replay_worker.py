@@ -30,6 +30,11 @@ START_TIMEOUT_S = 90.0       # 띄워서 붙을 때까지 (설치본은 실행 �
 DAY_TIMEOUT_S = 900.0        # 하루 계산 (보통 몇 초. PC 가 바쁠 때를 넉넉히 본다)
 
 
+class ReplayStopped(Exception):
+    """12-31: 계산 도중 시세 묶음을 내려놓음 (업데이트·종료로 작업이 취소됨) → 이 리플레이는 멈춘다. 결과를 받을 쪽이 이미 없다.
+    작업 프로세스 실패(WorkerError)가 아니라서 본 프로세스에서 다시 계산하지 않는다."""
+
+
 class WorkerError(RuntimeError):
     """작업 프로세스를 못 띄웠거나, 응답이 없거나, 그 안에서 계산이 실패함."""
 

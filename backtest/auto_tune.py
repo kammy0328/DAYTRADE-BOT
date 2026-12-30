@@ -1130,10 +1130,20 @@ def _decide_lane(self, mat: dict[str, dict[str, float]]) -> dict:
 AutoTuner.decide_lane = _decide_lane
 
 
+from backtest.replay_worker import ReplayStopped  # noqa: E402 — 계산 도중 시세 묶음을 내려놓음 → 리플레이를 멈춤
+
+
+def _released(ds) -> bool:
+    return ds is not None and bool(ds.__dict__.get("_released"))
+
+
 def release_dataset(ds) -> None:
-    """시세 묶음을 다 쓴 뒤: 캐시 DB 연결·올려 둔 분봉 조각(과 리플레이 작업 프로세스)을 내려놓는다. 없거나 이미 닫았으면 아무 일도 안 함."""
+    """시세 묶음을 다 쓴 뒤: 캐시 DB 연결·올려 둔 분봉 조각(과 리플레이 작업 프로세스)을 내려놓는다. 없거나 이미 닫았으면 아무 일도 안 함.
+    12-31: '내려놓음' 표시를 남긴다. 업데이트로 끌 때 취소된 작업의 finally 가 이걸 부르는 동안에도 to_thread 리플레이 스레드는
+    계속 돌아, 꺼진 작업 프로세스 대신 닫힌 묶음으로 본 프로세스에서 다시 계산했다 (12-30 07:21·17:52 경고와 Traceback)."""
     if ds is None:
         return
+    ds.__dict__["_released"] = True
     from core.repeat_log import first_warn
     try:
         w = ds.__dict__.pop("_worker", None)
@@ -1238,6 +1248,8 @@ def _replay_in_worker(w, market: str, ov: dict, days: list[date], busy, on_wait,
     from backtest.replay_worker import WorkerError
     out: dict = {}
     for d in days:
+        if _released(ds):
+            raise ReplayStopped("시세 묶음을 내려놓음")
         if ds is not None and not w.alive():
             if ds.__dict__.get("_worker") is w:
                 ds.__dict__.pop("_worker", None)
@@ -1258,12 +1270,16 @@ def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_
     못 쓰면 예전처럼 이 스레드의 별도 이벤트 루프에서 돌린다 (결과는 같다)."""
     import threading
     from backtest.market_replay import run_replay
+    if ds is not None:
+        ds.__dict__.pop("_released", None)                # 새로 시작한 계산 (내려놓은 뒤 같은 묶음을 다시 쓰는 경우)
     w = _worker_for(ds)
     if w is not None:
         from backtest.replay_worker import WorkerError
         try:
             return _replay_in_worker(w, market, ov, days, busy, on_wait, lane, ds=ds)
         except WorkerError as e:
+            if _released(ds):                              # 종료 중 내려놓아 작업 프로세스가 꺼진 것: 실패가 아니다. 다시 계산하지 않는다
+                raise ReplayStopped("시세 묶음을 내려놓음") from e
             w = ds.__dict__.get("_worker") or w            # 도중에 새로 띄운 작업 프로세스일 수 있다
             # 작업 프로세스가 죽었거나 그 안에서 계산이 실패함 → 여기서 다시 계산한다 (계산 자체의 오류면 같은 오류가 여기서 그대로 난다)
             from core.repeat_log import first_warn

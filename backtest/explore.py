@@ -32,6 +32,7 @@ import time
 from datetime import datetime
 
 import config.settings as _cs
+from backtest.replay_worker import ReplayStopped
 
 log = logging.getLogger("explore")
 
@@ -1076,7 +1077,7 @@ async def session(tuner, should_stop, replay=None, ds_ready=None) -> str:
                     if i == 0 and not full and _sum(row, part) < _sum(base, part) - 1e-12:
                         st = "r10"
                         break
-            except Stop:
+            except (Stop, ReplayStopped):             # 종료로 시세 묶음을 내려놓음: 오류로 적지 않고 멈춤
                 break
             except Exception as e:  # noqa: BLE001 — 이 조합만 '오류'로 적고 다음 조합으로 (같은 조합에서 매번 멈추지 않게)
                 log.warning("조합 탐색 %s 리플레이 오류 (%s)", lab, e, exc_info=True)
@@ -1151,7 +1152,7 @@ async def _pool_update(tuner, market, body, base, keys, ds, dsd, pen, replay, st
         ov = {**c["ov"], "risk.fill_penalty_ticks": pen} if pen else dict(c["ov"])
         try:
             per = await asyncio.to_thread(replay, market, ov, ds, [dsd[d] for d in days], busy=stopper)
-        except Stop:
+        except (Stop, ReplayStopped):
             break
         except Exception as e:  # noqa: BLE001 — 이 조합만 빼고 다음으로
             log.warning("조합 탐색 새 날짜 검증 오류 (%s): %s", c.get("label"), e, exc_info=True)
