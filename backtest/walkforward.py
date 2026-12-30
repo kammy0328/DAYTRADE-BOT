@@ -161,6 +161,7 @@ def candidates(market: str, lane: str = "") -> dict[str, dict]:
             # 12-10 '급등주 미리 찾아 들어가기': 시초 갭으로 시작한 종목 · 전일 급등주 다음 날 (리플레이로 겨룸, 이길 때만 바뀜)
             # 시초 구간 돌파(ORB)는 12-07 전 종목 대상으로 국내 -6.4%·미국 -5.0% 였다 → 갭 종목만 + 단계 청산으로 다시 본다
             **_surge(market),
+            **_gapcap(market),
             **_flow(market),
             # 12-09 질문 '보유 개수 제한·손실/이익 한도가 맞나' → 같은 38일로 겨뤄 본다 (이길 때만 자동으로 바뀜)
             "pos1": {"risk.max_positions": 1, "risk.max_weight": 0.8},          # 한 번에 1종목, 비중 크게
@@ -207,6 +208,19 @@ def _surge(market: str) -> dict:
         "prev10_lead": {**lead, "strategy.prev_day_min_change": 0.10},                     # 지금 1등을 전일 +10% 종목에서만
         "prev10_pb": {"strategy.name": "pullback", "strategy.prev_day_min_change": 0.10},  # 전일 급등주 다음 날 눌림 재돌파
     }
+
+
+def _gapcap(market: str) -> dict:
+    """시초 갭이 큰 종목을 빼는 후보 (12-30). 국내 일봉 10년(거래대금 상위 300종목): 시가에 사서 종가에 팔면 갭 +2~3% 는 -0.34%,
+    +3~5% 는 -0.57%, +5~10% 는 -1.09% 로 갭이 클수록 더 떨어졌고 거의 모든 해가 그랬다. 그런데 후보에는 '갭이 큰 종목만'만 있었다.
+    미국은 갭과 장중 수익이 거의 상관없어 넣지 않는다 (research/stocks/README.md)."""
+    if market != "KR":
+        return {}
+    pm = {**_B2S, "strategy.trading_windows": [["13:00", "15:00"]]}
+    return {"gapcap2": {"strategy.max_gap_pct": 0.02},                   # 기본 전략 · 갭 +2% 이하만
+            "gapcap2_b2s": {**_B2S, "strategy.max_gap_pct": 0.02},
+            "gapcap2_pm": {**pm, "strategy.max_gap_pct": 0.02},          # 지금 1등(오후만)에 얹은 것
+            "gapcap0_pm": {**pm, "strategy.max_gap_pct": 0.0}}           # 보합·하락 출발만
 
 
 def make_settings(market: str, overrides: dict, base: Settings | None = None, lane: str = "") -> Settings:

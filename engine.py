@@ -1883,9 +1883,9 @@ class Engine:
             why = self._inst_gate(ser.symbol)
             if why:
                 return why
-        if not (st.min_gap_pct > 0 or st.prev_day_min_change > 0):
+        if not (st.min_gap_pct > 0 or st.prev_day_min_change > 0 or st.max_gap_pct < 1.0):
             return ""
-        return ser.day_gate(self.clock.now(), self.s.profile.open_hm, st.min_gap_pct, st.prev_day_min_change)
+        return ser.day_gate(self.clock.now(), self.s.profile.open_hm, st.min_gap_pct, st.prev_day_min_change, st.max_gap_pct)
 
     # ------------------------------------------------------------------ 기관 5일 순매수 (12-14 사용자 기준)
     def inst5(self, sym: str) -> float | None:

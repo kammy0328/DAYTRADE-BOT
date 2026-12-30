@@ -240,6 +240,8 @@ def space(market: str) -> list[dict]:
         _num("amt", "거래대금 하한", "scanner.min_trading_amount",
              [amt * 0.4, amt, amt * 2, amt * 4] if kr else [amt * 0.5, amt, amt * 2, amt * 4],
              money, default=amt),
+        *([_num("gcap", "시초 갭 상한", "strategy.max_gap_pct", [0.0, 0.01, 0.02, 0.04, 1.0],
+                lambda v: "갭 제한 없음" if v >= 1 else "보합·하락 출발만" if v <= 0 else f"갭 +{_pct(v)} 이하", MOM + PB, default=1.0)] if kr else []),
         # 돌파형 진입 세부
         _num("lb", "몇 봉 고점", "strategy.breakout_lookback", [3, 5, 8, 10, 15], lambda v: f"{v}봉 고점",
              MOM, default=d.strategy.breakout_lookback),

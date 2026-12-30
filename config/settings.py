@@ -204,6 +204,7 @@ class StrategySettings:
     min_atr_cost_mult: float = 0.0    # 1분봉 ATR/가격 ≥ 왕복비용 × k 인 종목만 (0이면 미사용)
     # 12-10 급등주 미리 잡기 후보 (리플레이로 겨룸, 0 = 미사용)
     min_gap_pct: float = 0.0          # 오늘 시가가 전일 종가보다 이만큼 이상 높게 시작한 종목만 (시초 갭)
+    max_gap_pct: float = 1.0          # 오늘 시가가 전일 종가보다 이만큼 넘게 높게 시작한 종목은 뺀다 (12-30 후보, 1.0 = 미사용)
     prev_day_min_change: float = 0.0  # 전일 등락률이 이만큼 이상인 종목만 (전일 급등주 다음 날)
     inst_buy5: bool = False           # 최근 5거래일(오늘 제외) 기관 순매수 합이 + 인 종목만 (국내). 12-14 사용자 기준 2번
 

@@ -117,20 +117,22 @@ class SymbolSeries:
             return c.open
         return None
 
-    def day_gate(self, now: datetime, open_hm: str, min_gap: float, prev_min: float) -> str:
-        """급등주 필터: 통과하면 '', 아니면 이유. 기준 값이 없으면(전일 종가 모름) 사지 않는다."""
+    def day_gate(self, now: datetime, open_hm: str, min_gap: float, prev_min: float, max_gap: float = 1.0) -> str:
+        """시초 갭·전일 급등 조건: 통과하면 '', 아니면 이유. 기준 값이 없으면(전일 종가 모름) 사지 않는다."""
         if prev_min > 0:
             if self.prev_change is None:
                 return "전일 등락률 모름"
             if self.prev_change < prev_min:
                 return f"전일 {self.prev_change * 100:+.1f}% < {prev_min * 100:.0f}%"
-        if min_gap > 0:
+        if min_gap > 0 or max_gap < 1.0:
             op = self.today_open(now, open_hm)
             if not self.prev_close or op is None:
                 return "시초 갭 모름"
             g = op / self.prev_close - 1
-            if g < min_gap:
+            if min_gap > 0 and g < min_gap:
                 return f"시초 갭 {g * 100:+.1f}% < {min_gap * 100:.0f}%"
+            if g > max_gap + 1e-9:                   # 딱 +2.0% 는 통과 (소수점 오차)
+                return f"시초 갭 {g * 100:+.1f}% > {max_gap * 100:.0f}%"
         return ""
 
     def closed1(self, n: int) -> list[Candle]:
