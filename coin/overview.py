@@ -71,6 +71,10 @@ def build_overview(engines: dict, kimp, fut, lanes=None) -> dict:
         pos = s.get("pos")
         rows.append(_paper_row("KIMP", "코인 김프 헤지", s, "보유 중" if pos else "대기 중",
                                "업비트 현물 매수 + 해외 선물 매도"))
+        tt = getattr(kimp, "tether", None)
+        if tt is not None:
+            t = {**tt.snapshot(), "status": s.get("status"), "all_trades": tt.state["trades"]}
+            rows.append(_paper_row("USDT", "코인 테더 김프", t, "보유 중" if tt.state["pos"] else "대기 중", "업비트 테더만 사고팔기"))
     futs = fut if isinstance(fut, (list, tuple)) else ([fut] if fut is not None else [])
     for f in futs:
         s = f.snapshot()

@@ -616,7 +616,7 @@ class Runner:
 
         def _fx():
             e = getattr(self, "engines", {}).get("US")
-            return e.fx_krw if e else None
+            return e.fx_krw if e and e.mode != "demo" else None      # 데모의 고정 환율이 김프 계산에 섞이지 않게 (12-30)
         from coin.positioning import PositioningPaper
         self.coin = KimpMonitor(DATA_DIR, fx_source=_fx)
         self.coin_fut = PositioningPaper(DATA_DIR)

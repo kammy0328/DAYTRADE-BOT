@@ -163,6 +163,10 @@ def _coins(runner) -> dict:
             out["김프 헤지 (가상)"] = {"상태": sn.get("status"), "김프 지금": (sn.get("quote") or {}).get("k"),
                                    "들어가는 기준": (sn.get("stats") or {}).get("in_at"), "나오는 기준": (sn.get("stats") or {}).get("out_at"),
                                    "보유": sn.get("pos"), "누적": sn.get("total"), "최근 거래": (sn.get("trades") or [])[:5]}
+            tt = sn.get("tether")
+            if tt:
+                out["테더만 사고팔기 (가상)"] = {"보유": tt.get("pos"), "누적": tt.get("total"), "들어가는 기준": (tt.get("stats") or {}).get("in_at"),
+                                          "나오는 기준": (tt.get("stats") or {}).get("out_at"), "최근 거래": (tt.get("trades") or [])[:5]}
         except Exception:  # noqa: BLE001
             pass
     hub = getattr(runner, "crypto", None)

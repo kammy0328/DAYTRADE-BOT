@@ -715,6 +715,8 @@ class UIServer:
         ov = build_overview(self._all_engines(), self.coin, [f for f in (self.coin_fut, self.coin_fut_eth) if f],
                             lanes=(hub.spot, hub.fut) if hub is not None else None)
         ov["alloc"] = self.alloc.view() if self.alloc is not None else {"items": []}
+        from backtest.auto_tune import proof
+        ov["proof"] = {m: proof(m) for m in ("KR", "US")}
         extras = getattr(self, "extras", None)
         if extras is not None:
             ov.update(extras())

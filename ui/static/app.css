@@ -739,6 +739,7 @@ body.coin-in .coin { opacity: 0; transform: translateX(18px); transition: none; 
 .kbar-l { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; margin-top: 2px; }
 .coin-mid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 30%); min-height: 0; border-bottom: 1px solid var(--line); }
 .coin-low { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 30%); min-height: 0; }
+.coin:not(.lane) .coin-low { grid-template-columns: minmax(0, 1fr) minmax(300px, 27%) minmax(320px, 30%); }
 .coin .panel { overflow-y: auto; }
 .lg.kin::before { background: #2fbf71; } .lg.kmean::before { background: var(--ink-3); } .lg.kout::before { background: var(--amber); }
 .cp-state { font-size: 22px; font-weight: 400; letter-spacing: -.02em; }
@@ -755,7 +756,7 @@ body.coin-in .coin { opacity: 0; transform: translateX(18px); transition: none; 
 .notes b { color: var(--ink); font-weight: 600; margin-right: 6px; }
 .mkt button[data-m="COIN"] small { color: var(--ink-3); }
 .mkt button.on[data-m="COIN"] small { color: #444; }
-@media (max-width: 1100px) { .coin { display: block; } .coin-top, .coin-mid, .coin-low { grid-template-columns: 1fr; } .coin .chart { height: 300px; } }
+@media (max-width: 1100px) { .coin { display: block; } .coin-top, .coin-mid, .coin-low, .coin:not(.lane) .coin-low { grid-template-columns: 1fr; } .coin .chart { height: 300px; } }
 
 /* 상단 막대: 탭이 늘어도 글자가 줄바꿈되지 않게 */
 .bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; }
@@ -1579,6 +1580,7 @@ body.simple .lane-mid, body.simple .lane .coin-low > .panel:last-child,
 body.simple .coin:not(.lane) .coin-mid > .panel:first-child,
 body.simple .coin:not(.lane) .coin-low > .panel:first-child { display: none !important; }
 body.simple .coin-mid, body.simple .coin-low { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1101px) { body.simple .coin:not(.lane) .coin-low { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } body.simple .coin:not(.lane) .coin-low > .panel:last-child { border-left: 1px solid var(--line); } }
 body.simple .coin-mid .panel, body.simple .coin-low .panel { border-left: 0; }
 
 /* 활동 기록: 고른 종류의 기록이 없을 때 안내 (12-11 '체결·신호·경고' 를 눌러도 빈 칸이라 안 눌리는 것처럼 보였다) */

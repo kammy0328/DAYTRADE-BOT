@@ -21,7 +21,7 @@ async def test_overview_rows(settings, tmp_path, monkeypatch):
     f.state["pos"] = {"t": time.time() - 3600, "side": 1, "px": 48_000.0, "ratio": 0.6, "notional": 1_000_000.0, "qty": 0.02}
     ov = build_overview({"KR": e}, k, f)
     rows = {r["key"]: r for r in ov["rows"]}
-    assert ov["fx"] == 1320.0 and set(rows) == {"KR", "KIMP", "FUT", "SAVE"}
+    assert ov["fx"] == 1320.0 and set(rows) == {"KR", "KIMP", "USDT", "FUT", "SAVE"}
     assert rows["SAVE"]["hold"] and rows["SAVE"]["running"] is False and rows["SAVE"]["cum"] == 0.0      # 모으기는 꺼진 채로 따로 표시
     assert rows["KR"]["kind"] == "demo" and rows["KR"]["running"] is False       # 정지 상태로 시작
     assert rows["KIMP"]["cum"] == 10_000.0 and rows["KIMP"]["today"] == 12_000.0 and len(rows["KIMP"]["days"]) == 2

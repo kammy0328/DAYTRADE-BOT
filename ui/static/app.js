@@ -2102,7 +2102,7 @@
     { id: "US_N", label: "미국 동전주", sub: "가상 매매",
       key: () => ((S.states.US_N || {}).mode === "paper" ? "US_N" : null), why: "실거래 중이거나 아직 켜지지 않았습니다",
       run: async () => { const r = await cmdPost({ cmd: "reset_paper", market: "US_N", arg: {} }); return r.ok ? `${r.trades}건` : r; } },
-    { id: "KIMP", label: "김프", sub: "김프 헤지 가상 매매", key: () => "KIMP",
+    { id: "KIMP", label: "김프", sub: "김프 헤지 · 테더 가상 매매", key: () => "KIMP",
       run: async () => { const r = await jsonPost("/api/coin", { reset: true }); if (S.view === "coin") pollCoin(); return r.ok ? `${r.n}건` : r; } },
     { id: "CSPOT", label: "코인 현물", sub: "가상 매매 중인 코인만 (실거래 코인은 그대로)", key: () => "CSPOT",
       run: async () => { const r = await jsonPost("/api/lane", { k: "spot", action: "reset" }); return r.ok ? r.msg : r; } },
@@ -3592,7 +3592,17 @@
         + "</div>";
     }).join("") : '<p class="empty">장이 끝나면 그날 기록이 생깁니다</p>';
   }
+  function renderProof(p) {
+    ["KR", "US"].forEach((m) => {
+      const x = p && p[m];
+      if (!x) return;
+      $(`#ex${m}`).textContent = `${x.days}거래일 ${pc2(x.ret)}`;
+      $(`#ex${m}`).className = cls(x.ret);
+      $(`#ex${m}s`).textContent = `낙폭 ${pc2(x.mdd).replace("+", "")} · 후보 ${x.n}개 중 이익 ${x.plus}개${x.computing ? " · 계산 중" : ""}`;
+    });
+  }
   function renderDash(d, redraw) {
+    renderProof(d.proof);
     renderAlloc(d.alloc);
     renderAssets(d.assets, d.tax);
     renderFx(d.fxv);
@@ -3749,16 +3759,19 @@
       ps.textContent = "대기 중"; ps.className = "cp-state";
       $("#cpWhy").textContent = st ? `김프가 ${pc2(st.in_at)} 이하로 내려오면 진입합니다 (지금 ${pc2(q.k)})` : "기록을 모은 뒤 판단합니다";
     }
+    renderTether(d.tether);
     const tt = d.total || { n: 0, net_krw: 0, wins: 0 };
     bumpText($("#ctNet"), tt.n ? sWon(tt.net_krw) : "-");
     $("#ctNet").className = cls(tt.net_krw);
     $("#ctSub").textContent = tt.n ? `${tt.n}회 · 이익 ${tt.wins}회` : "아직 거래 없음";
     $("#cnBtn").textContent = wonK(d.notional);
     const futs = (d.futs || [d.fut]).filter(Boolean);
+    const ut = d.tether || {};
     const all = (d.trades || []).map((t) => ({ ...t, kind: "k" }))
+      .concat((ut.trades || []).map((t) => ({ ...t, kind: "u" })))
       .concat(...futs.map((f) => (f.trades || []).map((t) => ({ ...t, kind: "f", coin: f.coin }))))
       .sort((a, b) => b.t_out - a.t_out).slice(0, 40);
-    $("#ctCount").textContent = all.length ? `${(tt.n || 0) + futs.reduce((a, f) => a + ((f.total && f.total.n) || 0), 0)}회` : "";
+    $("#ctCount").textContent = all.length ? `${(tt.n || 0) + ((ut.total && ut.total.n) || 0) + futs.reduce((a, f) => a + ((f.total && f.total.n) || 0), 0)}회` : "";
     const key = JSON.stringify(all);
     if (C.trKey !== key) {
       C.trKey = key;
@@ -3768,7 +3781,8 @@
         const fmtT = (t) => { const x = new Date(t * 1000); return `${x.getMonth() + 1}/${x.getDate()} ${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; };
         all.forEach((t) => {
           const li = document.createElement("li");
-          const mid = t.kind === "k" ? `김프 헤지 <small>김프 ${pc2(t.k_in)} → ${pc2(t.k_out)} · 환율 ${pc2(t.fx_pct)} · 펀딩 ${pc2(t.fund_pct)}</small>`
+          const mid = t.kind === "k" ? `김프 헤지 <small>김프 ${pc2(t.k_in)} → ${pc2(t.k_out)} · 환율 ${pc2(t.fx_pct)} · 펀딩 ${pc2(t.fund_pct)}${t.why ? " · " + escapeHtml(t.why) : ""}</small>`
+            : t.kind === "u" ? `테더 <small>${wonK(t.px_in)} → ${wonK(t.px_out)} · 김프 ${pc2(t.k_in)} → ${pc2(t.k_out)} · 환율 ${pc2(t.fx_pct)} · ${escapeHtml(t.why)}</small>`
             : `${COIN_KO[t.coin] || ""} 선물 ${t.side > 0 ? "매수" : "매도"} <small>$${Math.round(t.px_in).toLocaleString("en-US")} → $${Math.round(t.px_out).toLocaleString("en-US")} · ${escapeHtml(t.why)} · ${pc2(t.net_pct)}</small>`;
           li.innerHTML = `<span>${fmtT(t.t_in)} → ${fmtT(t.t_out)}</span><span>${mid}</span><b class="${cls(t.net_krw)}">${sWon(t.net_krw)}</b>`;
           ul.appendChild(li);
@@ -3791,6 +3805,28 @@
       const [t, k] = d.series[d.series.length - 1];
       C.line.update({ time: t + 9 * 3600, value: q.k * 100 });
     }
+  }
+  // 테더만 사고팔기 (김프 헤지와 같은 신호, 업비트만)
+  function renderTether(u) {
+    if (!u) return;
+    const p = u.pos, st = u.stats, ps = $("#utState");
+    $("#utBreak").hidden = !p;
+    ps.className = "cp-state" + (u.holding ? " on" : "");
+    if (p) {
+      ps.textContent = `보유 중 · ${p.days < 1 ? Math.max(1, Math.round(p.days * 24)) + "시간" : p.days.toFixed(1) + "일"}째`;
+      $("#utWhy").textContent = `${wonK(p.px)} 에 사서 지금 ${wonK(p.px_now)} · ${wonK(p.notional)} · 김프 ${pc2(p.k)} → ${pc2(p.k_now)}`;
+      [["#utK", p.kimp_pct], ["#utFx", p.fx_pct], ["#utCost", -p.cost_pct]].forEach(([id, v]) => { const e = $(id); e.textContent = pc2(v); e.className = cls(v); });
+      $("#utNet").textContent = `${pc2(p.net_pct)} · ${sWon(p.net_krw)}`; $("#utNet").className = cls(p.net_pct);
+    } else {
+      ps.textContent = u.holding ? "보유 중 · 호가 기다리는 중" : "대기 중";
+      $("#utWhy").textContent = st ? `테더 김프가 ${pc2(st.in_at)} 이하로 내려오면 삽니다 (평균 ${pc2(st.mean)})` : "기록을 모은 뒤 판단합니다";
+    }
+    const t = u.total || { n: 0, net_krw: 0, wins: 0 };
+    bumpText($("#utSum"), t.n ? sWon(t.net_krw) : "-"); $("#utSum").className = cls(t.net_krw);
+    $("#utSub").textContent = t.n ? `${t.n}회 · 이익 ${t.wins}회` : "아직 거래 없음";
+    $("#utRoi").textContent = t.n && u.notional ? pc2(t.net_krw / u.notional) : "-"; $("#utRoi").className = cls(t.net_krw);
+    const k = (C.data && C.data.total) || {};
+    $("#utRoiSub").textContent = k.n && C.data.notional ? `헤지는 ${pc2(k.net_krw / (C.data.notional * 1.75))} (총자금 1.75배로 계산)` : "";
   }
   const COIN_KO = { BTC: "비트코인", ETH: "이더리움" };
   function renderFut(list) {

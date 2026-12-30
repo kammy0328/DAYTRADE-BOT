@@ -427,6 +427,36 @@ def eta_text(sec: float | None) -> str:
     return f"약 {m // 60}시간 {m % 60:02d}분" if m >= 60 else f"약 {m}분"
 
 
+_PROOF: dict[str, tuple[float, dict | None]] = {}
+
+
+def proof(market: str) -> dict | None:
+    """대시보드 '전략별 성적'에 보일 기본 전략의 리플레이 성적 (표 파일이 바뀔 때만 다시 읽는다).
+    12-30: 화면에 예전 숫자(+8.1%)가 글자로 박혀 있어, 체결을 실거래에 맞춰 손실로 바뀐 뒤에도 그대로 보였다."""
+    p = DATA_DIR / f"wf_matrix_{market.lower()}.json"
+    try:
+        mt = p.stat().st_mtime
+        hit = _PROOF.get(str(p))
+        if hit and hit[0] == mt:
+            return hit[1]
+        b = json.loads(p.read_text(encoding="utf-8"))
+        row = (b.get("matrix") or {}).get(DEFAULT) or {}
+        out = None
+        if b.get("v") == mver(market) and len(row) >= 5:
+            eq = peak = mdd = 0.0
+            for d in sorted(row):
+                eq += row[d]
+                peak = max(peak, eq)
+                mdd = max(mdd, peak - eq)
+            full = [r for r in b["matrix"].values() if all(d in r for d in row)]
+            out = {"days": len(row), "ret": eq, "mdd": mdd, "n": len(full), "plus": sum(1 for r in full if sum(r[d] for d in row) > 0),
+                   "computing": bool(b.get("computing"))}
+        _PROOF[str(p)] = (mt, out)
+        return out
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
 def _weekdays(since: str) -> int:
     """since 부터 오늘까지 평일 수 (거래일 수의 위쪽 어림)."""
     d, n = date.fromisoformat(since), 0

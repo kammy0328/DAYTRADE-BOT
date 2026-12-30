@@ -46,7 +46,7 @@ def test_enters_when_kimp_is_low_and_exits_when_it_recovers(tmp_path):
     assert len(m2.state["trades"]) == 1
 
 
-def test_no_exit_at_a_loss_and_funding_accrues(tmp_path):
+def test_funding_accrues_once_and_exit_does_not_wait_for_profit(tmp_path):
     m, t = seeded(tmp_path)
     for i in range(14):
         m.on_quote(quote(t + i * 5, 0.005))
@@ -56,10 +56,124 @@ def test_no_exit_at_a_loss_and_funding_accrues(tmp_path):
     assert abs(m.state["pos"]["fund"] - 0.0001 / 1.005) < 1e-6      # 숏이 받는 펀딩비
     m.on_quote(quote(t + 300, 0.004))
     assert abs(m.state["pos"]["fund"] - 0.0001 / 1.005) < 1e-6      # 같은 회차는 한 번만
-    # z 는 높아졌지만(기준 구간이 내려감) 손익이 비용을 못 넘기면 정리하지 않는다
+    # 기준 구간이 내려가 z 가 높아졌으면 비용을 못 넘겨도 정리한다 (12-30: 이익을 기다리다 30일 끌면 한 번에 -6% 까지 갔다)
     m.samples.clear()
     for i in range(600):
         m.samples.append((t - (600 - i) * BUCKET, 0.001 + (0.0005 if i % 2 else -0.0005)))
     m.recent.clear()
     m.on_quote(quote(t + 400, 0.006))
-    assert m.z() > 1 and m.state["pos"] is not None
+    assert m.z() > 1 and m.state["pos"] is None
+    tr = m.state["trades"][-1]
+    assert tr["net_pct"] < 0 and tr["why"] == "김프 회복"
+
+
+def test_position_is_closed_after_thirty_days(tmp_path):
+    m, t = seeded(tmp_path)
+    for i in range(14):
+        m.on_quote(quote(t + i * 5, 0.005))
+    later = t + 30 * 86400 + 60
+    m.samples.clear()
+    m.samples.extend((later - (600 - i) * BUCKET, 0.02 + (0.005 if i % 2 else -0.005)) for i in range(600))
+    m.recent.clear()
+    m.on_quote(quote(later, 0.02))
+    assert m.state["pos"] is None and m.state["trades"][-1]["why"] == "30일 지남"
+
+
+async def test_funding_missed_while_the_app_was_off_is_filled(tmp_path, monkeypatch):
+    import coin.kimp as K
+    m, t = seeded(tmp_path)
+    for i in range(14):
+        m.on_quote(quote(t + i * 5, 0.005))
+    kr = m.state["pos"]["kr"]
+    m = KimpMonitor(tmp_path)                                       # 껐다가 이틀 뒤에 켬
+    monkeypatch.setattr(K.time, "time", lambda: t + 2 * 86400)
+    asked = []
+    rows = [{"fundingTime": str(int(t + h * 3600) * 1000), "realizedRate": "0.0001", "fundingRate": "0.0009"} for h in range(-8, 64, 8)]
+
+    async def get(url, **p):
+        asked.append(url)
+        return {"data": rows[::-1]}
+    m._get = get
+    await m.catch_up_funding()
+    n = sum(1 for h in range(-8, 64, 8) if 0.02 < h <= 48)            # 들어간 뒤 지금까지의 회차만
+    assert n == 6 and abs(m.state["pos"]["fund"] - n * 0.0001 * 50_000 * 1300 / kr) < 1e-9
+    await m.catch_up_funding()
+    assert len(asked) == 1 and abs(m.state["pos"]["fund"] - n * 0.0001 * 50_000 * 1300 / kr) < 1e-9   # 두 번 더하지 않는다
+
+
+# ------------------------------------------------------------------ 테더만 사고팔기
+def uq(ts, ku, fx=1300.0, spread=1.0, ob=True):
+    p = fx * (1 + ku)
+    return Quote(ts, 50_000 * fx * 1.02, 50_000.0, p, fx, p + spread / 2 if ob else 0.0, p - spread / 2 if ob else 0.0)
+
+
+def useeded(tmp_path):
+    m, t = seeded(tmp_path)
+    m.tether.samples.extend((s, k - 0.01) for s, k in m.samples)       # 테더 김프 1% ± 0.5%
+    return m, t
+
+
+def test_tether_buys_at_the_ask_and_sells_at_the_bid(tmp_path):
+    m, t = useeded(tmp_path)
+    for i in range(14):
+        m.on_quote(uq(t + i * 5, -0.005))
+    pos = m.tether.state["pos"]
+    assert pos and abs(pos["px"] - (1300 * 0.995 + 0.5)) < 1e-9 and m.state["pos"] is None       # BTC 김프는 그대로라 헤지는 안 들어감
+    v = m.snapshot()["tether"]["pos"]
+    assert abs(v["net_pct"] + 0.001 + 1 / 1293.5) < 2e-5 and abs(v["cost_pct"] + v["net_pct"]) < 2e-5   # 사자마자 = 수수료 + 호가 한 칸
+    m.tether.recent.clear()
+    m.on_quote(uq(t + 7200, 0.02))
+    tr = m.tether.state["trades"][0]
+    assert m.tether.state["pos"] is None and abs(tr["px_out"] - (1300 * 1.02 - 0.5)) < 1e-9
+    assert abs(tr["net_pct"] - (tr["kimp_pct"] + tr["fx_pct"] - tr["cost_pct"])) < 1e-12 and 0.02 < tr["net_pct"] < 0.025
+    assert len(KimpMonitor(tmp_path).tether.state["trades"]) == 1                                  # 다시 켜도 남는다
+
+
+def test_tether_waits_without_an_order_book_and_when_paused(tmp_path):
+    m, t = useeded(tmp_path)
+    for i in range(14):
+        m.on_quote(uq(t + i * 5, -0.005, ob=False))
+    assert m.tether.state["pos"] is None
+    m.set_paused(True)
+    m.on_quote(uq(t + 100, -0.005))
+    assert m.tether.state["pos"] is None
+    m.set_paused(False)
+    m.on_quote(uq(t + 105, -0.005))
+    assert m.tether.state["pos"] is not None
+    m.on_quote(uq(t + 110, -0.005, ob=False))                       # 들고 있는데 호가를 못 받음
+    s = m.snapshot()["tether"]
+    assert s["holding"] and s["pos"] is None
+    assert m.reset()["n"] == 1 and m.tether.state["pos"] is None
+    m.set_notional(2_000_000)
+    assert m.tether.state["notional"] == 2_000_000
+
+
+async def test_order_book_failure_does_not_stop_the_hedge(tmp_path):
+    m = KimpMonitor(tmp_path, fx_source=lambda: 1300.0)
+
+    async def get(url, **p):
+        if url.endswith("/orderbook"):
+            raise RuntimeError("HTTP 500")
+        if "okx" in url:
+            return {"data": [{"last": "50000"}]}
+        return [{"market": "KRW-BTC", "trade_price": 66_000_000}, {"market": "KRW-USDT", "trade_price": 1310}]
+    m._get = get
+    q = await m.fetch_quote()
+    assert q.kr == 66_000_000 and q.usdt_ask == q.usdt_bid == 0
+
+
+def test_dashboard_numbers_come_from_the_table(tmp_path, monkeypatch):
+    import json
+    import backtest.auto_tune as at
+    monkeypatch.setattr(at, "DATA_DIR", tmp_path)
+    at._PROOF.clear()
+    assert at.proof("KR") is None
+    days = [f"2026-12-{d:02d}" for d in range(1, 9)]
+    body = {"v": at.mver("KR"), "computing": True, "matrix": {at.DEFAULT: dict(zip(days, [0.01, -0.02, -0.01, 0, 0, 0, 0, 0.005])),
+                                                               "x": {d: 0.001 for d in days}, "half": {days[0]: 0.5}}}
+    (tmp_path / "wf_matrix_kr.json").write_text(json.dumps(body), encoding="utf-8")
+    p = at.proof("KR")
+    assert (p["days"], round(p["ret"], 4), round(p["mdd"], 4), p["n"], p["plus"], p["computing"]) == (8, -0.015, 0.03, 2, 1, True)
+    body["v"] = 0
+    (tmp_path / "wf_matrix_us.json").write_text(json.dumps(body), encoding="utf-8")
+    assert at.proof("US") is None                                    # 예전 계산 방식의 숫자는 보이지 않는다

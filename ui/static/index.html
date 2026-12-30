@@ -263,9 +263,9 @@
   <div class="dash-low">
     <section class="panel"><div class="panel-head"><h2>백테스트로 본 전략별 성적</h2><span class="muted">과거 기록이며 앞으로의 수익을 보장하지 않습니다</span></div>
       <div class="exp-grid">
-        <div><b>국내 주식</b><span>20거래일 +8.1%</span><small>하락장 인버스 포함 · 인버스 빼면 +2.7% · 낙폭 1.3%</small></div>
-        <div><b>미국 주식</b><span>19거래일 +2.2%</span><small>낙폭 0.1%</small></div>
-        <div><b>코인 김프 헤지</b><span>150일 +6~7%</span><small>환율이 12.6% 내린 기간 · 평가손 최대 -2%</small></div>
+        <div><b>국내 주식 (기본 전략)</b><span id="exKR">-</span><small id="exKRs">전략 표를 계산하는 중입니다</small></div>
+        <div><b>미국 주식 (기본 전략)</b><span id="exUS">-</span><small id="exUSs">전략 표를 계산하는 중입니다</small></div>
+        <div><b>코인 김프 헤지</b><span>5년 +50%</span><small>1회 금액 기준 · 낙폭 6% · 총자금으로는 연 5~7%</small></div>
         <div><b>코인 선물 (BTC · ETH)</b><span>4년 +115% · +126%</span><small>1배 기준 · 낙폭 13% · 30% · 코인마다 한 달에 2~3회</small></div>
       </div>
       <p class="muted exp-note">전체 수익률은 전략별 수익률을 더한 값이 아니라, 전략마다 넣은 금액 비율로 평균한 값입니다. 여러 전략을 함께 돌리면 수익률이 커지기보다 손익의 출렁임이 줄어듭니다.</p>
@@ -386,12 +386,26 @@
         <div><dt>누적 손익 (가상)</dt><dd id="ctNet">-</dd><small id="ctSub"></small></div>
         <div><dt>1회 금액</dt><dd><button type="button" class="cap" id="cnBtn">-</button></dd><small>업비트 매수 기준</small></div>
       </dl>
-      <p class="muted cp-rule">업비트에서 비트코인을 사고 해외 선물로 같은 수량을 팔아 가격 변동을 상쇄합니다. 김프가 7일 평균보다 많이 낮을 때 들어가 평균 위로 돌아오면 정리합니다. 송금은 하지 않습니다.</p>
+      <p class="muted cp-rule">업비트에서 비트코인을 사고 해외 선물로 같은 수량을 팔아 가격 변동을 상쇄합니다. 김프가 7일 평균보다 많이 낮을 때 들어가고, 평균 위로 돌아오면 손실이어도 정리합니다. 송금은 하지 않습니다.</p>
     </section>
   </div>
   <div class="coin-low">
     <section class="panel"><div class="panel-head"><h2>페이퍼 거래 기록</h2><span><button type="button" class="ver" id="btnProof">검증 결과</button> <span class="muted" id="ctCount"></span></span></div>
       <ul class="history coin-tr" id="coinTrades"><li class="empty">아직 거래가 없습니다. 조건이 맞으면 가상으로 진입합니다.</li></ul></section>
+    <section class="panel coin-pos"><div class="panel-head"><h2>테더만 사고팔기 · 페이퍼</h2><span class="tag">가상 매매</span></div>
+      <div class="cp-state" id="utState">대기 중</div>
+      <p class="muted cp-why" id="utWhy"></p>
+      <dl class="cp-break" id="utBreak" hidden>
+        <div><dt>김프 변화</dt><dd id="utK">-</dd></div><div><dt>환율 영향</dt><dd id="utFx">-</dd></div>
+        <div><dt>수수료 · 호가 차이</dt><dd id="utCost">-</dd></div>
+        <div class="sum"><dt>합계</dt><dd id="utNet">-</dd></div>
+      </dl>
+      <dl class="money cp-money">
+        <div><dt>누적 손익 (가상)</dt><dd id="utSum">-</dd><small id="utSub"></small></div>
+        <div><dt>총자금 대비</dt><dd id="utRoi">-</dd><small id="utRoiSub"></small></div>
+      </dl>
+      <p class="muted cp-rule">업비트에서 테더(USDT)를 쌀 때 사서 되팝니다. 김프 헤지와 같은 것을 노리지만 해외 거래소와 선물이 필요 없고 강제 청산도 없습니다. 총자금은 1회 금액만 있으면 됩니다.</p>
+    </section>
     <section class="panel coin-pos"><div class="panel-head"><h2>코인 선물 · 페이퍼</h2><span class="tag">가상 매매</span></div>
       <div id="futList"></div>
       <dl class="money cp-money">
@@ -525,8 +539,10 @@
   <form method="dialog">
     <h3>코인 전략 검증 결과</h3>
     <ul class="notes">
-      <li><b>김프 헤지</b> 150일 +6~7% (8~9회, 최대 평가손 -2%). 환율이 12.6% 내린 기간이라 환율을 빼면 +9%.</li>
-      <li><b>환율 위험</b> 김프 헤지는 원화 기준으로 달러를 들고 있는 것과 같아, 원화가 강해지면 손실이 납니다.</li>
+      <li><b>김프 헤지</b> 5년(2022~2026) 133회 +50% (1회 금액 기준, 해마다 이익, 낙폭 6%, 가장 나빴던 한 번 -2.3%). 양쪽 거래소에 돈을 나눠 둬야 해 총자금으로는 연 5~7%.</li>
+      <li><b>정리 규칙</b> 이익일 때만 정리하면 이기는 비율은 92%로 높지만 손실을 30일까지 끌어 한 번에 -6% 까지 갔습니다. 돌아오면 손실이어도 정리하도록 바꿨습니다 (이기는 비율 64%, 수익은 비슷, 낙폭 9.8% → 5.8%).</li>
+      <li><b>테더만 사고팔기</b> 업비트 상장 뒤 2년 반 66회 +16% (낙폭 5%). 총자금 기준으로는 헤지(+13%)보다 조금 많고 출렁임은 더 큽니다.</li>
+      <li><b>환율 위험</b> 두 방식 모두 원화 기준으로 달러를 들고 있는 것과 같아, 원화가 강해지면 손실이 납니다.</li>
       <li><b>선물 쏠림 역추세</b> 비트코인 4년 +115% (1배, 네 해 모두 +, 낙폭 13%), 이더리움 +126% (낙폭 30%). 설정 216가지 중 비트코인 212가지·이더리움 206가지가 이익.</li>
       <li><b>선물 스캘핑</b> 1분봉 14,112가지 설정 중 수수료를 넘긴 것이 0개. 15분봉에서 남았던 설정도 그 전 3.5년에는 모두 손실이라 넣지 않았습니다.</li>
       <li><b>그 밖에 버린 신호</b> 펀딩비 극단, 상위 트레이더 따라가기, 미결제약정 급감, 체결 쏠림: 4년 모두 수수료 뒤 손실.</li>
