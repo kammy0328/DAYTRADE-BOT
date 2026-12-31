@@ -358,11 +358,17 @@ class TossClient(MarketDataClient, TradingClient):
             self._session = None
 
     # ------------------------------------------------------------------ auth
-    async def ensure_token(self, force: bool = False, min_left: float | None = None) -> str:
+    async def ensure_token(self, force: bool = False, min_left: float | None = None,
+                           rejected: str | None = None) -> str:
         """min_left: 남은 시간이 이 초보다 짧을 때만 새로 받는다 (장 시작 전 미리 갱신용). 잠금을 얻은 뒤 다시 보므로 엔진 여럿이
         같은 순간에 불러도 한 번만 발급한다. 12-28 23:10: 엔진 셋이 각자 '8시간 안 남음'을 본 뒤 차례로 강제 발급해 2초에 세 번 바뀌었고,
         먼저 받은 토큰으로 나가던 장 운영 정보 조회가 token-revoked 로 실패했다."""
         async with self._token_lock:
+            # rejected: 401 을 받은 요청이 썼던 토큰. 그새 다른 요청이 이미 새로 받았으면 그 토큰으로 다시 보내면 된다.
+            # 2027-01-01 06:17: 만료 1시간 전 갱신 직후, 옛 토큰으로 나가 있던 일봉 요청들이 모두 token-revoked 를 받고 저마다
+            # 강제 발급 → 새 토큰이 앞 토큰을 또 무효로 만들어 3분 동안 200번 발급 (일봉 262종목 실패, WebSocket 재연결 198번).
+            if force and rejected is not None and self._token and rejected != self._token:
+                return self._token
             if min_left is not None and self._token and self._token_exp - time.time() >= min_left:
                 return self._token
             if min_left is None and not force and self._token \
@@ -465,7 +471,7 @@ class TossClient(MarketDataClient, TradingClient):
                         continue
                     if r.status == 401 and code in ("expired-token", "invalid-token", "token-revoked") and not refreshed:
                         refreshed = True
-                        await self.ensure_token(force=True)
+                        await self.ensure_token(force=True, rejected=token)
                         continue
                     if r.status == 403 and code == "ip-not-allowed":
                         self._ip_block("rest", "토스가 이 PC 의 접속을 막았습니다 (허용 IP 아님). 공인 IP 가 바뀌었는지 확인하고 토스증권 WTS > "
