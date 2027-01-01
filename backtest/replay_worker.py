@@ -49,7 +49,7 @@ def _one_day(market: str, ov: dict, lane: str, ds, day) -> dict:
     async def go():
         r = await run_replay(lambda: make_settings(market, ov, lane=lane), ds, [day], progress=lambda *_: None)
         x = r["per_day"][0]
-        return {"day": x["day"], "ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip")}
+        return {"day": x["day"], "ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip"), "syms": x.get("syms")}
     return asyncio.run(go())
 
 

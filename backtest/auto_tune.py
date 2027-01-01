@@ -750,6 +750,8 @@ class AutoTuner:
                         if isinstance(v, dict):
                             row[d] = v["ret"]
                             drow[d] = {"trades": v.get("trades"), "slip": v.get("slip")}
+                            if v.get("syms"):           # 01-02: 리플레이가 산 종목·시각 (가상 vs 리플레이 차이 원인 찾기용)
+                                drow[d]["syms"] = v["syms"]
                         else:
                             row[d] = v
                     self.save(mat, detail, pen, computing=True)
@@ -1259,7 +1261,7 @@ def _replay_in_worker(w, market: str, ov: dict, days: list[date], busy, on_wait,
                 raise WorkerError("작업 프로세스가 꺼져 있음 (다시 띄우지 못함)")
             w = nw
         r = w.day(market, ov, lane, d)
-        out[r["day"]] = {"ret": r["ret"], "trades": r.get("trades"), "slip": r.get("slip")}
+        out[r["day"]] = {"ret": r["ret"], "trades": r.get("trades"), "slip": r.get("slip"), "syms": r.get("syms")}
         _hold(busy, on_wait)
     return out
 
@@ -1292,7 +1294,8 @@ def _replay_blocking(market: str, ov: dict, ds, days: list[date], busy=None, on_
 
     async def go():
         r = await run_replay(lambda: make_settings(market, ov, lane=lane), ds, days, progress=lambda *_: _hold(busy, on_wait))
-        return {x["day"]: {"ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip")} for x in r["per_day"]}
+        return {x["day"]: {"ret": x["net_pct"], "trades": x.get("trades"), "slip": x.get("slip"), "syms": x.get("syms")}
+                for x in r["per_day"]}
     try:
         return asyncio.run(go())
     finally:

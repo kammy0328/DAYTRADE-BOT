@@ -311,6 +311,16 @@ def cleanup_temp(max_age_s: float = 6 * 3600) -> int:
     return n
 
 
+def trade_syms(trades: list[dict], cap: int = 8) -> list[str]:
+    """01-02: 그날 리플레이가 산 종목과 시각 ('NET@09:36'). 가상 매매가 0회인데 리플레이만 거래한 날, 실제 감시 목록과 견줘
+    어디서 갈렸는지 보려고 남긴다 (표가 커지지 않게 앞의 몇 개만)."""
+    out = []
+    for t in trades[:cap]:
+        et = str(t.get("entry_time") or "")
+        out.append(f"{t.get('symbol')}@{et[11:16]}" if len(et) >= 16 else str(t.get("symbol")))
+    return out
+
+
 async def run_replay(settings_factory, ds: ReplayDataset, days: list[date], until_last: datetime | None = None,
                      progress=print) -> dict:
     import shutil
@@ -326,6 +336,7 @@ async def run_replay(settings_factory, ds: ReplayDataset, days: list[date], unti
             rep["open_positions"] = r["open_positions"]
             rep["kill"] = r["kill"]["active"]
             rep["slip"] = r.get("slip")
+            rep["syms"] = trade_syms(r["trades"])
             per_day.append(rep)
             all_trades.extend(r["trades"])
             progress(f"{d} 거래 {rep['trades']}회 순손익 {rep['net']:+,.0f}원 ({rep['net_pct']*100:+.2f}%)"

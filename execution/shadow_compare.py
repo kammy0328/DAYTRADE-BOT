@@ -75,8 +75,12 @@ def update(market: str, engines: dict, body: dict) -> list[dict]:
             if rep is None or cap <= 0:
                 continue
             tr = e.db.trades_for_day(day)
-            new.append({"day": day, "who": who, "pick": s["pick"], "act": round(sum(float(t.get("net") or 0) for t in tr) / cap, 6),
-                        "n": len(tr), "rep": round(float(rep), 6), "rn": ((det.get(s["pick"]) or {}).get(day) or {}).get("trades")})
+            dd = (det.get(s["pick"]) or {}).get(day) or {}
+            row = {"day": day, "who": who, "pick": s["pick"], "act": round(sum(float(t.get("net") or 0) for t in tr) / cap, 6),
+                   "n": len(tr), "rep": round(float(rep), 6), "rn": dd.get("trades")}
+            if dd.get("syms"):      # 01-02: 리플레이가 산 종목·시각. 가상 0회 · 리플레이 6회 같은 날 어디서 갈렸는지 보려고
+                row["rs"] = list(dd["syms"])
+            new.append(row)
     if new:
         _save(market, sorted(rows + new, key=lambda r: (r["day"], r["who"])))
     return new
@@ -99,4 +103,5 @@ def summary(rows: list[dict], who: str = "paper", recent: int = RECENT) -> dict:
 def line(r: dict, s: dict) -> str:
     return (f"{NAMES.get(r['who'], r['who'])} vs 리플레이: {r['day']} 가상 {r['act'] * 100:+.2f}% ({r['n']}회) · 같은 날 리플레이 "
             f"{r['rep'] * 100:+.2f}% ({r['rn'] if r['rn'] is not None else '?'}회) · 최근 {s['n']}일 합계 {s['act'] * 100:+.2f}% vs "
-            f"{s['rep'] * 100:+.2f}% · {s['verdict']}")
+            f"{s['rep'] * 100:+.2f}% · {s['verdict']}"
+            + (f" · 리플레이 매수 {', '.join(r['rs'])}" if r.get("rs") else ""))
