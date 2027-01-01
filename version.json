@@ -1,0 +1,13 @@
+{
+  "version": "1.1.201",
+  "sha": "d0f0e4e082c5753d22e0af11e8b7d4dfdaac7c35",
+  "setup": "DaytradeBot-Setup.exe",
+  "sha256": "ad300c294e6926556e92df7acd25d0259badc39878e8179863d59b87f8dd88f9",
+  "size": 24771014,
+  "code_hash": "ba2e41b83cb27d6264caa6f3d8e03a14edac1e7c0672a82c87be8fd6eceddd23",
+  "ui_zip": "ui.zip",
+  "ui_sha256": "3cf3d9446fb83decb6d0e6f6adc659daefcab1ec6c7436f6891786dffa24590e",
+  "exe": "DaytradeBot.exe",
+  "built_at": "2027-01-01T22:14:05Z",
+  "notes": "리플레이가 그날 산 종목·시각을 남겨 가상 vs 리플레이 차이 원인을 볼 수 있게 함 / 연구 노트: 01-02 점검 (1.1.200 · 토큰 한 번만 갱신 확인 · 업데이트 종료 경고 없음 확인 · 휴장이라 새 거래일 없음 · 리플레이 종목 기록 추가 → 알고리즘 변경 없음)"
+}
